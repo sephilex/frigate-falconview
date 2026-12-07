@@ -28,6 +28,11 @@ echo "[INFO] Starting Frigate..."
 
 cd /opt/frigate || echo "[ERROR] Failed to change working directory to /opt/frigate"
 
+# Limit glibc malloc arenas to reduce RSS growth from many threads. Exported
+# here so the main process and all forkserver children inherit it. Users can
+# override it by setting MALLOC_ARENA_MAX in the container environment.
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+
 # Replace the bash process with the Frigate process, redirecting stderr to stdout
 exec 2>&1
 exec python3 -u -m frigate

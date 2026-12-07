@@ -28,8 +28,10 @@ from frigate.models import Event, Trigger
 from frigate.types import ModelStatusTypesEnum
 from frigate.util.builtin import EventsPerSecond, InferenceSpeed, serialize
 from frigate.util.file import get_event_thumbnail_bytes
+from frigate.util.memory import trim_heap
 
 from .genai_embedding import GenAIEmbedding
+from .lazy import IdleUnloadingModel
 from .onnx.jina_v1_embedding import JinaV1ImageEmbedding, JinaV1TextEmbedding
 from .onnx.jina_v2_embedding import JinaV2Embedding
 
@@ -143,10 +145,17 @@ class Embeddings:
             )
         else:
             # Default to jinav1
-            self.text_embedding = JinaV1TextEmbedding(
+            idle_unload = config.semantic_search.text_model_idle_unload
+            text_model = JinaV1TextEmbedding(
                 model_size=config.semantic_search.model_size,
                 requestor=self.requestor,
                 device="CPU",
+                eager=idle_unload <= 0,
+            )
+            self.text_embedding = (
+                IdleUnloadingModel(text_model, idle_timeout=idle_unload)
+                if idle_unload > 0
+                else text_model
             )
             self.vision_embedding = JinaV1ImageEmbedding(
                 model_size=config.semantic_search.model_size,
@@ -316,6 +325,10 @@ class Embeddings:
             logger.exception("Unable to reindex tracked object embeddings")
             totals["status"] = "failed"
             self.requestor.send_data(UPDATE_EMBEDDINGS_REINDEX_PROGRESS, totals)
+        finally:
+            # Reindexing churns through many thumbnails and batch tensors;
+            # return the freed heap to the OS once it is done.
+            trim_heap()
 
     def _reindex(self, totals: dict[str, Any]) -> None:
         logger.info("Indexing tracked object embeddings...")

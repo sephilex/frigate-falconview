@@ -203,6 +203,12 @@ class SemanticSearchConfig(FrigateBaseModel):
         title="Device",
         description="This is an override, to target a specific device. See https://onnxruntime.ai/docs/execution-providers/ for more information",
     )
+    text_model_idle_unload: int = Field(
+        default=0,
+        ge=0,
+        title="Text model idle unload",
+        description="Seconds of inactivity after which the JinaV1 text model is unloaded from memory and reloaded on the next search. Set to 0 to keep it loaded (recommended value when enabled: 600). Only applies to the jinav1 model.",
+    )
 
 
 class TriggerConfig(FrigateBaseModel):

@@ -38,7 +38,18 @@ class JinaV1TextEmbedding(BaseEmbedding):
         model_size: str,
         requestor: InterProcessRequestor,
         device: str = "AUTO",
+        eager: bool = True,
     ):
+        """Initialize the JinaV1 text encoder.
+
+        Args:
+            model_size: Configured semantic search model size
+            requestor: Requestor used to publish model download state
+            device: ONNX runtime device to run the model on
+            eager: Load the model during initialization when its files are
+                already present. When False, loading is deferred to the first
+                call, which runs _load_model_and_utils() automatically.
+        """
         HF_ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co")
         super().__init__(
             model_name="jinaai/jina-clip-v1",
@@ -77,7 +88,8 @@ class JinaV1TextEmbedding(BaseEmbedding):
                 files_names,
                 ModelStatusTypesEnum.downloaded,
             )
-            self._load_model_and_utils()
+            if eager:
+                self._load_model_and_utils()
             logger.debug(f"models are already downloaded for {self.model_name}")
 
     def _download_model(self, path: str):

@@ -15,6 +15,7 @@ from frigate.db.maintenance import checkpoint_wal_if_needed
 from frigate.models import Previews, Recordings, ReviewSegment, UserReviewStatus
 from frigate.util.builtin import clear_and_unlink
 from frigate.util.media import remove_empty_directories
+from frigate.util.memory import trim_heap
 
 logger = logging.getLogger(__name__)
 
@@ -384,3 +385,6 @@ class RecordingCleanup(threading.Thread):
                 maybe_empty_dirs = self.expire_recordings()
                 remove_empty_directories(Path(RECORD_DIR), maybe_empty_dirs)
                 self.truncate_wal()
+                # Expiring recordings loads large query results; release the
+                # freed heap back to the OS after each full cleanup pass.
+                trim_heap()
