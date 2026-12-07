@@ -17,7 +17,7 @@ from frigate.comms.embeddings_updater import EmbeddingsRequestEnum, EmbeddingsRe
 from frigate.config import FrigateConfig
 from frigate.const import CONFIG_DIR, FACE_DIR, PROCESS_PRIORITY_HIGH
 from frigate.data_processing.types import DataProcessorMetrics
-from frigate.db.sqlitevecq import SqliteVecQueueDatabase
+from frigate.db.sqlite import FrigateSqliteDatabase
 from frigate.models import Event
 from frigate.util.builtin import serialize
 from frigate.util.classification import kickoff_model_training
@@ -65,7 +65,7 @@ class EmbeddingProcess(FrigateProcess):
 
 
 class EmbeddingsContext:
-    def __init__(self, db: SqliteVecQueueDatabase):
+    def __init__(self, db: FrigateSqliteDatabase):
         self.db = db
         self.thumb_stats = ZScoreNormalization()
         self.desc_stats = ZScoreNormalization()
@@ -102,18 +102,9 @@ class EmbeddingsContext:
         self, query: Event | str, event_ids: list[str] = None
     ) -> list[tuple[str, float]]:
         if query.__class__ == Event:
-            cursor = self.db.execute_sql(
-                """
-                SELECT thumbnail_embedding FROM vec_thumbnails WHERE id = ?
-                """,
-                [query.id],
-            )
+            query_embedding = self.db.get_embedding("thumbnail", str(query.id))
 
-            row = cursor.fetchone() if cursor else None
-
-            if row:
-                query_embedding = row[0]
-            else:
+            if query_embedding is None:
                 # If no embedding found, generate it and return it
                 data = self.requestor.send_data(
                     EmbeddingsRequestEnum.embed_thumbnail.value,
@@ -134,30 +125,9 @@ class EmbeddingsContext:
 
             query_embedding = serialize(data)
 
-        sql_query = """
-            SELECT
-                id,
-                distance
-            FROM vec_thumbnails
-            WHERE thumbnail_embedding MATCH ?
-                AND k = 100
-        """
-
-        # Add the IN clause if event_ids is provided and not empty
-        # this is the only filter supported by sqlite-vec as of 0.1.3
-        # but it seems to be broken in this version
-        if event_ids:
-            sql_query += " AND id IN ({})".format(",".join("?" * len(event_ids)))
-
-        # order by distance DESC is not implemented in this version of sqlite-vec
-        # when it's implemented, we can use cosine similarity
-        sql_query += " ORDER BY distance"
-
-        parameters = [query_embedding] + event_ids if event_ids else [query_embedding]
-
-        results = self.db.execute_sql(sql_query, parameters).fetchall()
-
-        return results
+        return self.db.search_embeddings(
+            "thumbnail", query_embedding, event_ids=event_ids
+        )
 
     def search_description(
         self, query_text: str, event_ids: list[str] = None
@@ -171,31 +141,9 @@ class EmbeddingsContext:
 
         query_embedding = serialize(data)
 
-        # Prepare the base SQL query
-        sql_query = """
-            SELECT
-                id,
-                distance
-            FROM vec_descriptions
-            WHERE description_embedding MATCH ?
-                AND k = 100
-        """
-
-        # Add the IN clause if event_ids is provided and not empty
-        # this is the only filter supported by sqlite-vec as of 0.1.3
-        # but it seems to be broken in this version
-        if event_ids:
-            sql_query += " AND id IN ({})".format(",".join("?" * len(event_ids)))
-
-        # order by distance DESC is not implemented in this version of sqlite-vec
-        # when it's implemented, we can use cosine similarity
-        sql_query += " ORDER BY distance"
-
-        parameters = [query_embedding] + event_ids if event_ids else [query_embedding]
-
-        results = self.db.execute_sql(sql_query, parameters).fetchall()
-
-        return results
+        return self.db.search_embeddings(
+            "description", query_embedding, event_ids=event_ids
+        )
 
     def register_face(self, face_name: str, image_data: bytes) -> dict[str, Any]:
         return self.requestor.send_data(
@@ -214,15 +162,8 @@ class EmbeddingsContext:
             },
         )
 
-    def get_face_ids(self, name: str) -> list[str]:
-        sql_query = """
-            SELECT
-                id
-            FROM vec_descriptions
-            WHERE id LIKE ?
-        """
-
-        return self.db.execute_sql(sql_query, (f"%{name}%",)).fetchall()
+    def get_face_ids(self, name: str) -> list[tuple[str]]:
+        return self.db.find_embedding_ids_like("description", f"%{name}%")
 
     def reprocess_face(self, face_file: str) -> dict[str, Any]:
         return self.requestor.send_data(

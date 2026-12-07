@@ -1936,17 +1936,9 @@ def create_trigger_embedding(
                 )
 
             # Try to reuse existing embedding from database
-            cursor = context.db.execute_sql(
-                """
-                SELECT thumbnail_embedding FROM vec_thumbnails WHERE id = ?
-                """,
-                [body.data],
-            )
+            query_embedding = context.db.get_embedding("thumbnail", body.data)
 
-            row = cursor.fetchone() if cursor else None
-
-            if row:
-                query_embedding = row[0]
+            if query_embedding is not None:
                 embedding = np.frombuffer(query_embedding, dtype=np.float32)
             else:
                 # Generate new embedding

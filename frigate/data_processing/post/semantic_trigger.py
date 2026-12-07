@@ -18,7 +18,7 @@ from frigate.comms.inter_process import InterProcessRequestor
 from frigate.config import FrigateConfig
 from frigate.const import CONFIG_DIR
 from frigate.data_processing.types import PostProcessDataEnum
-from frigate.db.sqlitevecq import SqliteVecQueueDatabase
+from frigate.db.sqlite import FrigateSqliteDatabase
 from frigate.embeddings.embeddings import Embeddings
 from frigate.embeddings.util import ZScoreNormalization
 from frigate.models import Event, Trigger
@@ -36,7 +36,7 @@ WRITE_DEBUG_IMAGES = False
 class SemanticTriggerProcessor(PostProcessorApi):
     def __init__(
         self,
-        db: SqliteVecQueueDatabase,
+        db: FrigateSqliteDatabase,
         config: FrigateConfig,
         requestor: InterProcessRequestor,
         sub_label_publisher: EventMetadataPublisher,
@@ -110,26 +110,14 @@ class SemanticTriggerProcessor(PostProcessorApi):
             description_embedding = None
 
             if process_type == "image":
-                cursor = self.db.execute_sql(
-                    """
-                    SELECT thumbnail_embedding FROM vec_thumbnails WHERE id = ?
-                    """,
-                    [event_id],
-                )
-                row = cursor.fetchone() if cursor else None
-                if row:
-                    thumbnail_embedding = np.frombuffer(row[0], dtype=np.float32)
+                stored = self.db.get_embedding("thumbnail", event_id)
+                if stored is not None:
+                    thumbnail_embedding = np.frombuffer(stored, dtype=np.float32)
 
             if process_type == "text":
-                cursor = self.db.execute_sql(
-                    """
-                    SELECT description_embedding FROM vec_descriptions WHERE id = ?
-                    """,
-                    [event_id],
-                )
-                row = cursor.fetchone() if cursor else None
-                if row:
-                    description_embedding = np.frombuffer(row[0], dtype=np.float32)
+                stored = self.db.get_embedding("description", event_id)
+                if stored is not None:
+                    description_embedding = np.frombuffer(stored, dtype=np.float32)
 
             # Skip processing if we don't have any embeddings
             if thumbnail_embedding is None and description_embedding is None:

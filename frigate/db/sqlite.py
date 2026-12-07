@@ -1,0 +1,159 @@
+"""SQLite database used by Frigate, with typed embedding read helpers."""
+
+import logging
+from typing import Any
+
+from frigate.config.database import SqliteConfig
+from frigate.db.sqlitevecq import SqliteVecQueueDatabase
+from frigate.db.vector.base import VectorKind, vector_table
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["FrigateSqliteDatabase", "build_sqlite_pragmas"]
+
+
+def build_sqlite_pragmas(cfg: SqliteConfig) -> dict[str, Any]:
+    """Build the connection pragmas applied to every Frigate SQLite connection.
+
+    Args:
+        cfg: SQLite tuning configuration
+
+    Returns:
+        Pragma names mapped to the values peewee applies on connect
+    """
+    return {
+        "auto_vacuum": "FULL",  # Does not defragment database
+        # a negative cache_size is in KiB, matching the historical -512 * 1000
+        "cache_size": -cfg.cache_size_mb * 1000,
+        # Safe when using WAL https://www.sqlite.org/pragma.html#pragma_synchronous
+        "synchronous": "NORMAL",
+    }
+
+
+class FrigateSqliteDatabase(SqliteVecQueueDatabase):
+    """Queue backed SQLite database that also implements the vector read API."""
+
+    def _vector_source(self, kind: VectorKind) -> tuple[str, str] | None:
+        """Return the table and column for a kind, or None if it can't be read.
+
+        vec0 tables are only created once semantic search has run, and reading
+        one without the extension loaded fails, so both are checked up front.
+        """
+        table, column = vector_table(kind)
+
+        # checking the table first opens the connection, which is what decides
+        # whether the vec extension actually loaded
+        if not self._table_exists(table):
+            logger.debug("Skipping %s read, table does not exist", table)
+            return None
+
+        if not self.load_vec_extension:
+            logger.debug("Skipping %s read, sqlite-vec is not loaded", table)
+            return None
+
+        return table, column
+
+    def get_embedding(self, kind: VectorKind, event_id: str) -> bytes | None:
+        """Return the stored embedding for an id.
+
+        Args:
+            kind: Which embedding table to read
+            event_id: The id the embedding was stored under
+
+        Returns:
+            The raw float32 embedding bytes, or None if there is none
+        """
+        source = self._vector_source(kind)
+
+        if source is None:
+            return None
+
+        table, column = source
+        cursor = self.execute_sql(
+            f"SELECT {column} FROM {table} WHERE id = ?", [event_id]
+        )
+        row = cursor.fetchone() if cursor else None
+
+        if not row:
+            return None
+
+        return bytes(row[0])
+
+    def search_embeddings(
+        self,
+        kind: VectorKind,
+        query: bytes,
+        k: int = 100,
+        event_ids: list[str] | None = None,
+    ) -> list[tuple[str, float]]:
+        """Run a nearest neighbor search against an embeddings table.
+
+        Args:
+            kind: Which embedding table to search
+            query: The serialized float32 query vector
+            k: Maximum number of neighbors to return
+            event_ids: Optional ids to restrict the search to
+
+        Returns:
+            (id, distance) rows ordered by ascending distance
+
+        Raises:
+            ValueError: If k is not a positive integer
+        """
+        if isinstance(k, bool) or not isinstance(k, int) or k < 1:
+            raise ValueError(f"k must be a positive integer, got {k!r}")
+
+        source = self._vector_source(kind)
+
+        if source is None:
+            return []
+
+        table, column = source
+
+        # k is validated above, so it is safe to inline as vec0 expects
+        sql_query = f"""
+            SELECT
+                id,
+                distance
+            FROM {table}
+            WHERE {column} MATCH ?
+                AND k = {k}
+        """
+        parameters: list[Any] = [query]
+
+        # the IN clause is the only filter sqlite-vec supports on vec0 tables
+        if event_ids:
+            sql_query += " AND id IN ({})".format(",".join("?" * len(event_ids)))
+            parameters.extend(event_ids)
+
+        # order by distance DESC is not implemented in sqlite-vec, so cosine
+        # distance is returned ascending
+        sql_query += " ORDER BY distance"
+
+        rows = self.execute_sql(sql_query, parameters).fetchall()
+
+        return [(row[0], row[1]) for row in rows]
+
+    def find_embedding_ids_like(
+        self, kind: VectorKind, pattern: str
+    ) -> list[tuple[str]]:
+        """Return the ids in an embeddings table matching a LIKE pattern.
+
+        Args:
+            kind: Which embedding table to read
+            pattern: A SQL LIKE pattern, such as "%name%"
+
+        Returns:
+            Matching ids as one-element rows
+        """
+        source = self._vector_source(kind)
+
+        if source is None:
+            return []
+
+        table, _ = source
+        rows = self.execute_sql(
+            f"SELECT id FROM {table} WHERE id LIKE ?", (pattern,)
+        ).fetchall()
+
+        return [(row[0],) for row in rows]

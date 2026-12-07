@@ -3,7 +3,6 @@ import logging
 import multiprocessing as mp
 import os
 import secrets
-import shutil
 from collections.abc import Callable
 from multiprocessing import Queue
 from multiprocessing.managers import DictProxy, SyncManager
@@ -12,8 +11,6 @@ from pathlib import Path
 
 import psutil
 import uvicorn
-from peewee_migrate import Router
-from playhouse.sqlite_ext import SqliteExtDatabase
 
 from frigate.api.auth import hash_password
 from frigate.api.fastapi_app import create_fastapi_app
@@ -44,7 +41,8 @@ from frigate.const import (
     TRIGGER_DIR,
 )
 from frigate.data_processing.types import DataProcessorMetrics
-from frigate.db.sqlitevecq import SqliteVecQueueDatabase
+from frigate.db.factory import DbRole, create_database, create_migration_database
+from frigate.db.maintenance import run_migrations, vacuum_if_needed
 from frigate.debug_replay import (
     DebugReplayManager,
     cleanup_replay_cameras,
@@ -178,51 +176,15 @@ class FrigateApp:
         self.timeline_queue: Queue = mp.Queue()
 
     def init_database(self) -> None:
-        def vacuum_db(db: SqliteExtDatabase) -> None:
-            logger.info("Running database vacuum")
-            db.execute_sql("VACUUM;")
-
-            try:
-                with open(f"{CONFIG_DIR}/.vacuum", "w") as f:
-                    f.write(str(datetime.datetime.now().timestamp()))
-            except PermissionError:
-                logger.error("Unable to write to /config to save DB state")
-
-        # Migrate DB schema
-        migrate_db = SqliteExtDatabase(self.config.database.path)
-
-        # Run migrations
-        del logging.getLogger("peewee_migrate").handlers[:]
-        router = Router(migrate_db)
-
-        if len(router.diff) > 0:
-            logger.info("Making backup of DB before migrations...")
-            shutil.copyfile(
-                self.config.database.path,
-                self.config.database.path.replace("frigate.db", "backup.db"),
-            )
-
-        router.run()
+        run_migrations(self.config.database)
 
         # check if vacuum needs to be run
-        if os.path.exists(f"{CONFIG_DIR}/.vacuum"):
-            with open(f"{CONFIG_DIR}/.vacuum") as f:
-                try:
-                    timestamp = round(float(f.readline()))
-                except Exception:
-                    timestamp = 0
+        maintenance_db = create_migration_database(self.config.database)
 
-                if (
-                    timestamp
-                    < (
-                        datetime.datetime.now() - datetime.timedelta(weeks=2)
-                    ).timestamp()
-                ):
-                    vacuum_db(migrate_db)
-        else:
-            vacuum_db(migrate_db)
-
-        migrate_db.close()
+        try:
+            vacuum_if_needed(maintenance_db, self.config.database.sqlite.vacuum)
+        finally:
+            maintenance_db.close()
 
     def init_go2rtc(self) -> None:
         for proc in psutil.process_iter(["pid", "name"]):
@@ -257,19 +219,15 @@ class FrigateApp:
     def bind_database(self) -> None:
         """Bind db to the main process."""
         # NOTE: all db accessing processes need to be created before the db can be bound to the main process
-        self.db = SqliteVecQueueDatabase(
-            self.config.database.path,
-            pragmas={
-                "auto_vacuum": "FULL",  # Does not defragment database
-                "cache_size": -512 * 1000,  # 512MB of cache,
-                "synchronous": "NORMAL",  # Safe when using WAL https://www.sqlite.org/pragma.html#pragma_synchronous
-            },
+        self.db = create_database(
+            self.config.database,
+            DbRole.MAIN,
             timeout=max(
                 60,
                 10
                 * len([c for c in self.config.cameras.values() if c.enabled_in_config]),
             ),
-            load_vec_extension=True,
+            vectors=True,
         )
         models = [
             Event,

@@ -59,7 +59,7 @@ from frigate.data_processing.real_time.license_plate import (
     LicensePlateRealTimeProcessor,
 )
 from frigate.data_processing.types import DataProcessorMetrics, PostProcessDataEnum
-from frigate.db.sqlitevecq import SqliteVecQueueDatabase
+from frigate.db.factory import DbRole, create_database
 from frigate.events.types import (
     EventStateEnum,
     EventTypeEnum,
@@ -124,17 +124,13 @@ class EmbeddingMaintainer(threading.Thread):
         self.enrichment_config_subscriber = ConfigSubscriber("config/")
 
         # Configure Frigate DB
-        db = SqliteVecQueueDatabase(
-            config.database.path,
-            pragmas={
-                "auto_vacuum": "FULL",  # Does not defragment database
-                "cache_size": -512 * 1000,  # 512MB of cache
-                "synchronous": "NORMAL",  # Safe when using WAL https://www.sqlite.org/pragma.html#pragma_synchronous
-            },
+        db = create_database(
+            config.database,
+            DbRole.EMBEDDINGS,
             timeout=max(
                 60, 10 * len([c for c in config.cameras.values() if c.enabled])
             ),
-            load_vec_extension=True,
+            vectors=True,
         )
         models = [Event, Recordings, ReviewSegment, Trigger]
         db.bind(models)

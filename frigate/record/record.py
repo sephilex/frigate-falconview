@@ -3,10 +3,9 @@
 import logging
 from multiprocessing.synchronize import Event as MpEvent
 
-from playhouse.sqliteq import SqliteQueueDatabase
-
 from frigate.config import FrigateConfig
 from frigate.const import PROCESS_PRIORITY_HIGH
+from frigate.db.factory import DbRole, create_database
 from frigate.models import Recordings, ReviewSegment
 from frigate.record.maintainer import RecordingMaintainer
 from frigate.util.process import FrigateProcess
@@ -26,16 +25,13 @@ class RecordProcess(FrigateProcess):
 
     def run(self) -> None:
         self.pre_run_setup(self.config.logger)
-        db = SqliteQueueDatabase(
-            self.config.database.path,
-            pragmas={
-                "auto_vacuum": "FULL",  # Does not defragment database
-                "cache_size": -512 * 1000,  # 512MB of cache
-                "synchronous": "NORMAL",  # Safe when using WAL https://www.sqlite.org/pragma.html#pragma_synchronous
-            },
+        db = create_database(
+            self.config.database,
+            DbRole.RECORD,
             timeout=max(
                 60, 10 * len([c for c in self.config.cameras.values() if c.enabled])
             ),
+            vectors=False,
         )
         models = [ReviewSegment, Recordings]
         db.bind(models)

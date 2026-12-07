@@ -23,7 +23,7 @@ from frigate.const import (
     UPDATE_MODEL_STATE,
 )
 from frigate.data_processing.types import DataProcessorMetrics
-from frigate.db.sqlitevecq import SqliteVecQueueDatabase
+from frigate.db.sqlite import FrigateSqliteDatabase
 from frigate.models import Event, Trigger
 from frigate.types import ModelStatusTypesEnum
 from frigate.util.builtin import EventsPerSecond, InferenceSpeed, serialize
@@ -73,7 +73,7 @@ class Embeddings:
     def __init__(
         self,
         config: FrigateConfig,
-        db: SqliteVecQueueDatabase,
+        db: FrigateSqliteDatabase,
         metrics: DataProcessorMetrics,
         genai_manager=None,
     ) -> None:
@@ -632,14 +632,10 @@ class Embeddings:
 
         elif trigger.type == "thumbnail":
             # For image triggers, trigger.data should be an image ID
-            # Try to get embedding from vec_thumbnails table first
-            cursor = self.db.execute_sql(
-                "SELECT thumbnail_embedding FROM vec_thumbnails WHERE id = ?",
-                [trigger.data],
-            )
-            row = cursor.fetchone() if cursor else None
-            if row:
-                return row[0]  # Already in bytes format
+            # Try to reuse the stored thumbnail embedding first
+            stored = self.db.get_embedding("thumbnail", trigger.data)
+            if stored is not None:
+                return stored
             else:
                 logger.debug(
                     f"No thumbnail embedding found for image ID: {trigger.data}, generating from saved trigger thumbnail"

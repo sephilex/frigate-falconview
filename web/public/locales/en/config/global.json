@@ -77,6 +77,34 @@
     "path": {
       "label": "Database path",
       "description": "Filesystem path where the Frigate SQLite database file will be stored."
+    },
+    "sqlite": {
+      "label": "SQLite",
+      "description": "SQLite specific tuning and maintenance settings.",
+      "cache_size_mb": {
+        "label": "Cache size (MB)",
+        "description": "Size of the SQLite page cache for each database connection, in megabytes."
+      },
+      "vacuum": {
+        "label": "Vacuum",
+        "description": "Settings that control when the SQLite database is vacuumed.",
+        "enabled": {
+          "label": "Enable vacuum",
+          "description": "Periodically run VACUUM on the SQLite database at startup to reclaim unused space."
+        },
+        "interval_days": {
+          "label": "Vacuum interval (days)",
+          "description": "Minimum number of days between VACUUM runs."
+        },
+        "min_freelist_ratio": {
+          "label": "Minimum free page ratio",
+          "description": "Only run VACUUM when the fraction of free pages in the database is at least this value. Set to 0 to always run VACUUM when the interval has elapsed."
+        },
+        "require_free_disk_ratio": {
+          "label": "Required free disk ratio",
+          "description": "Only run VACUUM when the free disk space is at least this multiple of the database file size, since VACUUM writes a full copy of the database."
+        }
+      }
     }
   },
   "go2rtc": {
