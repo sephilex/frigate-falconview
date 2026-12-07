@@ -10,7 +10,7 @@ from typing import Any
 
 from frigate.config import FrigateConfig
 from frigate.const import CLIPS_DIR
-from frigate.db.sqlitevecq import SqliteVecQueueDatabase
+from frigate.db.factory import FrigateDatabase
 from frigate.models import Event, Timeline
 from frigate.util.file import delete_event_snapshot, delete_event_thumbnail
 
@@ -21,9 +21,7 @@ CHUNK_SIZE = 50
 
 
 class EventCleanup(threading.Thread):
-    def __init__(
-        self, config: FrigateConfig, stop_event: MpEvent, db: SqliteVecQueueDatabase
-    ):
+    def __init__(self, config: FrigateConfig, stop_event: MpEvent, db: FrigateDatabase):
         super().__init__(name="event_cleanup")
         self.config = config
         self.stop_event = stop_event

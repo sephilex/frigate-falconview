@@ -48,6 +48,7 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateTopic,
 )
 from frigate.const import REDACTED_CREDENTIAL_SENTINEL
+from frigate.db.url import redact_database_url
 from frigate.ffmpeg_presets import FFMPEG_HWACCEL_VAAPI, _gpu_selector
 from frigate.genai import PROVIDERS, load_providers
 from frigate.jobs.media_sync import (
@@ -308,6 +309,11 @@ def config(request: Request):
 
     # redact proxy secret
     redact_credential(config["proxy"], "auth_secret")
+
+    # redact the database password, keeping the rest of the URL visible
+    database_dict = config.get("database", {})
+    if database_dict.get("url"):
+        database_dict["url"] = redact_database_url(database_dict["url"])
 
     # redact genai api keys
     for _genai_name, genai_cfg in config.get("genai", {}).items():
@@ -722,6 +728,31 @@ def config_save(save_option: str, body: Any = Body(media_type="text/plain")):
         )
 
 
+DATABASE_URL_KEY = "database.url"
+
+
+def _drop_masked_database_url(updates: dict, config: FrigateConfig) -> dict:
+    """Drop a database URL that is still the redacted one sent by /config.
+
+    /config replaces the password in database.url with a placeholder, so the
+    settings UI can send the redacted URL back when other database fields are
+    edited. Dropping it keeps the saved YAML value, including any environment
+    variable placeholder, instead of writing the redacted password.
+    """
+    current_url = config.database.url
+
+    if DATABASE_URL_KEY not in updates or not current_url:
+        return updates
+
+    redacted_url = redact_database_url(current_url)
+    incoming_url = updates[DATABASE_URL_KEY]
+
+    if incoming_url == redacted_url and redacted_url != current_url:
+        return {k: v for k, v in updates.items() if k != DATABASE_URL_KEY}
+
+    return updates
+
+
 def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> None:
     """Substitute incoming `*:*` masked credentials with the in-memory ones.
 
@@ -773,6 +804,7 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
             updates = {
                 k: v for k, v in updates.items() if v != REDACTED_CREDENTIAL_SENTINEL
             }
+            updates = _drop_masked_database_url(updates, request.app.frigate_config)
 
         if not updates:
             return JSONResponse(
@@ -924,6 +956,8 @@ def config_set(request: Request, body: AppConfigSetBody):
                         for k, v in updates.items()
                         if v != REDACTED_CREDENTIAL_SENTINEL
                     }
+
+                updates = _drop_masked_database_url(updates, request.app.frigate_config)
 
                 if not updates:
                     return JSONResponse(

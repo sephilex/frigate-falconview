@@ -1,0 +1,54 @@
+# Example: run Frigate with PostgreSQL 16 and pgvector (experimental).
+#
+# The database is created with the C locale so text sorts by byte value, the
+# same way SQLite orders it. Point Frigate at it in config.yml:
+#
+#   database:
+#     engine: postgresql
+#     url: postgresql://frigate:{FRIGATE_POSTGRES_PASSWORD}@postgres:5432/frigate
+#
+# FRIGATE_POSTGRES_PASSWORD is read from the environment below, so the
+# password never has to be written into config.yml.
+#
+# If /config/frigate.db already holds Frigate data, Frigate refuses to start on
+# an empty PostgreSQL database and logs the command that imports it. Set
+# database.sqlite_import to ignore to start with an empty database instead.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: frigate-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: frigate
+      POSTGRES_USER: frigate
+      POSTGRES_PASSWORD: ${FRIGATE_POSTGRES_PASSWORD:?set FRIGATE_POSTGRES_PASSWORD}
+      POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
+    volumes:
+      - ./postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U frigate -d frigate"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:stable
+    container_name: frigate
+    restart: unless-stopped
+    shm_size: "512mb"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      FRIGATE_POSTGRES_PASSWORD: ${FRIGATE_POSTGRES_PASSWORD:?set FRIGATE_POSTGRES_PASSWORD}
+    volumes:
+      - ./config:/config
+      - ./storage:/media/frigate
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs:
+          size: 1000000000
+    ports:
+      - "8971:8971"
+      - "8554:8554"

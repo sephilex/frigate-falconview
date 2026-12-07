@@ -23,7 +23,7 @@ from frigate.const import (
     UPDATE_MODEL_STATE,
 )
 from frigate.data_processing.types import DataProcessorMetrics
-from frigate.db.sqlite import FrigateSqliteDatabase
+from frigate.db.factory import FrigateDatabase
 from frigate.models import Event, Trigger
 from frigate.types import ModelStatusTypesEnum
 from frigate.util.builtin import EventsPerSecond, InferenceSpeed, serialize
@@ -75,7 +75,7 @@ class Embeddings:
     def __init__(
         self,
         config: FrigateConfig,
-        db: FrigateSqliteDatabase,
+        db: FrigateDatabase,
         metrics: DataProcessorMetrics,
         genai_manager=None,
     ) -> None:

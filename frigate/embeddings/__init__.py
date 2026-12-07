@@ -17,7 +17,7 @@ from frigate.comms.embeddings_updater import EmbeddingsRequestEnum, EmbeddingsRe
 from frigate.config import FrigateConfig
 from frigate.const import CONFIG_DIR, FACE_DIR, PROCESS_PRIORITY_HIGH
 from frigate.data_processing.types import DataProcessorMetrics
-from frigate.db.sqlite import FrigateSqliteDatabase
+from frigate.db.factory import FrigateDatabase
 from frigate.models import Event
 from frigate.util.builtin import serialize
 from frigate.util.classification import kickoff_model_training
@@ -65,7 +65,7 @@ class EmbeddingProcess(FrigateProcess):
 
 
 class EmbeddingsContext:
-    def __init__(self, db: FrigateSqliteDatabase):
+    def __init__(self, db: FrigateDatabase):
         self.db = db
         self.thumb_stats = ZScoreNormalization()
         self.desc_stats = ZScoreNormalization()

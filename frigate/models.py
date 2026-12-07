@@ -10,7 +10,8 @@ from peewee import (
     Model,
     TextField,
 )
-from playhouse.sqlite_ext import JSONField
+
+from frigate.db.fields import JSONField
 
 
 class Event(Model):

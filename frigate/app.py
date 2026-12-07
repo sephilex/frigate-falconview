@@ -41,8 +41,8 @@ from frigate.const import (
     TRIGGER_DIR,
 )
 from frigate.data_processing.types import DataProcessorMetrics
-from frigate.db.factory import DbRole, create_database, create_migration_database
-from frigate.db.maintenance import run_migrations, vacuum_if_needed
+from frigate.db.factory import DbRole, create_database
+from frigate.db.maintenance import initialize_database
 from frigate.debug_replay import (
     DebugReplayManager,
     cleanup_replay_cameras,
@@ -176,15 +176,8 @@ class FrigateApp:
         self.timeline_queue: Queue = mp.Queue()
 
     def init_database(self) -> None:
-        run_migrations(self.config.database)
-
-        # check if vacuum needs to be run
-        maintenance_db = create_migration_database(self.config.database)
-
-        try:
-            vacuum_if_needed(maintenance_db, self.config.database.sqlite.vacuum)
-        finally:
-            maintenance_db.close()
+        # migrations, then VACUUM on SQLite when it is due
+        initialize_database(self.config.database)
 
     def init_go2rtc(self) -> None:
         for proc in psutil.process_iter(["pid", "name"]):

@@ -5,7 +5,6 @@ import re
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from joserfc.jwk import OctKey
-from playhouse.sqliteq import SqliteQueueDatabase
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -37,6 +36,7 @@ from frigate.config import FrigateConfig
 from frigate.config.camera.updater import CameraConfigUpdatePublisher
 from frigate.config.holder import ConfigHolder
 from frigate.config.profile_manager import ProfileManager
+from frigate.db.factory import FrigateDatabase
 from frigate.debug_replay import DebugReplayManager, debug_replay_auto_stop_watchdog
 from frigate.embeddings import EmbeddingsContext
 from frigate.genai import GenAIClientManager
@@ -63,7 +63,7 @@ class RemoteUserPlugin(Plugin):
 
 def create_fastapi_app(
     frigate_config: FrigateConfig,
-    database: SqliteQueueDatabase,
+    database: FrigateDatabase,
     embeddings: EmbeddingsContext | None,
     detected_frames_processor,
     storage_maintainer: StorageMaintainer,

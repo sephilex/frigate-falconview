@@ -18,7 +18,7 @@ from frigate.comms.inter_process import InterProcessRequestor
 from frigate.config import FrigateConfig
 from frigate.const import CONFIG_DIR
 from frigate.data_processing.types import PostProcessDataEnum
-from frigate.db.sqlite import FrigateSqliteDatabase
+from frigate.db.factory import FrigateDatabase
 from frigate.embeddings.embeddings import Embeddings
 from frigate.embeddings.util import ZScoreNormalization
 from frigate.models import Event, Trigger
@@ -36,7 +36,7 @@ WRITE_DEBUG_IMAGES = False
 class SemanticTriggerProcessor(PostProcessorApi):
     def __init__(
         self,
-        db: FrigateSqliteDatabase,
+        db: FrigateDatabase,
         config: FrigateConfig,
         requestor: InterProcessRequestor,
         sub_label_publisher: EventMetadataPublisher,

@@ -12,7 +12,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from peewee import SQL, DoesNotExist
+from peewee import DoesNotExist
 
 from frigate.camera.state import CameraState
 from frigate.comms.detections_updater import DetectionPublisher, DetectionTypeEnum
@@ -419,12 +419,7 @@ class TrackedObjectProcessor(threading.Thread):
             # manually updating a sub_label from the UI is only possible for ended tracked objects
             try:
                 review_segment = ReviewSegment.get(
-                    (
-                        SQL(
-                            "json_extract(data, '$.detections') LIKE ?",
-                            [f'%"{event_id}"%'],
-                        )
-                    )
+                    (ReviewSegment.data["detections"].cast("text") % f'*"{event_id}"*')
                     & (ReviewSegment.end_time.is_null(False))
                 )
 

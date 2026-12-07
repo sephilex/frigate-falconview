@@ -74,6 +74,14 @@
   "database": {
     "label": "Database",
     "description": "Settings for the SQLite database used by Frigate to store tracked object and recording metadata.",
+    "engine": {
+      "label": "Database engine",
+      "description": "Database engine used to store Frigate data. PostgreSQL support is experimental and requires the pgvector extension."
+    },
+    "url": {
+      "label": "PostgreSQL URL",
+      "description": "Connection URL for the PostgreSQL database, such as postgresql://user:password@host:5432/frigate. Required when the engine is postgresql."
+    },
     "path": {
       "label": "Database path",
       "description": "Filesystem path where the Frigate SQLite database file will be stored."
@@ -105,6 +113,30 @@
           "description": "Only run VACUUM when the free disk space is at least this multiple of the database file size, since VACUUM writes a full copy of the database."
         }
       }
+    },
+    "pool": {
+      "label": "PostgreSQL pool",
+      "description": "PostgreSQL connection pool and session settings.",
+      "max_connections": {
+        "label": "Maximum connections",
+        "description": "Maximum number of pooled PostgreSQL connections for each Frigate process. Leave empty to use a default that depends on the process."
+      },
+      "stale_timeout": {
+        "label": "Stale timeout (seconds)",
+        "description": "Idle pooled connections older than this many seconds are closed instead of being reused."
+      },
+      "statement_timeout_ms": {
+        "label": "Statement timeout (ms)",
+        "description": "Maximum time a single PostgreSQL statement may run before it is canceled, in milliseconds. Set to 0 to disable the timeout."
+      },
+      "hnsw_ef_search": {
+        "label": "HNSW ef_search",
+        "description": "Size of the pgvector HNSW candidate list used for semantic search. It must be at least the number of results requested for searches to return a full page."
+      }
+    },
+    "sqlite_import": {
+      "label": "SQLite import mode",
+      "description": "What to do when PostgreSQL is empty and an existing SQLite database is found at the database path. prompt stops startup and logs the migration command, auto imports the SQLite data, and ignore starts with an empty PostgreSQL database."
     }
   },
   "go2rtc": {
