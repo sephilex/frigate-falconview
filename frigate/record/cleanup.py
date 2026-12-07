@@ -112,7 +112,11 @@ class RecordingCleanup(threading.Thread):
         """Delete recordings for existing camera based on retention config."""
         # Get the timestamp for cutoff of retained days
 
-        # Get recordings to check for expiration
+        # Get recordings to check for expiration.
+        # Every segment satisfies start_time <= end_time, so bounding start_time
+        # lets the database seek directly on (camera, start_time) instead of
+        # scanning the entire history of the camera.
+        max_expire_date = max(continuous_expire_date, motion_expire_date)
         recordings = (
             Recordings.select(
                 Recordings.id,
@@ -125,6 +129,7 @@ class RecordingCleanup(threading.Thread):
             )
             .where(
                 (Recordings.camera == config.name)
+                & (Recordings.start_time < max_expire_date)
                 & (
                     (
                         (Recordings.end_time < continuous_expire_date)
@@ -287,18 +292,34 @@ class RecordingCleanup(threading.Thread):
         expire_before = (
             datetime.datetime.now() - datetime.timedelta(days=expire_days)
         ).timestamp()
-        no_camera_recordings = (
-            Recordings.select(
-                Recordings.id,
-                Recordings.path,
-            )
-            .where(
-                Recordings.camera.not_in(list(self.config.cameras.keys())),  # type: ignore[call-arg, arg-type, misc]
-                Recordings.end_time < expire_before,
-            )
-            .namedtuples()
-            .iterator()
+        active_cameras = set(self.config.cameras.keys())
+        cursor = Recordings._meta.database.execute_sql(
+            "WITH RECURSIVE cams(c) AS ("
+            " SELECT MIN(camera) FROM recordings"
+            " UNION ALL"
+            " SELECT (SELECT MIN(camera) FROM recordings WHERE camera > c)"
+            " FROM cams WHERE c IS NOT NULL"
+            ") SELECT c FROM cams WHERE c IS NOT NULL"
         )
+        deleted_cameras = [
+            row[0] for row in cursor.fetchall() if row[0] not in active_cameras
+        ]
+        if deleted_cameras:
+            no_camera_recordings = (
+                Recordings.select(
+                    Recordings.id,
+                    Recordings.path,
+                )
+                .where(
+                    Recordings.camera << deleted_cameras,
+                    Recordings.start_time < expire_before,
+                    Recordings.end_time < expire_before,
+                )
+                .namedtuples()
+                .iterator()
+            )
+        else:
+            no_camera_recordings = iter(())
 
         maybe_empty_dirs = set()
 

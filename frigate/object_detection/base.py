@@ -1,5 +1,6 @@
 import datetime
 import logging
+import os
 import queue
 import threading
 import time
@@ -31,6 +32,65 @@ from frigate.util.process import FrigateProcess
 from .util import tensor_transform
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_cpu_list(spec: str) -> set[int]:
+    """Parse Linux CPU list syntax (e.g. '4-7' or '4-5,7') into CPU IDs."""
+    cpus: set[int] = set()
+    for part in spec.split(","):
+        item = part.strip()
+        if not item:
+            raise ValueError("empty CPU list token")
+        if "-" in item:
+            bounds = item.split("-")
+            if len(bounds) != 2:
+                raise ValueError(f"invalid CPU range: {item!r}")
+            start, end = int(bounds[0].strip()), int(bounds[1].strip())
+            if start < 0 or end < start:
+                raise ValueError(f"invalid CPU range bounds: {item!r}")
+            cpus.update(range(start, end + 1))
+        else:
+            cpu = int(item)
+            if cpu < 0:
+                raise ValueError(f"negative CPU id: {item!r}")
+            cpus.add(cpu)
+    if not cpus:
+        raise ValueError("empty CPU set")
+    return cpus
+
+
+def _apply_detector_cpu_affinity(detector_name: str) -> None:
+    """Bind the current detector process to FRIGATE_DETECTOR_CPU_AFFINITY if set."""
+    raw = os.environ.get("FRIGATE_DETECTOR_CPU_AFFINITY", "").strip()
+    if not raw or not hasattr(os, "sched_setaffinity"):
+        return
+    try:
+        requested = _parse_cpu_list(raw)
+        allowed = os.sched_getaffinity(0)
+        target = requested & allowed
+        if not target:
+            logger.warning(
+                "Detector %s: requested CPU affinity %r has empty intersection with allowed %s, skipping",
+                detector_name,
+                raw,
+                sorted(allowed),
+            )
+            return
+        os.sched_setaffinity(0, target)
+        actual = sorted(os.sched_getaffinity(0))
+        logger.info(
+            "Detector %s CPU affinity set to %s (requested=%s)",
+            detector_name,
+            actual,
+            raw,
+        )
+    except (ValueError, OSError) as exc:
+        logger.warning(
+            "Detector %s: failed to apply CPU affinity %r (%s), keeping default",
+            detector_name,
+            raw,
+            exc,
+        )
 
 
 class ObjectDetector(ABC):
@@ -138,6 +198,7 @@ class DetectorRunner(FrigateProcess):
 
     def run(self) -> None:
         self.pre_run_setup(self.config.logger)
+        _apply_detector_cpu_affinity(self.name)
 
         frame_manager = SharedMemoryFrameManager()
         object_detector = LocalObjectDetector(detector_config=self.detector_config)
@@ -278,6 +339,7 @@ class AsyncDetectorRunner(FrigateProcess):
 
     def run(self) -> None:
         self.pre_run_setup(self.config.logger)
+        _apply_detector_cpu_affinity(self.name)
 
         self._frame_manager = SharedMemoryFrameManager()
         self._publisher = ObjectDetectorPublisher()

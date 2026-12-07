@@ -815,11 +815,25 @@ def events_search(
     if not search_results:
         return JSONResponse(content=[])
 
-    # Fetch events in a single query
+    # Fetch events in a single query. A review segment that lists an event
+    # overlaps it, so bound the join by time to use the start_time index.
+    max_review_duration = (
+        ReviewSegment.select(
+            fn.MAX(
+                fn.COALESCE(ReviewSegment.end_time, datetime.datetime.now().timestamp())
+                - ReviewSegment.start_time
+            )
+        ).scalar()
+        or 0
+    )
     events_query = Event.select(*selected_columns).join(
         ReviewSegment,
         JOIN.LEFT_OUTER,
-        on=(fn.json_extract(ReviewSegment.data, "$.detections").contains(Event.id)),
+        on=(
+            fn.json_extract(ReviewSegment.data, "$.detections").contains(Event.id)
+            & (ReviewSegment.start_time >= Event.start_time - max_review_duration)
+            & (ReviewSegment.start_time <= fn.COALESCE(Event.end_time, 1e18))
+        ),
     )
 
     # Apply filters, if any

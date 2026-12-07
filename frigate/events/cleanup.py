@@ -88,6 +88,7 @@ class EventCleanup(threading.Thread):
                 )
                 .where(
                     Event.camera.not_in(self.camera_keys),  # type: ignore[arg-type,call-arg,misc]
+                    Event.has_snapshot == True,
                     Event.start_time < expire_after,
                     Event.label == event.label,
                     Event.retain_indefinitely == False,
@@ -110,6 +111,7 @@ class EventCleanup(threading.Thread):
             # update the clips attribute for the db entry
             query = Event.select(Event.id).where(
                 Event.camera.not_in(self.camera_keys),  # type: ignore[arg-type,call-arg,misc]
+                Event.has_snapshot == True,
                 Event.start_time < expire_after,
                 Event.label == event.label,
                 Event.retain_indefinitely == False,
@@ -165,6 +167,7 @@ class EventCleanup(threading.Thread):
                     )
                     .where(
                         Event.camera == name,
+                        Event.has_snapshot == True,
                         Event.start_time < expire_after,
                         Event.label == event.label,
                         Event.retain_indefinitely == False,
@@ -215,6 +218,7 @@ class EventCleanup(threading.Thread):
             )
             .where(
                 Event.camera.not_in(self.camera_keys),  # type: ignore[arg-type,call-arg,misc]
+                Event.has_clip == True,
                 Event.start_time < expire_after,
                 Event.retain_indefinitely == False,
             )
@@ -246,6 +250,7 @@ class EventCleanup(threading.Thread):
         # update the clips attribute for the db entry
         query = Event.select(Event.id).where(
             Event.camera.not_in(self.camera_keys),  # type: ignore[arg-type,call-arg,misc]
+            Event.has_clip == True,
             Event.start_time < expire_after,
             Event.retain_indefinitely == False,
         )
@@ -286,6 +291,7 @@ class EventCleanup(threading.Thread):
             detection_expire_date = (
                 now - datetime.timedelta(days=camera.record.detections.retain.days)
             ).timestamp()
+            max_expire_date = max(alert_expire_date, detection_expire_date)
             # grab all events after specific time
             expired_events = (
                 Event.select(
@@ -294,7 +300,9 @@ class EventCleanup(threading.Thread):
                 )
                 .where(
                     Event.camera == name,
+                    Event.has_clip == True,
                     Event.retain_indefinitely == False,
+                    Event.start_time < max_expire_date,
                     (
                         (
                             (Event.data["max_severity"] != "detection")

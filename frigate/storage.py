@@ -42,8 +42,16 @@ class StorageMaintainer(threading.Thread):
             if self.camera_storage_stats.get(camera, {}).get("needs_refresh", True):
                 self.camera_storage_stats[camera] = {
                     "needs_refresh": (
-                        Recordings.select(fn.COUNT("*"))
-                        .where(Recordings.camera == camera, Recordings.segment_size > 0)
+                        Recordings.select(fn.COUNT(SQL("*")))
+                        .from_(
+                            Recordings.select(SQL("1"))
+                            .where(
+                                Recordings.camera == camera,
+                                Recordings.segment_size > 0,
+                            )
+                            .limit(50)
+                            .alias("segment_sample")
+                        )
                         .scalar()
                         < 50
                     )
@@ -51,10 +59,15 @@ class StorageMaintainer(threading.Thread):
 
                 # calculate MB/hr from last 100 segments
                 try:
-                    # Subquery to get last 100 segments, then average their bandwidth
+                    # Subquery to get last 100 segments, then average their bandwidth.
+                    # Use (segment_size + 0) > 0 so SQLite keeps the (camera, start_time DESC)
+                    # index instead of scanning recordings_camera_segment_size + temp B-tree.
                     last_100 = (
                         Recordings.select(bandwidth_equation.alias("bw"))
-                        .where(Recordings.camera == camera, Recordings.segment_size > 0)
+                        .where(
+                            Recordings.camera == camera,
+                            (Recordings.segment_size + 0) > 0,
+                        )
                         .order_by(Recordings.start_time.desc())
                         .limit(100)
                         .alias("recent")

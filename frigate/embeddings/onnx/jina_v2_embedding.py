@@ -135,11 +135,32 @@ class JinaV2Embedding(BaseEmbedding):
                 clean_up_tokenization_spaces=True,
             )
 
-            self.runner = get_optimized_runner(
-                os.path.join(self.download_path, self.model_file),
-                self.device,
-                model_type=EnrichmentModelTypeEnum.jina_v2.value,
-            )
+            split = [
+                os.path.join(self.download_path, f"{name}_fp16.onnx")
+                for name in ("text", "vision")
+            ]
+            if self.model_file == "model_fp16.onnx" and all(
+                os.path.exists(p) for p in split
+            ):
+                # Use split text/vision halves of model_fp16.onnx so a text query
+                # does not also run the vision tower on a dummy 512x512 image.
+                self.text_runner, self.vision_runner = [
+                    get_optimized_runner(
+                        p,
+                        self.device,
+                        model_type=EnrichmentModelTypeEnum.jina_v2.value,
+                    )
+                    for p in split
+                ]
+                self.runner = self.text_runner
+                logger.info("Using split jina-clip-v2 text/vision models")
+            else:
+                self.text_runner = self.vision_runner = None
+                self.runner = get_optimized_runner(
+                    os.path.join(self.download_path, self.model_file),
+                    self.device,
+                    model_type=EnrichmentModelTypeEnum.jina_v2.value,
+                )
 
     def _preprocess_image(self, image_data: bytes | Image.Image) -> np.ndarray:
         """
@@ -218,6 +239,17 @@ class JinaV2Embedding(BaseEmbedding):
             self._load_model_and_utils()
             processed = self._preprocess_inputs(inputs)
             batch_size = len(processed)
+
+            if self.text_runner is not None:
+                if self.embedding_type == "text":
+                    runner, input_name = self.text_runner, "input_ids"
+                elif self.embedding_type == "vision":
+                    runner, input_name = self.vision_runner, "pixel_values"
+                else:
+                    raise ValueError("Invalid embedding type")
+                outputs = runner.run({input_name: np.stack([x[0] for x in processed])})
+                embeddings = self._postprocess_outputs(outputs[0])
+                return [embedding for embedding in embeddings]
 
             # Prepare ONNX inputs with matching batch sizes
             onnx_inputs = {}
