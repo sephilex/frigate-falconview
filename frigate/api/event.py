@@ -950,7 +950,7 @@ def events_summary(
                 fn.strftime(
                     "%Y-%m-%d",
                     fn.datetime(
-                        Event.start_time,
+                        fn.MIN(Event.start_time),
                         "unixepoch",
                         period_hour_modifier,
                         period_minute_modifier,

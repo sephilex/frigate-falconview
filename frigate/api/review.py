@@ -398,7 +398,7 @@ async def review_summary(
                 fn.strftime(
                     "%Y-%m-%d",
                     fn.datetime(
-                        ReviewSegment.start_time,
+                        fn.MIN(ReviewSegment.start_time),
                         "unixepoch",
                         period_hour_modifier,
                         period_minute_modifier,
@@ -466,7 +466,7 @@ async def review_summary(
             .group_by(
                 (ReviewSegment.start_time + period_offset).cast("int") / day_in_seconds
             )
-            .order_by(ReviewSegment.start_time.desc())
+            .order_by(fn.MAX(ReviewSegment.start_time).desc())
         )
 
         # Merge results from this period

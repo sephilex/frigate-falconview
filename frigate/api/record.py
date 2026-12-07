@@ -154,7 +154,7 @@ async def recordings_summary(camera_name: str, timezone: str = "utc"):
                 fn.strftime(
                     "%Y-%m-%d %H",
                     fn.datetime(
-                        Recordings.start_time,
+                        fn.MIN(Recordings.start_time),
                         "unixepoch",
                         period_hour_modifier,
                         period_minute_modifier,
@@ -170,7 +170,7 @@ async def recordings_summary(camera_name: str, timezone: str = "utc"):
                 & (Recordings.start_time <= period_end)
             )
             .group_by((Recordings.start_time + period_offset).cast("int") / 3600)
-            .order_by(Recordings.start_time.desc())
+            .order_by(fn.MAX(Recordings.start_time).desc())
             .namedtuples()
         )
 
@@ -179,7 +179,7 @@ async def recordings_summary(camera_name: str, timezone: str = "utc"):
                 fn.strftime(
                     "%Y-%m-%d %H",
                     fn.datetime(
-                        Event.start_time,
+                        fn.MIN(Event.start_time),
                         "unixepoch",
                         period_hour_modifier,
                         period_minute_modifier,
