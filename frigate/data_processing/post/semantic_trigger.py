@@ -72,6 +72,26 @@ class SemanticTriggerProcessor(PostProcessorApi):
         if self.config.cameras[camera].semantic_search.triggers is None:
             return
 
+        # the event embedding is the same for every trigger, so it is only
+        # read from the database once
+        thumbnail_embedding: np.ndarray | None = None
+        description_embedding: np.ndarray | None = None
+
+        if process_type == "image":
+            stored = self.db.get_embedding("thumbnail", event_id)
+            if stored is not None:
+                thumbnail_embedding = np.frombuffer(stored, dtype=np.float32)
+
+        if process_type == "text":
+            stored = self.db.get_embedding("description", event_id)
+            if stored is not None:
+                description_embedding = np.frombuffer(stored, dtype=np.float32)
+
+        # Skip processing if we don't have any embeddings
+        if thumbnail_embedding is None and description_embedding is None:
+            logger.debug(f"No embeddings found for {event_id}")
+            return
+
         triggers = (
             Trigger.select(
                 Trigger.camera,
@@ -104,25 +124,6 @@ class SemanticTriggerProcessor(PostProcessorApi):
             )
 
             trigger_embedding = np.frombuffer(trigger["embedding"], dtype=np.float32)
-
-            # Get embeddings based on type
-            thumbnail_embedding = None
-            description_embedding = None
-
-            if process_type == "image":
-                stored = self.db.get_embedding("thumbnail", event_id)
-                if stored is not None:
-                    thumbnail_embedding = np.frombuffer(stored, dtype=np.float32)
-
-            if process_type == "text":
-                stored = self.db.get_embedding("description", event_id)
-                if stored is not None:
-                    description_embedding = np.frombuffer(stored, dtype=np.float32)
-
-            # Skip processing if we don't have any embeddings
-            if thumbnail_embedding is None and description_embedding is None:
-                logger.debug(f"No embeddings found for {event_id}")
-                return
 
             # Determine which embedding to compare based on trigger type
             if (

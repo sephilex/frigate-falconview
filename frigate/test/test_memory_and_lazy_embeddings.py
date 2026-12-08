@@ -1,18 +1,29 @@
 """Tests for heap trimming and idle unloading of embedding models."""
 
+import os
+import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+from PIL import Image
 from pydantic import ValidationError
 
-from frigate.config.classification import SemanticSearchConfig
+from frigate.config.classification import SemanticSearchConfig, SemanticSearchModelEnum
+from frigate.embeddings import embeddings as embeddings_module
+from frigate.embeddings.embeddings import Embeddings
 from frigate.embeddings.lazy import IdleUnloadingModel
+from frigate.embeddings.onnx import jina_v1_embedding, jina_v2_embedding
 from frigate.embeddings.onnx.base_embedding import BaseEmbedding
-from frigate.embeddings.onnx.jina_v1_embedding import JinaV1TextEmbedding
+from frigate.embeddings.onnx.jina_v1_embedding import (
+    JinaV1TextEmbedding,
+    load_cached_tokenizer,
+)
+from frigate.embeddings.onnx.jina_v2_embedding import JinaV2Embedding
 from frigate.util import memory
 
 
@@ -76,6 +87,10 @@ def _wait_for(predicate: Any, timeout: float = 2.0) -> bool:
 class TestTrimHeap(unittest.TestCase):
     def setUp(self) -> None:
         memory._load_malloc_trim.cache_clear()
+        # the libc lookup only runs on Linux, pretend to be there
+        platform = patch.object(memory.sys, "platform", "linux")
+        platform.start()
+        self.addCleanup(platform.stop)
 
     def tearDown(self) -> None:
         memory._load_malloc_trim.cache_clear()
@@ -107,8 +122,56 @@ class TestTrimHeap(unittest.TestCase):
         with patch.object(memory.ctypes, "CDLL", side_effect=OSError("missing")):
             self.assertFalse(memory.trim_heap())
 
+    def test_loads_libc_by_soname(self) -> None:
+        libc = MagicMock()
+        libc.malloc_trim.return_value = 1
+
+        with patch.object(memory.ctypes, "CDLL", return_value=libc) as cdll:
+            self.assertTrue(memory.trim_heap())
+
+        cdll.assert_called_once_with("libc.so.6")
+
+    def test_falls_back_to_process_symbols(self) -> None:
+        libc = MagicMock()
+        libc.malloc_trim.return_value = 1
+
+        with patch.object(
+            memory.ctypes, "CDLL", side_effect=[OSError("no soname"), libc]
+        ) as cdll:
+            self.assertTrue(memory.trim_heap())
+
+        self.assertEqual(cdll.call_args_list[1].args, (None,))
+
+    def test_returns_false_when_fallback_raises_type_error(self) -> None:
+        with patch.object(
+            memory.ctypes, "CDLL", side_effect=[OSError("no soname"), TypeError()]
+        ):
+            self.assertFalse(memory.trim_heap())
+
+    def test_returns_false_when_malloc_trim_call_fails(self) -> None:
+        libc = MagicMock()
+        libc.malloc_trim.side_effect = OSError("boom")
+
+        with patch.object(memory.ctypes, "CDLL", return_value=libc):
+            self.assertFalse(memory.trim_heap())
+
+    def test_skips_libc_lookup_off_linux(self) -> None:
+        for platform in ("darwin", "win32"):
+            memory._load_malloc_trim.cache_clear()
+
+            with (
+                self.subTest(platform=platform),
+                patch.object(memory.sys, "platform", platform),
+                patch.object(memory.ctypes, "CDLL") as cdll,
+            ):
+                self.assertFalse(memory.trim_heap())
+                cdll.assert_not_called()
+
     def test_real_platform_does_not_raise(self) -> None:
-        self.assertIsInstance(memory.trim_heap(), bool)
+        memory._load_malloc_trim.cache_clear()
+
+        with patch.object(memory.sys, "platform", sys.platform):
+            self.assertIsInstance(memory.trim_heap(), bool)
 
 
 @patch("frigate.embeddings.lazy.trim_heap", return_value=False)
@@ -143,7 +206,8 @@ class TestIdleUnloadingModel(unittest.TestCase):
         self.assertIsNone(model.runner)
         # trim_heap runs right after the attributes are cleared.
         self.assertTrue(_wait_for(lambda: trim.called))
-        self.assertIsNone(model.tokenizer)
+        # the tokenizer stays loaded so reloads never wait on the Hub
+        self.assertEqual(model.tokenizer, {})
 
     def test_does_not_unload_during_inference(self, _trim: MagicMock) -> None:
         model = _FakeEmbedding(delay=0.5)
@@ -208,6 +272,60 @@ class TestIdleUnloadingModel(unittest.TestCase):
         with self.assertRaises(ValueError):
             IdleUnloadingModel(_FakeEmbedding(), idle_timeout=1, check_interval=0)
 
+        with self.assertRaises(ValueError):
+            IdleUnloadingModel(_FakeEmbedding(), idle_timeout=1, unload_attrs=())
+
+    def test_check_interval_capped_by_idle_timeout(self, _trim: MagicMock) -> None:
+        wrapper = IdleUnloadingModel(
+            _FakeEmbedding(), idle_timeout=0.5, check_interval=30
+        )
+        self.addCleanup(wrapper.stop, 2.0)
+
+        self.assertEqual(wrapper._check_interval, 0.5)
+
+    def test_watcher_sleeps_while_unloaded(self, _trim: MagicMock) -> None:
+        model = _FakeEmbedding()
+
+        with patch.object(
+            IdleUnloadingModel, "_maybe_unload", return_value=False
+        ) as maybe_unload:
+            wrapper = self._make(model, idle_timeout=0.02)
+            time.sleep(0.2)
+            # never loaded, so the watcher has not polled once
+            maybe_unload.assert_not_called()
+
+            wrapper(["wake"])
+            self.assertTrue(_wait_for(lambda: maybe_unload.called))
+
+    def test_stop_exits_watcher_after_unload(self, _trim: MagicMock) -> None:
+        model = _FakeEmbedding()
+        wrapper = IdleUnloadingModel(model, idle_timeout=0.05, check_interval=0.01)
+        wrapper(["hello"])
+        self.assertTrue(_wait_for(lambda: not wrapper.is_loaded))
+
+        # the watcher now waits for a call, stop must still wake it
+        wrapper.stop(2.0)
+        self.assertFalse(wrapper._thread.is_alive())
+
+    def test_custom_unload_attrs_and_kwargs(self, _trim: MagicMock) -> None:
+        model = MagicMock()
+        model.text_runner = object()
+        model.runner = object()
+        model.return_value = ["vector"]
+        wrapper = IdleUnloadingModel(
+            model, idle_timeout=60, check_interval=0.05, unload_attrs=("text_runner",)
+        )
+        self.addCleanup(wrapper.stop, 2.0)
+
+        self.assertEqual(wrapper(["q"], embedding_type="text"), ["vector"])
+        model.assert_called_once_with(["q"], embedding_type="text")
+
+        runner = model.runner
+        self.assertTrue(wrapper.unload_now())
+        self.assertIsNone(model.text_runner)
+        # attributes outside unload_attrs are left alone
+        self.assertIs(model.runner, runner)
+
 
 class TestSemanticSearchIdleUnloadConfig(unittest.TestCase):
     def test_default_is_disabled(self) -> None:
@@ -243,6 +361,308 @@ class TestJinaV1TextEmbeddingEager(unittest.TestCase):
             JinaV1TextEmbedding("small", MagicMock())
 
         load.assert_called_once()
+
+
+class TestLoadCachedTokenizer(unittest.TestCase):
+    def test_prefers_local_files(self) -> None:
+        with patch.object(jina_v1_embedding, "AutoTokenizer") as auto:
+            auto.from_pretrained.return_value = "tok"
+
+            self.assertEqual(load_cached_tokenizer("org/model", "/cache"), "tok")
+
+        auto.from_pretrained.assert_called_once()
+        self.assertTrue(auto.from_pretrained.call_args.kwargs["local_files_only"])
+
+    def test_falls_back_to_hub_when_not_cached(self) -> None:
+        with patch.object(jina_v1_embedding, "AutoTokenizer") as auto:
+            auto.from_pretrained.side_effect = [OSError("not cached"), "tok"]
+
+            self.assertEqual(load_cached_tokenizer("org/model", "/cache"), "tok")
+
+        second = auto.from_pretrained.call_args_list[1]
+        self.assertNotIn("local_files_only", second.kwargs)
+
+    def test_reload_keeps_tokenizer(self) -> None:
+        with (
+            patch.object(jina_v1_embedding, "ModelDownloader"),
+            patch.object(jina_v1_embedding.os.path, "exists", return_value=True),
+            patch.object(
+                jina_v1_embedding, "load_cached_tokenizer", return_value="tok"
+            ) as load_tokenizer,
+            patch.object(jina_v1_embedding, "get_optimized_runner"),
+        ):
+            model = JinaV1TextEmbedding("small", MagicMock(), eager=False)
+            model._load_model_and_utils()
+            model.runner = None
+            model._load_model_and_utils()
+
+        load_tokenizer.assert_called_once()
+        self.assertEqual(model.tokenizer, "tok")
+
+
+class _SplitRunner:
+    """Fake split model runner returning named outputs."""
+
+    def __init__(self, output_name: str, outputs: list[np.ndarray]) -> None:
+        self.output_name = output_name
+        self.outputs = outputs
+        self.inputs: list[dict[str, np.ndarray]] = []
+
+    def get_output_names(self) -> list[str]:
+        return ["last_hidden_state", self.output_name]
+
+    def run(self, inputs: dict[str, np.ndarray]) -> list[np.ndarray]:
+        self.inputs.append(inputs)
+        return self.outputs
+
+
+def _cosine(a: np.ndarray, b: np.ndarray) -> float:
+    return float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
+
+
+class TestSplitJinaV2(unittest.TestCase):
+    """Split text_fp16.onnx and vision_fp16.onnx handling of jina-clip-v2."""
+
+    def _make(
+        self,
+        files: set[str],
+        runners: dict[str, Any] | None = None,
+        load_errors: set[str] | None = None,
+        model_size: str = "large",
+    ) -> tuple[JinaV2Embedding, MagicMock]:
+        runners = runners or {}
+        load_errors = load_errors or set()
+
+        def exists(path: str) -> bool:
+            return os.path.basename(path) in files
+
+        def load_runner(path: str, *_args: Any, **_kwargs: Any) -> Any:
+            name = os.path.basename(path)
+
+            if name in load_errors:
+                raise RuntimeError(f"cannot load {name}")
+
+            return runners.get(name, MagicMock(name=name))
+
+        patches = [
+            patch.object(jina_v2_embedding.os.path, "exists", side_effect=exists),
+            patch.object(jina_v2_embedding, "ModelDownloader"),
+            patch.object(
+                jina_v2_embedding,
+                "get_optimized_runner",
+                side_effect=load_runner,
+            ),
+            patch.object(
+                jina_v2_embedding,
+                "load_cached_tokenizer",
+                return_value=lambda texts, return_tensors: {
+                    "input_ids": np.array([[1, 2, 3]], dtype=np.int64)
+                },
+            ),
+        ]
+        mocks = [p.start() for p in patches]
+
+        for p in patches:
+            self.addCleanup(p.stop)
+
+        model = JinaV2Embedding(model_size, MagicMock(), device="CPU")
+        return model, mocks[2]
+
+    def test_skips_monolithic_download_with_both_split_files(self) -> None:
+        files = {"text_fp16.onnx", "vision_fp16.onnx", "preprocessor_config.json"}
+        model, load_runner = self._make(files | {"tokenizer"})
+
+        self.assertNotIn("model_fp16.onnx", model.download_urls)
+        self.assertIsNone(model.downloader)
+        self.assertTrue(model.uses_split_models)
+        loaded = {os.path.basename(c.args[0]) for c in load_runner.call_args_list}
+        self.assertEqual(loaded, {"text_fp16.onnx", "vision_fp16.onnx"})
+        self.assertIs(model.runner, model.vision_runner)
+
+    def test_half_split_warns_and_uses_monolithic(self) -> None:
+        files = {"text_fp16.onnx", "model_fp16.onnx", "preprocessor_config.json"}
+
+        with self.assertLogs(jina_v2_embedding.logger, "WARNING") as logs:
+            model, _ = self._make(files | {"tokenizer"})
+
+        self.assertIn("Only one of", logs.output[0])
+        self.assertIn("model_fp16.onnx", model.download_urls)
+        self.assertFalse(model.uses_split_models)
+        self.assertIsNone(model.text_runner)
+
+    def test_small_model_ignores_split_files(self) -> None:
+        files = {
+            "text_fp16.onnx",
+            "vision_fp16.onnx",
+            "model_quantized.onnx",
+            "preprocessor_config.json",
+            "tokenizer",
+        }
+        model, _ = self._make(files, model_size="small")
+
+        self.assertIn("model_quantized.onnx", model.download_urls)
+        self.assertFalse(model.uses_split_models)
+
+    def test_split_load_failure_falls_back_to_monolithic(self) -> None:
+        files = {
+            "text_fp16.onnx",
+            "vision_fp16.onnx",
+            "model_fp16.onnx",
+            "preprocessor_config.json",
+            "tokenizer",
+        }
+
+        with self.assertLogs(jina_v2_embedding.logger, "WARNING") as logs:
+            model, load_runner = self._make(files, load_errors={"vision_fp16.onnx"})
+
+        self.assertTrue(any("falling back" in line for line in logs.output))
+        self.assertFalse(model.uses_split_models)
+        self.assertEqual(
+            os.path.basename(load_runner.call_args.args[0]), "model_fp16.onnx"
+        )
+        self.assertIsNotNone(model.runner)
+
+    def test_split_load_failure_without_monolithic_raises(self) -> None:
+        files = {
+            "text_fp16.onnx",
+            "vision_fp16.onnx",
+            "preprocessor_config.json",
+            "tokenizer",
+        }
+
+        with (
+            self.assertRaises(RuntimeError),
+            self.assertLogs(jina_v2_embedding.logger, "ERROR"),
+        ):
+            self._make(files, load_errors={"text_fp16.onnx"})
+
+    def test_split_outputs_selected_by_name_as_float32(self) -> None:
+        rng = np.random.default_rng(0)
+        text = rng.normal(size=(1, 1024))
+        image = rng.normal(size=(1, 1024))
+        text_runner = _SplitRunner(
+            "text_embeds", [np.zeros((1, 3, 1024), dtype=np.float32), text]
+        )
+        vision_runner = _SplitRunner(
+            "image_embeds", [np.zeros((1, 5, 1024), dtype=np.float32), image]
+        )
+        files = {
+            "text_fp16.onnx",
+            "vision_fp16.onnx",
+            "preprocessor_config.json",
+            "tokenizer",
+        }
+        model, _ = self._make(
+            files,
+            runners={
+                "text_fp16.onnx": text_runner,
+                "vision_fp16.onnx": vision_runner,
+            },
+        )
+
+        text_out = model(["a person"], embedding_type="text")
+        image_out = model([Image.new("RGB", (32, 32))], embedding_type="vision")
+
+        self.assertEqual(text_out[0].shape, (768,))
+        self.assertEqual(text_out[0].dtype, np.float32)
+        self.assertEqual(image_out[0].dtype, np.float32)
+        self.assertEqual(set(text_runner.inputs[0]), {"input_ids"})
+        self.assertEqual(set(vision_runner.inputs[0]), {"pixel_values"})
+        # the split output matches the truncated monolithic text embedding
+        self.assertAlmostEqual(
+            _cosine(text_out[0], text[0, :768].astype(np.float32)), 1.0, places=6
+        )
+        self.assertAlmostEqual(
+            _cosine(image_out[0], image[0, :768].astype(np.float32)), 1.0, places=6
+        )
+
+    def test_split_output_must_be_2d(self) -> None:
+        runner = _SplitRunner("text_embeds", [np.zeros((1, 2, 3, 4))] * 2)
+
+        with self.assertRaises(ValueError):
+            JinaV2Embedding._select_split_output(runner, runner.outputs, "text_embeds")
+
+    def test_split_output_without_names_uses_first(self) -> None:
+        runner = SimpleNamespace()
+        out = JinaV2Embedding._select_split_output(
+            runner, [np.ones((2, 4), dtype=np.float64)], "text_embeds"
+        )
+
+        self.assertEqual(out.dtype, np.float32)
+        self.assertEqual(out.shape, (2, 4))
+
+    @patch("frigate.embeddings.lazy.trim_heap", return_value=False)
+    def test_idle_unload_releases_only_text_runner(self, _trim: MagicMock) -> None:
+        files = {
+            "text_fp16.onnx",
+            "vision_fp16.onnx",
+            "preprocessor_config.json",
+            "tokenizer",
+        }
+        model, load_runner = self._make(files)
+        wrapper = IdleUnloadingModel(
+            model, idle_timeout=60, check_interval=0.05, unload_attrs=("text_runner",)
+        )
+        self.addCleanup(wrapper.stop, 2.0)
+        vision_runner = model.vision_runner
+
+        self.assertTrue(wrapper.unload_now())
+        self.assertIsNone(model.text_runner)
+        self.assertIs(model.vision_runner, vision_runner)
+
+        # a vision call must not reload the text half
+        model.vision_runner.run.return_value = [np.ones((1, 1024))]
+        model([Image.new("RGB", (8, 8))], embedding_type="vision")
+        self.assertIsNone(model.text_runner)
+
+        load_runner.reset_mock()
+        model.runner = vision_runner
+        with patch.object(
+            model, "_load_runner", wraps=model._load_runner
+        ) as load_split:
+            text_runner = MagicMock()
+            text_runner.run.return_value = [np.ones((1, 1024))]
+            load_split.side_effect = lambda name: text_runner
+            wrapper(["query"], embedding_type="text")
+
+        load_split.assert_called_once_with("text_fp16.onnx")
+        self.assertIs(model.text_runner, text_runner)
+
+
+class TestEmbeddingsJinaV2Definitions(unittest.TestCase):
+    def _embeddings(self, model_size: str) -> Embeddings:
+        emb = Embeddings.__new__(Embeddings)
+        emb.config = MagicMock()
+        emb.config.semantic_search.model = SemanticSearchModelEnum.jinav2
+        emb.config.semantic_search.model_size = model_size
+        return emb
+
+    def test_lists_split_files_when_present(self) -> None:
+        with patch.object(
+            embeddings_module, "uses_split_models", return_value=True
+        ) as split:
+            models = self._embeddings("large").get_model_definitions()
+
+        split.assert_called_once()
+        self.assertIn("jinaai/jina-clip-v2-text_fp16.onnx", models)
+        self.assertIn("jinaai/jina-clip-v2-vision_fp16.onnx", models)
+        self.assertNotIn("jinaai/jina-clip-v2-model_fp16.onnx", models)
+
+    def test_lists_monolithic_file_otherwise(self) -> None:
+        with patch.object(embeddings_module, "uses_split_models", return_value=False):
+            models = self._embeddings("large").get_model_definitions()
+
+        self.assertIn("jinaai/jina-clip-v2-model_fp16.onnx", models)
+        self.assertNotIn("jinaai/jina-clip-v2-text_fp16.onnx", models)
+
+    def test_stop_stops_idle_watchers(self) -> None:
+        emb = self._embeddings("large")
+        idle = MagicMock()
+        emb._idle_models = [idle]
+
+        emb.stop()
+
+        idle.stop.assert_called_once()
 
 
 if __name__ == "__main__":

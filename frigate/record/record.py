@@ -36,8 +36,14 @@ class RecordProcess(FrigateProcess):
         models = [ReviewSegment, Recordings]
         db.bind(models)
 
-        maintainer = RecordingMaintainer(
-            self.config,
-            self.stop_event,
-        )
-        maintainer.start()
+        try:
+            maintainer = RecordingMaintainer(
+                self.config,
+                self.stop_event,
+            )
+            maintainer.start()
+            # wait for the maintainer, so the database is only closed once
+            # nothing uses it anymore
+            maintainer.join()
+        finally:
+            db.stop()

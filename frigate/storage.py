@@ -3,22 +3,31 @@
 import logging
 import shutil
 import threading
+from collections.abc import Iterator
 from multiprocessing.synchronize import Event as MpEvent
 from pathlib import Path
+from typing import Any
 
 from peewee import SQL, fn
 
 from frigate.config import FrigateConfig
 from frigate.const import RECORD_DIR, REPLAY_CAMERA_PREFIX
+from frigate.db.factory import maintenance_timeout
 from frigate.models import Event, Recordings
 from frigate.util.builtin import clear_and_unlink
 
 logger = logging.getLogger(__name__)
-bandwidth_equation = Recordings.segment_size / (
-    Recordings.end_time - Recordings.start_time
+# NULLIF turns zero length segments into NULL, which AVG ignores, instead of
+# raising DivisionByZero on PostgreSQL
+bandwidth_equation = Recordings.segment_size / fn.NULLIF(
+    Recordings.end_time - Recordings.start_time, 0
 )
 
 MAX_CALCULATED_BANDWIDTH = 10000  # 10Gb/hr
+
+# recordings are scanned in keyset pages so PostgreSQL client cursors never
+# buffer the whole table in memory
+RECORDINGS_PAGE_SIZE = 5000
 
 
 class StorageMaintainer(threading.Thread):
@@ -40,55 +49,60 @@ class StorageMaintainer(threading.Thread):
             # cameras with < 50 segments should be refreshed to keep size accurate
             # when few segments are available
             if self.camera_storage_stats.get(camera, {}).get("needs_refresh", True):
-                self.camera_storage_stats[camera] = {
-                    "needs_refresh": (
-                        Recordings.select(fn.COUNT(SQL("*")))
-                        .from_(
-                            Recordings.select(SQL("1"))
-                            .where(
-                                Recordings.camera == camera,
-                                Recordings.segment_size > 0,
-                            )
-                            .limit(50)
-                            .alias("segment_sample")
-                        )
-                        .scalar()
-                        < 50
-                    )
-                }
-
-                # calculate MB/hr from last 100 segments
-                try:
-                    # Subquery to get last 100 segments, then average their bandwidth.
-                    # Use (segment_size + 0) > 0 so SQLite keeps the (camera, start_time DESC)
-                    # index instead of scanning recordings_camera_segment_size + temp B-tree.
-                    last_100 = (
-                        Recordings.select(bandwidth_equation.alias("bw"))
+                sample_count = (
+                    Recordings.select(fn.COUNT(SQL("*")))
+                    .from_(
+                        Recordings.select(SQL("1"))
                         .where(
                             Recordings.camera == camera,
-                            (Recordings.segment_size + 0) > 0,
+                            Recordings.segment_size > 0,
                         )
-                        .order_by(Recordings.start_time.desc())
-                        .limit(100)
-                        .alias("recent")
+                        .limit(50)
+                        .alias("segment_sample")
                     )
+                    .scalar()
+                ) or 0
+                self.camera_storage_stats[camera] = {"needs_refresh": sample_count < 50}
 
-                    bandwidth = round(
-                        Recordings.select(fn.AVG(SQL("bw"))).from_(last_100).scalar()
-                        * 3600,
-                        2,
-                    )
-
-                    if bandwidth > MAX_CALCULATED_BANDWIDTH:
-                        logger.warning(
-                            f"{camera} has a bandwidth of {bandwidth} MB/hr which exceeds the expected maximum. This typically indicates an issue with the cameras recordings."
-                        )
-                        bandwidth = MAX_CALCULATED_BANDWIDTH
-                except TypeError:
-                    bandwidth = 0
+                # without any segments there is nothing to average
+                if sample_count == 0:
+                    bandwidth = 0.0
+                else:
+                    bandwidth = self._average_bandwidth(camera)
 
                 self.camera_storage_stats[camera]["bandwidth"] = bandwidth
                 logger.debug(f"{camera} has a bandwidth of {bandwidth} MiB/hr.")
+
+    def _average_bandwidth(self, camera: str) -> float:
+        """Return the MB/hr of the last 100 segments of a camera."""
+        # Subquery to get last 100 segments, then average their bandwidth.
+        # Use (segment_size + 0) > 0 so SQLite keeps the (camera, start_time DESC)
+        # index instead of scanning recordings_camera_segment_size + temp B-tree.
+        last_100 = (
+            Recordings.select(bandwidth_equation.alias("bw"))
+            .where(
+                Recordings.camera == camera,
+                (Recordings.segment_size + 0) > 0,
+            )
+            .order_by(Recordings.start_time.desc())
+            .limit(100)
+            .alias("recent")
+        )
+        average = Recordings.select(fn.AVG(SQL("bw"))).from_(last_100).scalar()
+
+        # every sampled segment had zero length
+        if average is None:
+            return 0.0
+
+        bandwidth = round(float(average) * 3600, 2)
+
+        if bandwidth > MAX_CALCULATED_BANDWIDTH:
+            logger.warning(
+                f"{camera} has a bandwidth of {bandwidth} MB/hr which exceeds the expected maximum. This typically indicates an issue with the cameras recordings."
+            )
+            bandwidth = MAX_CALCULATED_BANDWIDTH
+
+        return bandwidth
 
     def calculate_camera_usages(self) -> dict[str, dict]:
         """Calculate the storage usage of each camera."""
@@ -130,6 +144,55 @@ class StorageMaintainer(threading.Thread):
         )
         return remaining_storage < float(hourly_bandwidth)
 
+    def _iter_recordings_by_start_time(
+        self, page_size: int | None = None
+    ) -> Iterator[Any]:
+        """Yield every recording ordered by (start_time, id) in keyset pages.
+
+        Each page is a separate bounded query, so callers that stop early
+        never load the rest of the table.
+
+        Args:
+            page_size: Rows per query, defaults to RECORDINGS_PAGE_SIZE
+        """
+        if page_size is None:
+            page_size = RECORDINGS_PAGE_SIZE
+
+        last_key: tuple[float, str] | None = None
+
+        while True:
+            query = Recordings.select(
+                Recordings.id,
+                Recordings.camera,
+                Recordings.start_time,
+                Recordings.end_time,
+                Recordings.segment_size,
+                Recordings.path,
+            )
+
+            if last_key is not None:
+                last_start, last_id = last_key
+                query = query.where(
+                    (Recordings.start_time > last_start)
+                    | (
+                        (Recordings.start_time == last_start)
+                        & (Recordings.id > last_id)
+                    )
+                )
+
+            page = list(
+                query.order_by(Recordings.start_time.asc(), Recordings.id.asc())
+                .limit(page_size)
+                .namedtuples()
+            )
+
+            yield from page
+
+            if len(page) < page_size:
+                return
+
+            last_key = (page[-1].start_time, page[-1].id)
+
     def reduce_storage_consumption(self) -> None:
         """Remove oldest hour of recordings."""
         logger.debug("Starting storage cleanup.")
@@ -138,19 +201,7 @@ class StorageMaintainer(threading.Thread):
             [b["bandwidth"] for b in self.camera_storage_stats.values()]
         )
 
-        recordings = (
-            Recordings.select(
-                Recordings.id,
-                Recordings.camera,
-                Recordings.start_time,
-                Recordings.end_time,
-                Recordings.segment_size,
-                Recordings.path,
-            )
-            .order_by(Recordings.start_time.asc())
-            .namedtuples()
-            .iterator()
-        )
+        recordings = self._iter_recordings_by_start_time()
 
         retained_events = (
             Event.select(
@@ -212,19 +263,7 @@ class StorageMaintainer(threading.Thread):
             logger.error(
                 f"Could not clear {hourly_bandwidth} MB, currently {deleted_segments_size:.2f} MB have been cleared. Retained recordings must be deleted."
             )
-            recordings = (
-                Recordings.select(
-                    Recordings.id,
-                    Recordings.camera,
-                    Recordings.start_time,
-                    Recordings.end_time,
-                    Recordings.path,
-                    Recordings.segment_size,
-                )
-                .order_by(Recordings.start_time.asc())
-                .namedtuples()
-                .iterator()
-            )
+            recordings = self._iter_recordings_by_start_time()
 
             for recording in recordings:
                 if deleted_segments_size > hourly_bandwidth:
@@ -292,24 +331,42 @@ class StorageMaintainer(threading.Thread):
                 Recordings.id << deleted_recordings_list[i : i + max_deletes]
             ).execute()
 
+    def _run_maintenance_pass(self, initial: bool = False) -> None:
+        """Refresh bandwidths and free space if needed, never raising.
+
+        Args:
+            initial: Only calculate the camera bandwidths, as done at startup
+        """
+        try:
+            with maintenance_timeout(Recordings._meta.database):  # type: ignore[attr-defined]
+                if (
+                    initial
+                    or not self.camera_storage_stats
+                    or True
+                    in [r["needs_refresh"] for r in self.camera_storage_stats.values()]
+                ):
+                    self.calculate_camera_bandwidth()
+                    logger.debug(
+                        f"Default camera bandwidths: {self.camera_storage_stats}."
+                    )
+
+                if not initial and self.check_storage_needs_cleanup():
+                    logger.info(
+                        "Less than 1 hour of recording space left, running storage maintenance..."
+                    )
+                    self.reduce_storage_consumption()
+        except Exception:
+            # keep the maintainer alive so storage is checked again next pass
+            logger.exception("Storage maintenance pass failed")
+
     def run(self) -> None:
         """Check every 5 minutes if storage needs to be cleaned up."""
         if self.config.safe_mode:
             logger.info("Safe mode enabled, skipping storage maintenance")
             return
 
-        self.calculate_camera_bandwidth()
+        self._run_maintenance_pass(initial=True)
         while not self.stop_event.wait(300):
-            if not self.camera_storage_stats or True in [
-                r["needs_refresh"] for r in self.camera_storage_stats.values()
-            ]:
-                self.calculate_camera_bandwidth()
-                logger.debug(f"Default camera bandwidths: {self.camera_storage_stats}.")
-
-            if self.check_storage_needs_cleanup():
-                logger.info(
-                    "Less than 1 hour of recording space left, running storage maintenance..."
-                )
-                self.reduce_storage_consumption()
+            self._run_maintenance_pass()
 
         logger.info("Exiting storage maintainer...")

@@ -10,7 +10,7 @@ from typing import Any
 
 from frigate.config import FrigateConfig
 from frigate.const import CLIPS_DIR
-from frigate.db.factory import FrigateDatabase
+from frigate.db.factory import FrigateDatabase, maintenance_timeout
 from frigate.models import Event, Timeline
 from frigate.util.file import delete_event_snapshot, delete_event_thumbnail
 
@@ -18,6 +18,9 @@ logger = logging.getLogger(__name__)
 
 
 CHUNK_SIZE = 50
+# larger batches for deletes keyed only by event id, small enough to keep each
+# DELETE ... IN (...) statement cheap on PostgreSQL
+MAX_DELETES = 5000
 
 
 class EventCleanup(threading.Thread):
@@ -333,6 +336,44 @@ class EventCleanup(threading.Thread):
 
         return events_to_update
 
+    def run_cleanup_pass(self) -> None:
+        """Expire clips and snapshots, then drop events with neither."""
+        events_with_expired_clips = self.expire_clips()
+
+        # delete timeline entries for events that have expired recordings
+        for i in range(0, len(events_with_expired_clips), MAX_DELETES):
+            Timeline.delete().where(
+                Timeline.source_id << events_with_expired_clips[i : i + MAX_DELETES]
+            ).execute()
+
+        self.expire_snapshots()
+
+        # drop events from db where has_clip and has_snapshot are false, only
+        # loading the columns needed to remove their thumbnails
+        events_to_delete: list[Event] = list(
+            Event.select(Event.id, Event.camera, Event.thumbnail)
+            .where(Event.has_clip == False, Event.has_snapshot == False)
+            .iterator()
+        )
+
+        for e in events_to_delete:
+            delete_event_thumbnail(e)
+
+        logger.debug(f"Found {len(events_to_delete)} events that can be expired")
+        ids_to_delete = [str(e.id) for e in events_to_delete]
+
+        for i in range(0, len(ids_to_delete), CHUNK_SIZE):
+            chunk = ids_to_delete[i : i + CHUNK_SIZE]
+            logger.debug(f"Deleting {len(chunk)} events from the database")
+            Event.delete().where(Event.id << chunk).execute()
+            Timeline.delete().where(Timeline.source_id << chunk).execute()
+
+            # embeddings are always cleaned up, even when semantic search
+            # is disabled, so that they don't outlive their events
+            self.db.delete_embeddings_description(event_ids=chunk)
+            self.db.delete_embeddings_thumbnail(event_ids=chunk)
+            logger.debug(f"Deleted {len(chunk)} embeddings")
+
     def run(self) -> None:
         if self.config.safe_mode:
             logger.info("Safe mode enabled, skipping event cleanup")
@@ -340,43 +381,11 @@ class EventCleanup(threading.Thread):
 
         # only expire events every 5 minutes
         while not self.stop_event.wait(300):
-            events_with_expired_clips = self.expire_clips()
-
-            # delete timeline entries for events that have expired recordings
-            # delete up to 100,000 at a time
-            max_deletes = 100000
-            deleted_events_list = list(events_with_expired_clips)
-            for i in range(0, len(deleted_events_list), max_deletes):
-                Timeline.delete().where(
-                    Timeline.source_id << deleted_events_list[i : i + max_deletes]
-                ).execute()
-
-            self.expire_snapshots()
-
-            # drop events from db where has_clip and has_snapshot are false
-            events = (
-                Event.select()
-                .where(Event.has_clip == False, Event.has_snapshot == False)
-                .iterator()
-            )
-            events_to_delete: list[Event] = [e for e in events]
-
-            for e in events_to_delete:
-                delete_event_thumbnail(e)
-
-            logger.debug(f"Found {len(events_to_delete)} events that can be expired")
-            if len(events_to_delete) > 0:
-                ids_to_delete = [str(e.id) for e in events_to_delete]
-                for i in range(0, len(ids_to_delete), CHUNK_SIZE):
-                    chunk = ids_to_delete[i : i + CHUNK_SIZE]
-                    logger.debug(f"Deleting {len(chunk)} events from the database")
-                    Event.delete().where(Event.id << chunk).execute()
-                    Timeline.delete().where(Timeline.source_id << chunk).execute()
-
-                    # embeddings are always cleaned up, even when semantic search
-                    # is disabled, so that they don't outlive their events
-                    self.db.delete_embeddings_description(event_ids=chunk)
-                    self.db.delete_embeddings_thumbnail(event_ids=chunk)
-                    logger.debug(f"Deleted {len(chunk)} embeddings")
+            try:
+                with maintenance_timeout(Event._meta.database):  # type: ignore[attr-defined]
+                    self.run_cleanup_pass()
+            except Exception:
+                # keep the thread alive so the next pass can retry
+                logger.exception("Event cleanup pass failed")
 
         logger.info("Exiting event cleanup...")

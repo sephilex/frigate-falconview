@@ -11,6 +11,7 @@ from typing import Any
 
 from frigate.config import CameraConfig, FrigateConfig, RetainModeEnum
 from frigate.const import CACHE_DIR, CLIPS_DIR, MAX_WAL_SIZE, RECORD_DIR
+from frigate.db.factory import maintenance_timeout
 from frigate.db.maintenance import checkpoint_wal_if_needed
 from frigate.models import Previews, Recordings, ReviewSegment, UserReviewStatus
 from frigate.util.builtin import clear_and_unlink
@@ -18,6 +19,10 @@ from frigate.util.media import remove_empty_directories
 from frigate.util.memory import trim_heap
 
 logger = logging.getLogger(__name__)
+
+# keep each DELETE ... IN (...) statement small enough for PostgreSQL to plan
+# and execute well within the maintenance statement timeout
+MAX_DELETES = 5000
 
 
 class RecordingCleanup(threading.Thread):
@@ -89,15 +94,14 @@ class RecordingCleanup(threading.Thread):
             thumb_path.unlink(missing_ok=True)
             maybe_empty_dirs.add(thumb_path.parent)
 
-        max_deletes = 100000
         deleted_reviews_list = list(map(lambda x: x[0], expired_reviews))
-        for i in range(0, len(deleted_reviews_list), max_deletes):
+        for i in range(0, len(deleted_reviews_list), MAX_DELETES):
             ReviewSegment.delete().where(
-                ReviewSegment.id << deleted_reviews_list[i : i + max_deletes]
+                ReviewSegment.id << deleted_reviews_list[i : i + MAX_DELETES]
             ).execute()
             UserReviewStatus.delete().where(
                 UserReviewStatus.review_segment
-                << deleted_reviews_list[i : i + max_deletes]
+                << deleted_reviews_list[i : i + MAX_DELETES]
             ).execute()
 
         return maybe_empty_dirs
@@ -208,12 +212,10 @@ class RecordingCleanup(threading.Thread):
 
         # expire recordings
         logger.debug(f"Expiring {len(deleted_recordings)} recordings")
-        # delete up to 100,000 at a time
-        max_deletes = 100000
         deleted_recordings_list = list(deleted_recordings)
-        for i in range(0, len(deleted_recordings_list), max_deletes):
+        for i in range(0, len(deleted_recordings_list), MAX_DELETES):
             Recordings.delete().where(
-                Recordings.id << deleted_recordings_list[i : i + max_deletes]
+                Recordings.id << deleted_recordings_list[i : i + MAX_DELETES]
             ).execute()
 
         previews = (
@@ -270,12 +272,10 @@ class RecordingCleanup(threading.Thread):
 
         # expire previews
         logger.debug(f"Expiring {len(deleted_previews)} previews")
-        # delete up to 100,000 at a time
-        max_deletes = 100000
         deleted_previews_list = list(deleted_previews)
-        for i in range(0, len(deleted_previews_list), max_deletes):
+        for i in range(0, len(deleted_previews_list), MAX_DELETES):
             Previews.delete().where(
-                Previews.id << deleted_previews_list[i : i + max_deletes]
+                Previews.id << deleted_previews_list[i : i + MAX_DELETES]
             ).execute()
 
         return maybe_empty_dirs
@@ -293,7 +293,8 @@ class RecordingCleanup(threading.Thread):
             datetime.datetime.now() - datetime.timedelta(days=expire_days)
         ).timestamp()
         active_cameras = set(self.config.cameras.keys())
-        cursor = Recordings._meta.database.execute_sql(
+        database = Recordings._meta.database  # type: ignore[attr-defined]
+        cursor = database.execute_sql(
             "WITH RECURSIVE cams(c) AS ("
             " SELECT MIN(camera) FROM recordings"
             " UNION ALL"
@@ -331,12 +332,10 @@ class RecordingCleanup(threading.Thread):
             maybe_empty_dirs.add(recording_path.parent)
 
         logger.debug(f"Expiring {len(deleted_recordings)} recordings")
-        # delete up to 100,000 at a time
-        max_deletes = 100000
         deleted_recordings_list = list(deleted_recordings)
-        for i in range(0, len(deleted_recordings_list), max_deletes):
+        for i in range(0, len(deleted_recordings_list), MAX_DELETES):
             Recordings.delete().where(
-                Recordings.id << deleted_recordings_list[i : i + max_deletes]
+                Recordings.id << deleted_recordings_list[i : i + MAX_DELETES]
             ).execute()
         logger.debug("End deleted cameras.")
 
@@ -370,8 +369,15 @@ class RecordingCleanup(threading.Thread):
                     # candidate recordings can extend up to continuous_expire_date
                     # (the no-motion no-audio branch of the recordings query),
                     # so reviews must cover that full range to avoid deleting
-                    # segments that overlap recent alerts/detections.
-                    ReviewSegment.start_time < continuous_expire_date,
+                    # segments that overlap recent alerts/detections. Reviews
+                    # starting up to pre_capture seconds after that date still
+                    # cover earlier segments through their pre capture.
+                    ReviewSegment.start_time
+                    < continuous_expire_date
+                    + max(
+                        config.record.alerts.pre_capture,
+                        config.record.detections.pre_capture,
+                    ),
                 )
                 .order_by(ReviewSegment.start_time)
                 .namedtuples()
@@ -388,7 +394,7 @@ class RecordingCleanup(threading.Thread):
         return maybe_empty_dirs
 
     def run(self) -> None:
-
+        """Expire tmp files every minute and recordings every expire interval."""
         if self.config.safe_mode:
             logger.info("Safe mode enabled, skipping recording cleanup")
             return
@@ -399,13 +405,30 @@ class RecordingCleanup(threading.Thread):
                 logger.info("Exiting recording cleanup...")
                 break
 
-            self.clean_tmp_previews()
+            try:
+                self.run_cleanup_pass(counter == 0)
+            except Exception:
+                # keep the thread alive so the next pass can retry
+                logger.exception("Recording cleanup pass failed")
 
-            if counter == 0:
-                self.clean_tmp_clips()
-                maybe_empty_dirs = self.expire_recordings()
-                remove_empty_directories(Path(RECORD_DIR), maybe_empty_dirs)
-                self.truncate_wal()
-                # Expiring recordings loads large query results; release the
-                # freed heap back to the OS after each full cleanup pass.
-                trim_heap()
+    def run_cleanup_pass(self, expire: bool) -> None:
+        """Clean cache files, and expire recordings when requested.
+
+        Args:
+            expire: Also expire recordings and clean empty directories
+        """
+        self.clean_tmp_previews()
+
+        if not expire:
+            return
+
+        self.clean_tmp_clips()
+
+        with maintenance_timeout(Recordings._meta.database):  # type: ignore[attr-defined]
+            maybe_empty_dirs = self.expire_recordings()
+
+        remove_empty_directories(Path(RECORD_DIR), maybe_empty_dirs)
+        self.truncate_wal()
+        # Expiring recordings loads large query results; release the
+        # freed heap back to the OS after each full cleanup pass.
+        trim_heap()

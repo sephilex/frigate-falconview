@@ -134,6 +134,7 @@ class EmbeddingMaintainer(threading.Thread):
         )
         models = [Event, Recordings, ReviewSegment, Trigger]
         db.bind(models)
+        self.db = db
 
         self.genai_manager = GenAIClientManager(config)
 
@@ -321,33 +322,42 @@ class EmbeddingMaintainer(threading.Thread):
 
     def run(self) -> None:
         """Maintain a SQLite-vec database for semantic search."""
-        while not self.stop_event.is_set():
-            self._check_camera_config_updates()
-            self._check_enrichment_config_updates()
-            self._process_requests()
-            self._process_updates()
-            self._process_recordings_updates()
-            self._process_review_updates()
-            self._process_frame_updates()
-            self._process_deferred_results()
-            self._expire_dedicated_lpr()
-            self._process_finalized()
-            self._process_event_metadata()
+        try:
+            while not self.stop_event.is_set():
+                self._check_camera_config_updates()
+                self._check_enrichment_config_updates()
+                self._process_requests()
+                self._process_updates()
+                self._process_recordings_updates()
+                self._process_review_updates()
+                self._process_frame_updates()
+                self._process_deferred_results()
+                self._expire_dedicated_lpr()
+                self._process_finalized()
+                self._process_event_metadata()
 
-        # Shutdown deferred processors
-        for processor in self.realtime_processors:
-            processor.shutdown()
+            # Shutdown deferred processors
+            for processor in self.realtime_processors:
+                processor.shutdown()
 
-        self.config_updater.stop()
-        self.enrichment_config_subscriber.stop()
-        self.event_subscriber.stop()
-        self.event_end_subscriber.stop()
-        self.recordings_subscriber.stop()
-        self.detection_subscriber.stop()
-        self.event_metadata_publisher.stop()
-        self.event_metadata_subscriber.stop()
-        self.embeddings_responder.stop()
-        self.requestor.stop()
+            self.config_updater.stop()
+            self.enrichment_config_subscriber.stop()
+            self.event_subscriber.stop()
+            self.event_end_subscriber.stop()
+            self.recordings_subscriber.stop()
+            self.detection_subscriber.stop()
+            self.event_metadata_publisher.stop()
+            self.event_metadata_subscriber.stop()
+            self.embeddings_responder.stop()
+            self.requestor.stop()
+        finally:
+            # stop the idle watcher threads and close the database once
+            # nothing in this process uses them anymore
+            if self.embeddings is not None:
+                self.embeddings.stop()
+
+            self.db.stop()
+
         logger.info("Exiting embeddings maintenance...")
 
     def _check_enrichment_config_updates(self) -> None:

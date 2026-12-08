@@ -12,6 +12,7 @@ import threading
 import time
 from functools import reduce
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 import numpy as np
@@ -123,6 +124,24 @@ _REVIEW_DURATION_TTL_SECONDS = 60.0
 _OPEN_REVIEW_SEGMENT_MAX_AGE_SECONDS = 24 * 3600.0
 _review_duration_cache: dict[tuple[str, ...], tuple[float, float]] = {}
 _review_duration_lock = threading.Lock()
+
+
+def _review_segment_join(max_review_duration: float) -> Any:
+    """Return the join condition of an event and the review segments listing it.
+
+    Args:
+        max_review_duration: Longest review segment duration, the slack
+            allowed between the event and segment start times
+    """
+    return (
+        (ReviewSegment.camera == Event.camera)
+        & fn.json_extract(ReviewSegment.data, "$.detections").contains(Event.id)
+        & (ReviewSegment.start_time >= Event.start_time - max_review_duration)
+        & (
+            ReviewSegment.start_time
+            <= fn.COALESCE(Event.end_time, 1e18) + max_review_duration
+        )
+    )
 
 
 def _max_review_duration(cameras: list[str]) -> float:
@@ -903,15 +922,7 @@ def events_search(
     events_query = Event.select(*selected_columns).join(
         ReviewSegment,
         JOIN.LEFT_OUTER,
-        on=(
-            (ReviewSegment.camera == Event.camera)
-            & fn.json_extract(ReviewSegment.data, "$.detections").contains(Event.id)
-            & (ReviewSegment.start_time >= Event.start_time - max_review_duration)
-            & (
-                ReviewSegment.start_time
-                <= fn.COALESCE(Event.end_time, 1e18) + max_review_duration
-            )
-        ),
+        on=_review_segment_join(max_review_duration),
     )
 
     # Apply filters, if any

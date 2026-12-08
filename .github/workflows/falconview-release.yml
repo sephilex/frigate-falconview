@@ -17,11 +17,12 @@ on:
 
 concurrency:
   group: falconview-${{ github.ref }}
-  cancel-in-progress: true
+  # only supersede branch pushes, tag releases and manual runs always finish
+  cancel-in-progress: ${{ github.ref_type == 'branch' && github.event_name == 'push' }}
 
+# jobs that push images opt in to packages: write
 permissions:
   contents: read
-  packages: write
 
 jobs:
   lint:
@@ -42,6 +43,9 @@ jobs:
   build_amd64:
     name: Build Standard (amd64)
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
     needs:
       - lint
     steps:
@@ -84,6 +88,9 @@ jobs:
   build_arm64:
     name: Build Standard (arm64)
     runs-on: ubuntu-22.04-arm
+    permissions:
+      contents: read
+      packages: write
     needs:
       - lint
     steps:
@@ -126,6 +133,9 @@ jobs:
   build_rk:
     name: Build Rockchip RK3588 (arm64)
     runs-on: ubuntu-22.04-arm
+    permissions:
+      contents: read
+      packages: write
     needs:
       - build_arm64
     steps:
@@ -164,11 +174,14 @@ jobs:
             rk.tags=${{ steps.meta.outputs.image-name }}-rk
             *.cache-from=type=registry,ref=${{ steps.meta.outputs.cache-name }}-arm64
             *.cache-from=type=registry,ref=${{ steps.meta.outputs.cache-name }}-rk
-            *.cache-to=type=registry,ref=${{ steps.meta.outputs.cache-name }}-rk,mode=max
+            rk.cache-to=type=registry,ref=${{ steps.meta.outputs.cache-name }}-rk,mode=max
 
   test_container:
     name: Verify Built Image (SQLite + PostgreSQL 16 + pgvector)
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: read
     needs:
       - build_amd64
     services:
@@ -187,21 +200,60 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     steps:
-      - id: lowercaseRepo
-        uses: ASzc/change-string-case-action@v6
+      - name: Check out code
+        uses: actions/checkout@v6
         with:
-          string: ${{ github.repository }}
+          persist-credentials: false
+      - name: Prepare image name and version
+        id: meta
+        run: |
+          make version
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "image=ghcr.io/${REPO_LOWER}:${SHORT_SHA}-amd64" >> "$GITHUB_OUTPUT"
       - name: Log in to GHCR
         uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Run FalconView test suite inside built image
+      - name: Pull built image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: docker pull "${IMAGE}"
+      - name: Check API spec and types with the image toolchain
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
         run: |
-          SHORT_SHA="${GITHUB_SHA::7}"
-          IMAGE="ghcr.io/${{ steps.lowercaseRepo.outputs.lowercase }}:${SHORT_SHA}-amd64"
-          docker pull "${IMAGE}"
+          # the checkout holds the generator, the committed spec and the
+          # mypy config, the image provides the pinned Python dependencies
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace \
+            -e PYTHONPATH=/workspace \
+            --entrypoint bash \
+            "${IMAGE}" -euo pipefail -c '
+              python3 -m pip install --no-cache-dir -q -r docker/main/requirements-dev.txt
+              python3 generate_api_auth_spec.py --check
+              python3 -u -m mypy --config-file frigate/mypy.ini \
+                frigate/db \
+                frigate/storage.py \
+                frigate/record/cleanup.py \
+                frigate/record/record.py \
+                frigate/events/cleanup.py \
+                frigate/embeddings/lazy.py \
+                frigate/embeddings/embeddings.py \
+                frigate/embeddings/maintainer.py \
+                frigate/embeddings/onnx/jina_v1_embedding.py \
+                frigate/embeddings/onnx/jina_v2_embedding.py \
+                frigate/data_processing/post/semantic_trigger.py \
+                frigate/util/memory.py \
+                frigate/object_detection/base.py
+            '
+      - name: Run FalconView test suite inside built image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
           docker run --rm --network host \
             -e FRIGATE_TEST_DB_URL="postgresql://postgres:fvtestpassword@127.0.0.1:5432/frigate" \
             --entrypoint python3 \
@@ -215,21 +267,68 @@ jobs:
             frigate.test.test_pg_compat \
             frigate.test.test_postgres_integration \
             frigate.test.test_migrate_sqlite_to_pg \
-            frigate.test.test_query_perf_and_affinity
+            frigate.test.test_query_perf_and_affinity \
+            frigate.test.test_storage \
+            frigate.test.test_record_retention \
+            frigate.test.test_timeline \
+            frigate.test.test_config \
+            frigate.test.test_detection_runners \
+            frigate.test.test_post_processing \
+            frigate.test.test_ws_outbound_filter
+
+  test_container_arm64:
+    name: Verify Built Image (arm64)
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: read
+    needs:
+      - build_arm64
+    steps:
+      - name: Prepare image name
+        id: meta
+        run: |
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "image=ghcr.io/${REPO_LOWER}:${SHORT_SHA}-arm64" >> "$GITHUB_OUTPUT"
+      - name: Log in to GHCR
+        uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Import core modules and run unit tests
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          docker pull "${IMAGE}"
+          docker run --rm --entrypoint python3 "${IMAGE}" -c \
+            "import frigate.app, frigate.db.postgres, frigate.embeddings.embeddings, frigate.storage, frigate.record.cleanup, onnxruntime, psycopg2, pgvector, sqlite_vec"
+          docker run --rm --entrypoint python3 "${IMAGE}" -u -m unittest -v \
+            frigate.test.test_db_factory \
+            frigate.test.test_vector_store_sqlite \
+            frigate.test.test_sqlitevecq_embeddings \
+            frigate.test.test_memory_and_lazy_embeddings \
+            frigate.test.test_query_perf_and_affinity \
+            frigate.test.test_storage \
+            frigate.test.test_record_retention
 
   publish:
     name: Publish Multi-Arch & RK Tags
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
     needs:
       - test_container
+      - test_container_arm64
       - build_amd64
       - build_arm64
       - build_rk
     steps:
-      - id: lowercaseRepo
-        uses: ASzc/change-string-case-action@v6
-        with:
-          string: ${{ github.repository }}
+      - name: Lowercase repository name
+        id: lowercaseRepo
+        run: echo "lowercase=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
       - name: Log in to GHCR
         uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1
         with:
@@ -254,10 +353,15 @@ jobs:
           fi
 
           if [[ "${REF_TYPE}" == "tag" ]]; then
-            CLEAN_VER="${REF_NAME#v}"
-            STD_TAGS+=("-t" "${BASE}:${CLEAN_VER}" "-t" "${BASE}:latest")
-            RK_TAGS+=("-t" "${BASE}:${CLEAN_VER}-rk" "-t" "${BASE}:latest-rk")
-          elif [[ "${PUBLISH_LATEST}" == "true" ]]; then
+            # image tags must be lowercase
+            CLEAN_VER="$(echo "${REF_NAME#v}" | tr '[:upper:]' '[:lower:]')"
+            STD_TAGS+=("-t" "${BASE}:${CLEAN_VER}")
+            RK_TAGS+=("-t" "${BASE}:${CLEAN_VER}-rk")
+          fi
+
+          # only stable releases (vX.Y.Z) or an explicit request move latest,
+          # prereleases such as v1.2.0-rc1 keep only their version tag
+          if [[ ( "${REF_TYPE}" == "tag" && "${REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ) || "${PUBLISH_LATEST}" == "true" ]]; then
             STD_TAGS+=("-t" "${BASE}:latest")
             RK_TAGS+=("-t" "${BASE}:latest-rk")
           fi

@@ -207,7 +207,7 @@ class SemanticSearchConfig(FrigateBaseModel):
         default=0,
         ge=0,
         title="Text model idle unload",
-        description="Seconds of inactivity after which the JinaV1 text model is unloaded from memory and reloaded on the next search. Set to 0 to keep it loaded (recommended value when enabled: 600). Only applies to the jinav1 model.",
+        description="Seconds of inactivity after which the JinaV1 text model is unloaded from memory and reloaded on the next search. Set to 0 to keep it loaded (recommended value when enabled: 600). Applies to the jinav1 model, and to jinav2 when the split text_fp16.onnx and vision_fp16.onnx models are used.",
     )
 
 

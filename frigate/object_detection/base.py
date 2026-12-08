@@ -34,6 +34,23 @@ from .util import tensor_transform
 logger = logging.getLogger(__name__)
 
 
+# highest CPU id the Linux kernel supports (CONFIG_NR_CPUS is at most 8192), so
+# a typo such as '0-99999999' is rejected before the range is materialized
+MAX_CPU_ID = 8191
+
+
+def _parse_cpu_id(token: str, item: str) -> int:
+    cpu = int(token.strip())
+
+    if cpu < 0:
+        raise ValueError(f"negative CPU id: {item!r}")
+
+    if cpu > MAX_CPU_ID:
+        raise ValueError(f"CPU id exceeds {MAX_CPU_ID}: {item!r}")
+
+    return cpu
+
+
 def _parse_cpu_list(spec: str) -> set[int]:
     """Parse Linux CPU list syntax (e.g. '4-7' or '4-5,7') into CPU IDs."""
     cpus: set[int] = set()
@@ -45,15 +62,12 @@ def _parse_cpu_list(spec: str) -> set[int]:
             bounds = item.split("-")
             if len(bounds) != 2:
                 raise ValueError(f"invalid CPU range: {item!r}")
-            start, end = int(bounds[0].strip()), int(bounds[1].strip())
-            if start < 0 or end < start:
+            start, end = _parse_cpu_id(bounds[0], item), _parse_cpu_id(bounds[1], item)
+            if end < start:
                 raise ValueError(f"invalid CPU range bounds: {item!r}")
             cpus.update(range(start, end + 1))
         else:
-            cpu = int(item)
-            if cpu < 0:
-                raise ValueError(f"negative CPU id: {item!r}")
-            cpus.add(cpu)
+            cpus.add(_parse_cpu_id(item, item))
     if not cpus:
         raise ValueError("empty CPU set")
     return cpus

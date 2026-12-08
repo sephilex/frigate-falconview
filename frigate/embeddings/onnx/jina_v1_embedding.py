@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import warnings
+from typing import Any
 
 from transformers import AutoFeatureExtractor, AutoTokenizer
 from transformers.utils.logging import disable_progress_bar
@@ -30,6 +31,40 @@ warnings.filterwarnings(
 # disables the progress bar for downloading tokenizers and feature extractors
 disable_progress_bar()
 logger = logging.getLogger(__name__)
+
+
+def load_cached_tokenizer(model_name: str, cache_dir: str) -> Any:
+    """Load a tokenizer from the local cache, falling back to the Hub.
+
+    Loading with local_files_only skips the HuggingFace Hub revision checks,
+    which stall for the full network timeout when the Hub is unreachable.
+
+    Args:
+        model_name: HuggingFace model id
+        cache_dir: Directory the tokenizer was downloaded to
+
+    Returns:
+        The loaded tokenizer
+    """
+    try:
+        return AutoTokenizer.from_pretrained(
+            model_name,
+            cache_dir=cache_dir,
+            trust_remote_code=True,
+            clean_up_tokenization_spaces=True,
+            local_files_only=True,
+        )
+    except (OSError, ValueError):
+        logger.debug(
+            "Tokenizer for %s is not fully cached, loading from the Hub", model_name
+        )
+
+    return AutoTokenizer.from_pretrained(
+        model_name,
+        cache_dir=cache_dir,
+        trust_remote_code=True,
+        clean_up_tokenization_spaces=True,
+    )
 
 
 class JinaV1TextEmbedding(BaseEmbedding):
@@ -131,15 +166,13 @@ class JinaV1TextEmbedding(BaseEmbedding):
             if self.downloader:
                 self.downloader.wait_for_download()
 
-            tokenizer_path = os.path.join(
-                f"{MODEL_CACHE_DIR}/{self.model_name}/tokenizer"
-            )
-            self.tokenizer = AutoTokenizer.from_pretrained(
-                self.model_name,
-                cache_dir=tokenizer_path,
-                trust_remote_code=True,
-                clean_up_tokenization_spaces=True,
-            )
+            # the tokenizer is small and is kept when the idle unloader
+            # releases the runner, so it only loads once
+            if self.tokenizer is None:
+                self.tokenizer = load_cached_tokenizer(
+                    self.model_name,
+                    os.path.join(MODEL_CACHE_DIR, self.model_name, "tokenizer"),
+                )
 
             self.runner = get_optimized_runner(
                 os.path.join(self.download_path, self.model_file),

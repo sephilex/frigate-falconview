@@ -18,6 +18,7 @@ from frigate.config import FrigateConfig
 from frigate.config.classification import SemanticSearchModelEnum
 from frigate.const import (
     CONFIG_DIR,
+    MODEL_CACHE_DIR,
     TRIGGER_DIR,
     UPDATE_EMBEDDINGS_REINDEX_PROGRESS,
     UPDATE_MODEL_STATE,
@@ -33,7 +34,11 @@ from frigate.util.memory import trim_heap
 from .genai_embedding import GenAIEmbedding
 from .lazy import IdleUnloadingModel
 from .onnx.jina_v1_embedding import JinaV1ImageEmbedding, JinaV1TextEmbedding
-from .onnx.jina_v2_embedding import JinaV2Embedding
+from .onnx.jina_v2_embedding import (
+    SPLIT_MODEL_FILES,
+    JinaV2Embedding,
+    uses_split_models,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +103,8 @@ class Embeddings:
         # Create tables if they don't exist
         self.db.create_embeddings_tables()
 
+        # idle watcher threads to stop on shutdown
+        self._idle_models: list[IdleUnloadingModel] = []
         models = self.get_model_definitions()
 
         for model in models:
@@ -137,9 +144,29 @@ class Embeddings:
                 device=config.semantic_search.device
                 or ("GPU" if config.semantic_search.model_size == "large" else "CPU"),
             )
-            self.text_embedding = lambda input_data: self.embedding(
-                input_data, embedding_type="text"
-            )
+            idle_unload = config.semantic_search.text_model_idle_unload
+
+            if idle_unload > 0 and self.embedding.uses_split_models:
+                # only the split text half can be released, the vision half
+                # keeps running for new tracked objects
+                text_model = IdleUnloadingModel(
+                    self.embedding,
+                    idle_timeout=idle_unload,
+                    unload_attrs=("text_runner",),
+                )
+                self._idle_models.append(text_model)
+                self.text_embedding = lambda input_data: text_model(
+                    input_data, embedding_type="text"
+                )
+            else:
+                if idle_unload > 0:
+                    logger.info(
+                        "text_model_idle_unload only applies to jina-clip-v2 with the split text and vision models, keeping the text model loaded"
+                    )
+
+                self.text_embedding = lambda input_data: self.embedding(
+                    input_data, embedding_type="text"
+                )
             self.vision_embedding = lambda input_data: self.embedding(
                 input_data, embedding_type="vision"
             )
@@ -152,17 +179,23 @@ class Embeddings:
                 device="CPU",
                 eager=idle_unload <= 0,
             )
-            self.text_embedding = (
-                IdleUnloadingModel(text_model, idle_timeout=idle_unload)
-                if idle_unload > 0
-                else text_model
-            )
+            if idle_unload > 0:
+                idle_model = IdleUnloadingModel(text_model, idle_timeout=idle_unload)
+                self._idle_models.append(idle_model)
+                self.text_embedding = idle_model
+            else:
+                self.text_embedding = text_model
             self.vision_embedding = JinaV1ImageEmbedding(
                 model_size=config.semantic_search.model_size,
                 requestor=self.requestor,
                 device=config.semantic_search.device
                 or ("GPU" if config.semantic_search.model_size == "large" else "CPU"),
             )
+
+    def stop(self) -> None:
+        """Stop the idle unloading watcher threads of the text models."""
+        for model in self._idle_models:
+            model.stop(timeout=5)
 
     def update_stats(self) -> None:
         self.metrics.image_embeddings_eps.value = self.image_eps.eps()
@@ -174,11 +207,23 @@ class Embeddings:
             # GenAI provider: no ONNX models to download
             models = []
         elif model_cfg == SemanticSearchModelEnum.jinav2:
+            model_size = self.config.semantic_search.model_size
+
+            if uses_split_models(
+                model_size, os.path.join(MODEL_CACHE_DIR, "jinaai/jina-clip-v2")
+            ):
+                # matches JinaV2Embedding, which skips model_fp16.onnx then
+                model_files = [
+                    f"jinaai/jina-clip-v2-{name}" for name in SPLIT_MODEL_FILES
+                ]
+            elif model_size == "large":
+                model_files = ["jinaai/jina-clip-v2-model_fp16.onnx"]
+            else:
+                model_files = ["jinaai/jina-clip-v2-model_quantized.onnx"]
+
             models = [
                 "jinaai/jina-clip-v2-tokenizer",
-                "jinaai/jina-clip-v2-model_fp16.onnx"
-                if self.config.semantic_search.model_size == "large"
-                else "jinaai/jina-clip-v2-model_quantized.onnx",
+                *model_files,
                 "jinaai/jina-clip-v2-preprocessor_config.json",
             ]
         else:  # Default to jinav1

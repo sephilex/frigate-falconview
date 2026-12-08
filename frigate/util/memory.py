@@ -1,8 +1,8 @@
 """Helpers for returning freed heap memory to the operating system."""
 
 import ctypes
-import ctypes.util
 import logging
+import sys
 from functools import lru_cache
 from typing import Any
 
@@ -12,12 +12,20 @@ logger = logging.getLogger(__name__)
 @lru_cache(maxsize=1)
 def _load_malloc_trim() -> Any | None:
     """Resolve glibc malloc_trim once, or None when it is unavailable."""
-    libc_name = ctypes.util.find_library("c")
-
-    try:
-        libc = ctypes.CDLL(libc_name)
-    except OSError:
+    # malloc_trim is a glibc extension, so other platforms never have it
+    if sys.platform != "linux":
         return None
+
+    # load libc by its soname instead of ctypes.util.find_library("c"), which
+    # spawns ldconfig or gcc subprocesses to search for it
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+    except OSError:
+        try:
+            # musl and other libcs: search the symbols already in the process
+            libc = ctypes.CDLL(None)
+        except (OSError, TypeError):
+            return None
 
     # musl and macOS libc do not export malloc_trim, so the lookup fails there.
     malloc_trim = getattr(libc, "malloc_trim", None)

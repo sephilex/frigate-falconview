@@ -163,6 +163,10 @@ class ONNXModelRunner(BaseModelRunner):
     def get_input_names(self) -> list[str]:
         return [input.name for input in self.ort.get_inputs()]
 
+    def get_output_names(self) -> list[str]:
+        """Get output names for the model, in the order run() returns them."""
+        return [output.name for output in self.ort.get_outputs()]
+
     def get_input_width(self) -> int:
         """Get the input width of the model."""
         return self.ort.get_inputs()[0].shape[3]
