@@ -1,0 +1,228 @@
+name: FalconView Build & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_latest:
+        description: "Also publish :latest and :latest-rk tags"
+        type: boolean
+        default: false
+  push:
+    branches:
+      - FalconView
+    tags:
+      - "v*"
+    paths-ignore:
+      - "docs/**"
+
+concurrency:
+  group: falconview-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  lint:
+    name: Ruff Lint & Format
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install ruff
+        run: python3 -m pip install --no-cache-dir ruff
+      - name: Check formatting
+        run: ruff format --check --diff frigate/
+      - name: Check lint
+        run: ruff check frigate/
+
+  build_amd64:
+    name: Build Standard (amd64)
+    runs-on: ubuntu-22.04
+    needs:
+      - lint
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Buildx and GHCR
+        id: setup
+        uses: ./.github/actions/setup
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push amd64 image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/main/Dockerfile
+          push: true
+          platforms: linux/amd64
+          target: frigate
+          tags: ${{ steps.setup.outputs.image-name }}-amd64
+          cache-from: type=registry,ref=${{ steps.setup.outputs.cache-name }}-amd64
+          cache-to: type=registry,ref=${{ steps.setup.outputs.cache-name }}-amd64,mode=max
+
+  build_arm64:
+    name: Build Standard (arm64)
+    runs-on: ubuntu-22.04-arm
+    needs:
+      - lint
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Buildx and GHCR
+        id: setup
+        uses: ./.github/actions/setup
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push arm64 image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/main/Dockerfile
+          push: true
+          platforms: linux/arm64
+          target: frigate
+          tags: ${{ steps.setup.outputs.image-name }}-arm64
+          cache-from: type=registry,ref=${{ steps.setup.outputs.cache-name }}-arm64
+          cache-to: type=registry,ref=${{ steps.setup.outputs.cache-name }}-arm64,mode=max
+
+  build_rk:
+    name: Build Rockchip RK3588 (arm64)
+    runs-on: ubuntu-22.04-arm
+    needs:
+      - build_arm64
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Buildx and GHCR
+        id: setup
+        uses: ./.github/actions/setup
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push Rockchip image
+        uses: docker/bake-action@v7
+        with:
+          source: .
+          push: true
+          targets: rk
+          files: docker/rockchip/rk.hcl
+          set: |
+            rk.tags=${{ steps.setup.outputs.image-name }}-rk
+            *.cache-from=type=registry,ref=${{ steps.setup.outputs.cache-name }}-arm64
+            *.cache-to=type=registry,ref=${{ steps.setup.outputs.cache-name }}-rk,mode=max
+
+  test_container:
+    name: Verify Built Image (SQLite + PostgreSQL 16 + pgvector)
+    runs-on: ubuntu-22.04
+    needs:
+      - build_amd64
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: fvtestpassword
+          POSTGRES_DB: frigate
+          POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d frigate"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - id: lowercaseRepo
+        uses: ASzc/change-string-case-action@v6
+        with:
+          string: ${{ github.repository }}
+      - name: Log in to GHCR
+        uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run FalconView test suite inside built image
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          IMAGE="ghcr.io/${{ steps.lowercaseRepo.outputs.lowercase }}:${SHORT_SHA}-amd64"
+          docker pull "${IMAGE}"
+          docker run --rm --network host \
+            -e FRIGATE_TEST_DB_URL="postgresql://postgres:fvtestpassword@127.0.0.1:5432/frigate" \
+            --entrypoint python3 \
+            "${IMAGE}" -u -m unittest -v \
+            frigate.test.test_db_factory \
+            frigate.test.test_db_maintenance \
+            frigate.test.test_vector_store_sqlite \
+            frigate.test.test_sqlitevecq_embeddings \
+            frigate.test.test_sqlitevecq_regexp \
+            frigate.test.test_memory_and_lazy_embeddings \
+            frigate.test.test_pg_compat \
+            frigate.test.test_postgres_integration \
+            frigate.test.test_migrate_sqlite_to_pg \
+            frigate.test.test_query_perf_and_affinity
+
+  publish:
+    name: Publish Multi-Arch & RK Tags
+    runs-on: ubuntu-22.04
+    needs:
+      - test_container
+      - build_amd64
+      - build_arm64
+      - build_rk
+    steps:
+      - id: lowercaseRepo
+        uses: ASzc/change-string-case-action@v6
+        with:
+          string: ${{ github.repository }}
+      - name: Log in to GHCR
+        uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Assemble multi-arch manifests and publish release tags
+        env:
+          BASE: ghcr.io/${{ steps.lowercaseRepo.outputs.lowercase }}
+          SHORT_SHA: ${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          PUBLISH_LATEST: ${{ inputs.publish_latest == true }}
+        run: |
+          SHA="${SHORT_SHA::7}"
+          STD_TAGS=("-t" "${BASE}:${SHA}")
+          RK_TAGS=()
+
+          if [[ "${REF_TYPE}" == "branch" && "${REF_NAME}" == "FalconView" ]]; then
+            STD_TAGS+=("-t" "${BASE}:edge")
+            RK_TAGS+=("-t" "${BASE}:edge-rk")
+          fi
+
+          if [[ "${REF_TYPE}" == "tag" ]]; then
+            CLEAN_VER="${REF_NAME#v}"
+            STD_TAGS+=("-t" "${BASE}:${CLEAN_VER}" "-t" "${BASE}:latest")
+            RK_TAGS+=("-t" "${BASE}:${CLEAN_VER}-rk" "-t" "${BASE}:latest-rk")
+          elif [[ "${PUBLISH_LATEST}" == "true" ]]; then
+            STD_TAGS+=("-t" "${BASE}:latest")
+            RK_TAGS+=("-t" "${BASE}:latest-rk")
+          fi
+
+          docker buildx imagetools create \
+            "${STD_TAGS[@]}" \
+            "${BASE}:${SHA}-amd64" \
+            "${BASE}:${SHA}-arm64"
+
+          if [[ ${#RK_TAGS[@]} -gt 0 ]]; then
+            docker buildx imagetools create \
+              "${RK_TAGS[@]}" \
+              "${BASE}:${SHA}-rk"
+          fi
