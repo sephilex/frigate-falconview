@@ -8,15 +8,18 @@ import logging
 import os
 import random
 import string
+import threading
+import time
 from functools import reduce
 from pathlib import Path
 from urllib.parse import unquote
 
 import numpy as np
+import regex
 from fastapi import APIRouter, Request
 from fastapi.params import Depends
 from fastapi.responses import JSONResponse
-from peewee import JOIN, DoesNotExist, fn, operator
+from peewee import JOIN, DoesNotExist, Value, fn, operator
 from playhouse.shortcuts import model_to_dict
 
 from frigate.api.auth import (
@@ -75,16 +78,94 @@ def _build_attribute_filter_clause(attributes: str):
     attribute_clauses = []
 
     for attr in filtered_attributes:
-        attribute_clauses.append(Event.data.cast("text") % f'*:"{attr}"*')
+        values = [attr]
 
         escaped_attr = json.dumps(attr, ensure_ascii=True)[1:-1]
         if escaped_attr != attr:
-            attribute_clauses.append(Event.data.cast("text") % f'*:"{escaped_attr}"*')
+            values.append(escaped_attr)
+
+        # SQLite stores minified JSON, while PostgreSQL prints jsonb with a
+        # space after each colon, so both forms are matched
+        for value in values:
+            for separator in (":", ": "):
+                attribute_clauses.append(
+                    Event.data.cast("text") % f'*{separator}"{value}"*'
+                )
 
     if not attribute_clauses:
         return None
 
     return reduce(operator.or_, attribute_clauses)
+
+
+def _plate_regexp_clause(plate: str):
+    """Match the recognized plate against a regex, or nothing if it is invalid.
+
+    SQLite's REGEXP function treats an invalid pattern as no match, while
+    PostgreSQL fails the whole query, so invalid patterns never reach the
+    database.
+    """
+    try:
+        regex.compile(plate)
+    except regex.error:
+        logger.debug("Ignoring an invalid license plate pattern")
+        return Value(1) == Value(0)
+
+    return Event.data["recognized_license_plate"].cast("text").regexp(plate)
+
+
+# a review segment that lists an event overlaps it, so the longest segment
+# bounds how far apart their start times can be. It is cached briefly, since
+# finding it reads every closed segment of the cameras searched.
+_REVIEW_DURATION_TTL_SECONDS = 60.0
+# open segments older than this were left open by a crash and never end, so
+# they would make the bound useless
+_OPEN_REVIEW_SEGMENT_MAX_AGE_SECONDS = 24 * 3600.0
+_review_duration_cache: dict[tuple[str, ...], tuple[float, float]] = {}
+_review_duration_lock = threading.Lock()
+
+
+def _max_review_duration(cameras: list[str]) -> float:
+    """Return the longest review segment duration for the given cameras."""
+    key = tuple(sorted(set(cameras)))
+    now = time.monotonic()
+
+    with _review_duration_lock:
+        cached = _review_duration_cache.get(key)
+
+    if cached is not None and cached[0] > now:
+        return cached[1]
+
+    wall_now = datetime.datetime.now().timestamp()
+    closed = (
+        ReviewSegment.select(fn.MAX(ReviewSegment.end_time - ReviewSegment.start_time))
+        .where(
+            (ReviewSegment.camera << list(key)) & ReviewSegment.end_time.is_null(False)
+        )
+        .scalar()
+    )
+    oldest_open = (
+        ReviewSegment.select(fn.MIN(ReviewSegment.start_time))
+        .where(
+            (ReviewSegment.camera << list(key))
+            & ReviewSegment.end_time.is_null(True)
+            & (
+                ReviewSegment.start_time
+                >= wall_now - _OPEN_REVIEW_SEGMENT_MAX_AGE_SECONDS
+            )
+        )
+        .scalar()
+    )
+    open_duration = wall_now - float(oldest_open) if oldest_open is not None else 0.0
+    duration = max(0.0, float(closed or 0), open_duration)
+
+    with _review_duration_lock:
+        if len(_review_duration_cache) > 64:
+            _review_duration_cache.clear()
+
+        _review_duration_cache[key] = (now + _REVIEW_DURATION_TTL_SECONDS, duration)
+
+    return duration
 
 
 @router.get(
@@ -234,9 +315,7 @@ def events(
         normal_plates = []
         for plate in filtered_recognized_license_plates:
             if plate.startswith("^") or any(ch in plate for ch in ".[]?+*"):
-                clauses_for_plates.append(
-                    Event.data["recognized_license_plate"].cast("text").regexp(plate)
-                )
+                clauses_for_plates.append(_plate_regexp_clause(plate))
             else:
                 normal_plates.append(plate)
 
@@ -598,9 +677,11 @@ def events_search(
         filtered = requested.intersection(allowed_cameras)
         if not filtered:
             return JSONResponse(content=[])
-        event_filters.append(Event.camera << list(filtered))
+        camera_scope = list(filtered)
     else:
-        event_filters.append(Event.camera << allowed_cameras)
+        camera_scope = list(allowed_cameras)
+
+    event_filters.append(Event.camera << camera_scope)
 
     if labels != "all":
         event_filters.append(Event.label << labels.split(","))
@@ -664,9 +745,7 @@ def events_search(
         normal_plates = []
         for plate in filtered_recognized_license_plates:
             if plate.startswith("^") or any(ch in plate for ch in ".[]?+*"):
-                clauses_for_plates.append(
-                    Event.data["recognized_license_plate"].cast("text").regexp(plate)
-                )
+                clauses_for_plates.append(_plate_regexp_clause(plate))
             else:
                 normal_plates.append(plate)
 
@@ -816,23 +895,22 @@ def events_search(
         return JSONResponse(content=[])
 
     # Fetch events in a single query. A review segment that lists an event
-    # overlaps it, so bound the join by time to use the start_time index.
-    max_review_duration = (
-        ReviewSegment.select(
-            fn.MAX(
-                fn.COALESCE(ReviewSegment.end_time, datetime.datetime.now().timestamp())
-                - ReviewSegment.start_time
-            )
-        ).scalar()
-        or 0
-    )
+    # overlaps it, so bound the join by time to use the start_time index. The
+    # upper bound has the same slack as the lower one, since the end time of
+    # a short or crash recovered event can be earlier than the start of the
+    # segment that lists it.
+    max_review_duration = _max_review_duration(camera_scope)
     events_query = Event.select(*selected_columns).join(
         ReviewSegment,
         JOIN.LEFT_OUTER,
         on=(
-            fn.json_extract(ReviewSegment.data, "$.detections").contains(Event.id)
+            (ReviewSegment.camera == Event.camera)
+            & fn.json_extract(ReviewSegment.data, "$.detections").contains(Event.id)
             & (ReviewSegment.start_time >= Event.start_time - max_review_duration)
-            & (ReviewSegment.start_time <= fn.COALESCE(Event.end_time, 1e18))
+            & (
+                ReviewSegment.start_time
+                <= fn.COALESCE(Event.end_time, 1e18) + max_review_duration
+            )
         ),
     )
 

@@ -106,11 +106,11 @@
         },
         "min_freelist_ratio": {
           "label": "Minimum free page ratio",
-          "description": "Only run VACUUM when the fraction of free pages in the database is at least this value. Set to 0 to always run VACUUM when the interval has elapsed."
+          "description": "Only run VACUUM when the fraction of free pages in the database is at least this value. Set to 0 to always run VACUUM when the interval has elapsed. Frigate databases use auto_vacuum FULL, which keeps the free page count near zero, so for those this check is skipped and VACUUM runs every interval to defragment the file."
         },
         "require_free_disk_ratio": {
           "label": "Required free disk ratio",
-          "description": "Only run VACUUM when the free disk space is at least this multiple of the database file size, since VACUUM writes a full copy of the database."
+          "description": "Only run VACUUM when the free disk space is at least this multiple of the database size, including its WAL file. VACUUM writes a full copy of the database to the SQLite temporary directory and another to the WAL, so both the database directory and the temporary directory are checked, and the requirement is doubled when they share a filesystem. Set to 0 to skip the check."
         }
       }
     },
@@ -127,7 +127,11 @@
       },
       "statement_timeout_ms": {
         "label": "Statement timeout (ms)",
-        "description": "Maximum time a single PostgreSQL statement may run before it is canceled, in milliseconds. Set to 0 to disable the timeout."
+        "description": "Maximum time a single PostgreSQL statement may run before it is canceled, in milliseconds. Applies to API requests and other regular work, schema migrations run without a timeout. Set to 0 to disable the timeout."
+      },
+      "maintenance_statement_timeout_ms": {
+        "label": "Maintenance statement timeout (ms)",
+        "description": "Maximum time a single PostgreSQL statement run by background maintenance, such as recording cleanup, may run before it is canceled, in milliseconds. Set to 0 to disable the timeout."
       },
       "hnsw_ef_search": {
         "label": "HNSW ef_search",

@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from frigate.app import FrigateApp
 from frigate.config import FrigateConfig
+from frigate.db.url import redact_secrets_in_text
 from frigate.log import setup_logging
 from frigate.util.config import find_config_file
 
@@ -94,7 +95,8 @@ def main() -> None:
             if current != full_config:
                 print(f"Line #  : {line_number}")
                 print(f"Key     : {' -> '.join(map(str, error_path))}")
-                print(f"Value   : {error.get('input', '-')}")
+                value = redact_secrets_in_text(str(error.get("input", "-")))
+                print(f"Value   : {value}")
             print(f"Message : {error.get('msg', error.get('type', 'Unknown'))}\n")
 
         print("*************************************************************")

@@ -30,6 +30,7 @@ import psycopg2
 from frigate.config.database import DatabaseConfig, PostgresPoolConfig
 from frigate.db.pg_schema.schema import (
     BASELINE_MIGRATIONS,
+    IMPORT_SENTINEL,
     apply_functions,
     check_collation,
     ensure_vector_extension,
@@ -40,6 +41,7 @@ from frigate.db.pg_schema.schema import (
 from frigate.db.postgres import (
     EMBEDDING_DIMENSIONS,
     FrigatePostgresDatabase,
+    hnsw_index_name,
 )
 from frigate.db.url import redact_database_url
 
@@ -649,6 +651,13 @@ def _upsert_table_state(
     )
 
 
+def _set_import_status(pg_conn: psycopg2.extensions.connection, status: str) -> None:
+    """Record whether the import as a whole is running or done."""
+    with pg_conn.cursor() as cur:
+        _upsert_table_state(cur, IMPORT_SENTINEL, 0, 0, status)
+    pg_conn.commit()
+
+
 def _reset_target_tables(pg_conn: psycopg2.extensions.connection) -> None:
     """Truncate all Frigate target tables and migration state for --restart."""
     table_names = [spec.name for spec in reversed(TABLE_SPECS)]
@@ -783,7 +792,7 @@ def _create_vector_hnsw_index(
     with pg_conn.cursor() as cur:
         cur.execute(
             f"""
-            CREATE INDEX IF NOT EXISTS "{table}_hnsw_idx"
+            CREATE INDEX IF NOT EXISTS "{hnsw_index_name(table, column)}"
             ON "{table}" USING hnsw ("{column}" vector_cosine_ops)
             WITH (m = {HNSW_M}, ef_construction = {HNSW_EF_CONSTRUCTION})
             """
@@ -1214,6 +1223,10 @@ def migrate_sqlite_to_postgres(
                 logger.info("Restart requested, truncating PostgreSQL target tables")
                 _reset_target_tables(pg_conn)
 
+            # Frigate checks this row at startup, so an import that stops
+            # before finishing is resumed instead of serving partial data
+            _set_import_status(pg_conn, "running")
+
             for spec in TABLE_SPECS:
                 res = _copy_relational_table(
                     sqlite_conn, pg_conn, spec, batch_size, on_batch=on_batch
@@ -1266,6 +1279,9 @@ def migrate_sqlite_to_postgres(
             raise MigrationError(
                 f"Post-migration verification failed for tables: {', '.join(failed)}"
             )
+
+        if not verify_only:
+            _set_import_status(pg_conn, "done")
 
         return report
     finally:

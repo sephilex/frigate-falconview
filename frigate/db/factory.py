@@ -1,6 +1,7 @@
 """Single place where Frigate opens its database connections."""
 
 import logging
+from contextlib import AbstractContextManager, nullcontext
 from enum import Enum
 from typing import TYPE_CHECKING, TypeAlias
 
@@ -22,6 +23,7 @@ __all__ = [
     "is_postgres",
     "create_database",
     "create_migration_database",
+    "maintenance_timeout",
 ]
 
 # the lower bound every process has historically used for its busy timeout
@@ -77,15 +79,18 @@ def create_database(
 
     Args:
         cfg: Database configuration
-        role: What the connection is used for
+        role: What the connection is used for, on PostgreSQL it also picks the
+            pool size and the session statement timeout
         timeout: Busy timeout in seconds on SQLite, or how long to wait for a
             free pooled connection on PostgreSQL, defaults to
             DEFAULT_TIMEOUT_SECONDS
-        vectors: Whether to load the sqlite-vec extension on connect, pgvector
-            is always available on PostgreSQL
+        vectors: Whether to load the sqlite-vec extension on connect. Ignored
+            on PostgreSQL, where embeddings use pgvector whenever the
+            extension is installed in the database
 
     Returns:
-        An unconnected database, ready to be bound to models
+        An unconnected SQLite queue database or PostgreSQL pool, ready to be
+        bound to models
     """
     if timeout is None:
         timeout = DEFAULT_TIMEOUT_SECONDS
@@ -112,6 +117,10 @@ def create_database(
 def create_migration_database(cfg: DatabaseConfig) -> Database:
     """Open a plain synchronous connection for migrations and maintenance.
 
+    On PostgreSQL the session has no statement timeout, since migrations can
+    rewrite large tables. On SQLite the connection waits up to
+    DEFAULT_TIMEOUT_SECONDS for locks held by a running Frigate.
+
     Args:
         cfg: Database configuration
 
@@ -120,7 +129,31 @@ def create_migration_database(cfg: DatabaseConfig) -> Database:
         SqliteExtDatabase or a FrigatePostgresDatabase
     """
     if is_postgres(cfg):
-        return _create_postgres_database(cfg, DbRole.MIGRATE, DEFAULT_TIMEOUT_SECONDS)
+        migrate_cfg = cfg.model_copy(
+            update={"pool": cfg.pool.model_copy(update={"statement_timeout_ms": 0})}
+        )
+        return _create_postgres_database(
+            migrate_cfg, DbRole.MIGRATE, DEFAULT_TIMEOUT_SECONDS
+        )
 
     logger.debug("Creating %s database at %s", DbRole.MIGRATE.value, cfg.path)
-    return SqliteExtDatabase(cfg.path)
+    return SqliteExtDatabase(cfg.path, timeout=DEFAULT_TIMEOUT_SECONDS)
+
+
+def maintenance_timeout(db: Database | None) -> AbstractContextManager[None]:
+    """Give background maintenance queries the longer maintenance timeout.
+
+    On PostgreSQL the enclosed queries run in a transaction with
+    database.pool.maintenance_statement_timeout_ms instead of the session
+    timeout meant for API requests. SQLite has no statement timeout, so
+    nothing changes there.
+
+    Args:
+        db: The database the queries run on, usually Model._meta.database
+    """
+    timeout = getattr(db, "maintenance_timeout", None)
+
+    if timeout is None:
+        return nullcontext()
+
+    return timeout()  # type: ignore[no-any-return]

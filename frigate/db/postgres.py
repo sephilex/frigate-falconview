@@ -1,17 +1,20 @@
 """PostgreSQL database used by Frigate, with pgvector backed embeddings."""
 
 import logging
+import math
 import os
 import threading
 import weakref
 from array import array
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import psycopg2
 import psycopg2.extensions
 import psycopg2.extras
-from peewee import DatabaseError, Insert
-from playhouse.db_url import parse as parse_db_url
+from peewee import DatabaseError, Insert, InterfaceError, OperationalError
 from playhouse.pool import PooledPostgresqlExtDatabase
 
 from frigate.config.database import PostgresPoolConfig
@@ -28,6 +31,9 @@ __all__ = [
     "FrigatePgConnection",
     "FrigatePostgresDatabase",
     "build_session_options",
+    "hnsw_index_name",
+    "parse_db_url",
+    "role_statement_timeout_ms",
 ]
 
 EMBEDDING_DIMENSIONS = 768
@@ -43,6 +49,110 @@ DEFAULT_POOL_SIZES: dict[str, int] = {
 
 _VECTOR_COLUMNS = frozenset(VECTOR_TABLES.values())
 
+# keyword arguments that configure the peewee pool rather than the libpq
+# session, a URL query parameter must never override them
+_RESERVED_URL_PARAMS = frozenset(
+    {
+        "autoconnect",
+        "autorollback",
+        "connection_factory",
+        "field_types",
+        "isolation_level",
+        "max_connections",
+        "operations",
+        "register_hstore",
+        "server_side_cursors",
+        "stale_timeout",
+        "thread_safe",
+        "timeout",
+    }
+)
+
+
+def hnsw_index_name(table: str, column: str) -> str:
+    """Return the name of the HNSW index on an embeddings vector column.
+
+    Shared with the SQLite import tool, so both create the same index and an
+    imported database never ends up with two HNSW indexes on one column.
+    """
+    return f"{table}_{column}_hnsw"
+
+
+def role_statement_timeout_ms(role: str, pool: PostgresPoolConfig) -> int:
+    """Return the session statement timeout for a database role.
+
+    Migrations can rewrite large tables, so they run without a timeout. Every
+    other role uses the configured timeout, and maintenance work that needs
+    longer uses FrigatePostgresDatabase.maintenance_timeout.
+    """
+    if role == "migrate":
+        return 0
+
+    return pool.statement_timeout_ms
+
+
+def parse_db_url(url: str) -> dict[str, Any]:
+    """Parse a postgres:// URL into psycopg2 connection parameters.
+
+    Unlike playhouse.db_url.parse, percent-encoded user names, passwords, and
+    database names are decoded, and query parameters stay strings, so a
+    numeric password such as 0123 is not turned into the integer 123.
+
+    Args:
+        url: postgres:// or postgresql:// connection URL
+
+    Returns:
+        Keyword arguments for psycopg2.connect, with the database name under
+        "database"
+
+    Raises:
+        ValueError: If the URL cannot be parsed
+    """
+    parts = urlsplit(url)
+    params: dict[str, Any] = {}
+
+    if parts.path and parts.path != "/":
+        params["database"] = unquote(parts.path[1:])
+
+    userinfo, has_userinfo, hostinfo = parts.netloc.rpartition("@")
+
+    if not has_userinfo:
+        hostinfo = parts.netloc
+
+    if userinfo:
+        user, has_password, password = userinfo.partition(":")
+
+        if user:
+            params["user"] = unquote(user)
+
+        if has_password:
+            params["password"] = unquote(password)
+
+    # hostname lowercases the host, which would break unix socket paths
+    if hostinfo.startswith("["):
+        host = hostinfo[1 : hostinfo.find("]")]
+    else:
+        host = hostinfo.rpartition(":")[0] if ":" in hostinfo else hostinfo
+
+    if host:
+        params["host"] = unquote(host)
+
+    if parts.port:
+        params["port"] = parts.port
+
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key in _RESERVED_URL_PARAMS or key == "database":
+            logger.warning(
+                "Ignoring the %s parameter in database.url, it is not a "
+                "PostgreSQL connection option",
+                key,
+            )
+            continue
+
+        params[key] = value
+
+    return params
+
 
 class FrigatePgConnection(psycopg2.extensions.connection):  # type: ignore[misc]
     """psycopg2 connection that remembers whether Frigate initialized it."""
@@ -56,23 +166,34 @@ class _ThreadSentinel:
     __slots__ = ("__weakref__",)
 
 
-def build_session_options(pool: PostgresPoolConfig, extra: str | None = None) -> str:
+def build_session_options(
+    pool: PostgresPoolConfig,
+    extra: str | None = None,
+    *,
+    statement_timeout_ms: int | None = None,
+) -> str:
     """Build the libpq options string applied to every session.
 
     Args:
         pool: Pool and session configuration
-        extra: Options already present in the connection URL
+        extra: Options already present in the connection URL, appended last
+            so that a setting given in the URL overrides the defaults
+        statement_timeout_ms: Overrides pool.statement_timeout_ms, see
+            role_statement_timeout_ms
 
     Returns:
         A string such as -c statement_timeout=30000 -c hnsw.ef_search=128
     """
+    if statement_timeout_ms is None:
+        statement_timeout_ms = pool.statement_timeout_ms
+
     options = (
-        f"-c statement_timeout={pool.statement_timeout_ms} "
+        f"-c statement_timeout={statement_timeout_ms} "
         f"-c hnsw.ef_search={pool.hnsw_ef_search}"
     )
 
     if extra:
-        return f"{extra} {options}"
+        return f"{options} {extra}"
 
     return options
 
@@ -114,6 +235,22 @@ def _release_thread_connection(
         db._close(conn)
 
 
+def _before_fork(db_ref: "weakref.ReferenceType[FrigatePostgresDatabase]") -> None:
+    db = db_ref()
+
+    if db is not None:
+        db._acquire_fork_locks()
+
+
+def _after_fork_in_parent(
+    db_ref: "weakref.ReferenceType[FrigatePostgresDatabase]",
+) -> None:
+    db = db_ref()
+
+    if db is not None:
+        db._release_fork_locks()
+
+
 def _after_fork_in_child(
     db_ref: "weakref.ReferenceType[FrigatePostgresDatabase]",
 ) -> None:
@@ -150,8 +287,14 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
 
         params: dict[str, Any] = parse_db_url(url)
         database = params.pop("database", None)
-        params.update(kwargs)
-        params["options"] = build_session_options(pool, params.get("options"))
+        params.update(
+            {k: v for k, v in kwargs.items() if k not in _RESERVED_URL_PARAMS}
+        )
+        params["options"] = build_session_options(
+            pool,
+            params.get("options"),
+            statement_timeout_ms=role_statement_timeout_ms(role, pool),
+        )
         params.setdefault("application_name", f"frigate-{role}")
         params["connection_factory"] = FrigatePgConnection
 
@@ -159,9 +302,11 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
 
         self.role = role
         self.redacted_url = redact_database_url(url)
+        self.maintenance_statement_timeout_ms = pool.maintenance_statement_timeout_ms
         self._owner_pid = os.getpid()
         self._thread_sentinels = threading.local()
-        self._vector_available: bool | None = None
+        self._existing_tables: set[str] = set()
+        self._fork_locks_held = False
 
         super().__init__(
             database,
@@ -172,8 +317,13 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
             **params,
         )
 
-        db_ref = weakref.ref(self)
-        os.register_at_fork(after_in_child=lambda: _after_fork_in_child(db_ref))
+        if hasattr(os, "register_at_fork"):
+            db_ref = weakref.ref(self)
+            os.register_at_fork(
+                before=lambda: _before_fork(db_ref),
+                after_in_parent=lambda: _after_fork_in_parent(db_ref),
+                after_in_child=lambda: _after_fork_in_child(db_ref),
+            )
 
     # connection management
 
@@ -205,9 +355,34 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
         self._in_use = {}
         self._pool_lock = threading.RLock()
         self._lock = threading.RLock()
+        self._fork_locks_held = False
+
+        # newer peewee pools wait on a condition tied to the pool lock, the
+        # inherited one may be held by a thread that does not exist here
+        if hasattr(self, "_pool_available"):
+            self._pool_available = threading.Condition(self._pool_lock)
+
         self._state = type(self._state)()
         self._thread_sentinels = threading.local()
         self._owner_pid = os.getpid()
+
+    def _acquire_fork_locks(self) -> None:
+        """Hold the pool locks across fork, so the child never inherits a
+        pool that another thread was halfway through changing."""
+        if os.getpid() != self._owner_pid:
+            return
+
+        self._lock.acquire()
+        self._pool_lock.acquire()
+        self._fork_locks_held = True
+
+    def _release_fork_locks(self) -> None:
+        if not self._fork_locks_held:
+            return
+
+        self._fork_locks_held = False
+        self._pool_lock.release()
+        self._lock.release()
 
     @staticmethod
     def _detach_socket(conn: Any) -> None:
@@ -231,10 +406,125 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
         if os.getpid() != self._owner_pid:
             self._discard_inherited_connections()
 
+    @staticmethod
+    def _connection_is_broken(conn: Any) -> bool:
+        """Return whether a psycopg2 connection can no longer be used."""
+        try:
+            if conn.closed != 0:
+                return True
+
+            return bool(
+                conn.get_transaction_status()
+                == psycopg2.extensions.TRANSACTION_STATUS_UNKNOWN
+            )
+        except psycopg2.Error:
+            return True
+
+    def _discard_state_connection(self) -> None:
+        """Drop the calling thread's connection without returning it to the pool."""
+        conn = self._state.conn
+
+        if conn is not None:
+            with self._pool_lock:
+                self._in_use.pop(self.conn_key(conn), None)
+
+            try:
+                conn.close()
+            except psycopg2.Error:
+                logger.debug("Ignoring an error while closing a broken connection")
+
+        self._state.reset()
+
     def is_closed(self) -> bool:
-        """Report a connection inherited through fork as closed."""
+        """Report a connection inherited through fork, or a broken one, as closed.
+
+        A broken connection is discarded, so the next query reconnects instead
+        of failing on a socket the server already closed.
+        """
         self._ensure_owner()
-        return bool(super().is_closed())
+
+        if super().is_closed():
+            return True
+
+        # inside a transaction the failure has to surface to the caller, the
+        # transaction stack is tied to this connection
+        if not self.in_transaction() and self._connection_is_broken(self._state.conn):
+            logger.debug("Discarding a broken PostgreSQL connection")
+            self._discard_state_connection()
+            return True
+
+        return False
+
+    def _is_closed(self, conn: Any) -> bool:
+        """Check a pooled connection before it is handed out again."""
+        if self._connection_is_broken(conn):
+            return True
+
+        try:
+            return bool(super()._is_closed(conn))
+        except psycopg2.Error:
+            return True
+
+    def _can_reuse(self, conn: Any) -> bool:
+        """Check a connection that is being returned to the pool."""
+        if self._connection_is_broken(conn):
+            return False
+
+        try:
+            return bool(super()._can_reuse(conn))
+        except psycopg2.Error:
+            return False
+
+    def execute_sql(
+        self, sql: str, params: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        """Run a statement, reconnecting once if the connection was lost.
+
+        A connection the server closed, for example after a restart or an
+        idle timeout on a proxy, only reports the failure on its next query.
+        Outside a transaction that query is retried once on a new connection.
+        Inside a transaction the error is raised, since the work done earlier
+        in the transaction is gone.
+        """
+        try:
+            return super().execute_sql(sql, params, *args, **kwargs)
+        except (OperationalError, InterfaceError):
+            conn = self._state.conn
+
+            if (
+                self.in_transaction()
+                or conn is None
+                or not self._connection_is_broken(conn)
+            ):
+                raise
+
+            logger.warning("Lost the PostgreSQL connection, reconnecting")
+            self._discard_state_connection()
+
+        return super().execute_sql(sql, params, *args, **kwargs)
+
+    @contextmanager
+    def maintenance_timeout(self, timeout_ms: int | None = None) -> Iterator[None]:
+        """Run the enclosed queries in a transaction with a longer timeout.
+
+        Maintenance threads delete and scan far more rows than API requests,
+        so they would hit the session statement timeout. SET LOCAL only lasts
+        until the transaction ends, so the pooled connection keeps its
+        session timeout afterwards.
+
+        Args:
+            timeout_ms: Statement timeout in milliseconds, defaults to
+                database.pool.maintenance_statement_timeout_ms, 0 disables it
+        """
+        if timeout_ms is None:
+            timeout_ms = self.maintenance_statement_timeout_ms
+
+        with self.atomic():
+            self.execute_sql(
+                "SELECT set_config('statement_timeout', %s, true)",
+                (str(int(timeout_ms)),),
+            )
+            yield
 
     def connect(self, reuse_if_open: bool = False) -> bool:
         """Check out a pooled connection for the calling thread."""
@@ -307,19 +597,47 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
     # vector store
 
     def _table_exists(self, table: str) -> bool:
+        # embeddings tables are only dropped through drop_embeddings_tables,
+        # so once a table is found it is not looked up on every read again
+        if table in self._existing_tables:
+            return True
+
         row = self.execute_sql(
             "SELECT to_regclass(%s) IS NOT NULL", (table,)
         ).fetchone()
-        return bool(row and row[0])
+        exists = bool(row and row[0])
+
+        if exists:
+            self._existing_tables.add(table)
+
+        return exists
 
     def _check_vector_target(self, table: str, column: str) -> None:
         # identifiers are interpolated, so only the known tables are allowed
         if (table, column) not in _VECTOR_COLUMNS:
             raise ValueError(f"Unknown embeddings table {table}.{column}")
 
+    def _vector_type_available(self) -> bool:
+        row = self.execute_sql("SELECT to_regtype('vector') IS NOT NULL").fetchone()
+        return bool(row and row[0])
+
     def create_embeddings_tables(self) -> None:
-        """Create the embeddings tables and their HNSW cosine indexes."""
-        self.execute_write("CREATE EXTENSION IF NOT EXISTS vector")
+        """Create the embeddings tables and their HNSW cosine indexes.
+
+        When pgvector is missing and the role may not create it, a warning is
+        logged and nothing is created, so the embeddings process keeps
+        running with semantic search unavailable instead of restarting.
+        """
+        if not self._vector_type_available():
+            try:
+                self.execute_write("CREATE EXTENSION IF NOT EXISTS vector")
+            except DatabaseError:
+                logger.warning(
+                    "The pgvector extension is not installed and could not be "
+                    "created, semantic search is unavailable until a superuser "
+                    "runs CREATE EXTENSION vector in this database"
+                )
+                return
 
         for table, column in VECTOR_TABLES.values():
             self.execute_write(
@@ -328,13 +646,15 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
                 f'"{column}" vector({EMBEDDING_DIMENSIONS}) NOT NULL)'
             )
             self.execute_write(
-                f'CREATE INDEX IF NOT EXISTS "{table}_{column}_hnsw" ON "{table}" '
-                f'USING hnsw ("{column}" vector_cosine_ops) '
+                f'CREATE INDEX IF NOT EXISTS "{hnsw_index_name(table, column)}" '
+                f'ON "{table}" USING hnsw ("{column}" vector_cosine_ops) '
                 "WITH (m = 16, ef_construction = 64)"
             )
 
     def drop_embeddings_tables(self) -> None:
         """Drop the embeddings tables if they exist."""
+        self._existing_tables.clear()
+
         for table, _ in VECTOR_TABLES.values():
             self.execute_write(f'DROP TABLE IF EXISTS "{table}"')
 
@@ -447,23 +767,38 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
             return []
 
         table, column = source
+        distance = f'"{column}" <=> CAST(%s AS real[])::vector'
         params: list[Any] = [_to_float_list(query)]
-        sql = (
-            f'SELECT "id", "{column}" <=> CAST(%s AS real[])::vector AS distance '
-            f'FROM "{table}"'
-        )
 
-        # unlike sqlite-vec, the id filter is applied exactly through the
-        # primary key, so filtered searches never miss matching rows
-        if event_ids:
-            sql += ' WHERE "id" = ANY(%s)'
+        if event_ids is None:
+            sql = (
+                f'SELECT "id", {distance} AS distance FROM "{table}" '
+                "ORDER BY distance LIMIT %s"
+            )
+        else:
+            # an empty filter matches nothing, rather than every row
+            if not event_ids:
+                return []
+
+            # the materialized CTE keeps the planner from answering through
+            # the approximate HNSW index and filtering afterwards, which can
+            # drop matching rows, so filtered searches are exact
+            sql = (
+                f'WITH candidates AS MATERIALIZED (SELECT "id", {distance} AS dist '
+                f'FROM "{table}" WHERE "id" = ANY(%s)) '
+                'SELECT "id", dist FROM candidates ORDER BY dist ASC LIMIT %s'
+            )
             params.append(list(event_ids))
 
-        sql += " ORDER BY distance LIMIT %s"
         params.append(k)
-
         rows = self.execute_sql(sql, params).fetchall()
-        return [(row[0], float(row[1])) for row in rows]
+
+        # a zero vector has no cosine distance, pgvector returns NaN for it
+        return [
+            (row[0], float(row[1]))
+            for row in rows
+            if row[1] is not None and math.isfinite(float(row[1]))
+        ]
 
     def find_embedding_ids_like(
         self, kind: VectorKind, pattern: str

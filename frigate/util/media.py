@@ -18,6 +18,7 @@ from frigate.const import (
     RECORD_DIR,
     THUMB_DIR,
 )
+from frigate.db.factory import maintenance_timeout
 from frigate.models import (
     Event,
     Export,
@@ -28,6 +29,14 @@ from frigate.models import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _drop_recordings_to_delete() -> None:
+    """Drop the RecordingsToDelete temporary table, ignoring a dead connection."""
+    try:
+        RecordingsToDelete.drop_table(safe=True)
+    except DatabaseError:
+        logger.warning("Unable to drop the RecordingsToDelete temporary table")
 
 
 # Safety threshold - abort if more than 50% of files would be deleted
@@ -161,30 +170,37 @@ def sync_recordings(
                 f"Deleting {len(recordings_to_delete)} recording DB entries with missing files"
             )
 
-            RecordingsToDelete.create_table(temporary=True)
-
-            max_inserts = 1000
-            for batch in chunked(recordings_to_delete, max_inserts):
-                RecordingsToDelete.insert_many(
-                    [{"id": r["id"]} for r in batch]
-                ).execute()
-
+            # the temporary table lives as long as the connection, which is
+            # pooled on PostgreSQL and reused by the SQLite writer, so it is
+            # emptied first and dropped afterwards to never carry ids over
             try:
-                deleted = (
-                    Recordings.delete()
-                    .where(
-                        Recordings.id.in_(
-                            RecordingsToDelete.select(RecordingsToDelete.id)
+                RecordingsToDelete.create_table(temporary=True)
+                RecordingsToDelete.delete().execute()
+
+                max_inserts = 1000
+                for batch in chunked(recordings_to_delete, max_inserts):
+                    RecordingsToDelete.insert_many(
+                        [{"id": r["id"]} for r in batch]
+                    ).execute()
+
+                with maintenance_timeout(Recordings._meta.database):
+                    deleted = (
+                        Recordings.delete()
+                        .where(
+                            Recordings.id.in_(
+                                RecordingsToDelete.select(RecordingsToDelete.id)
+                            )
                         )
+                        .execute()
                     )
-                    .execute()
-                )
                 result.orphans_deleted += int(deleted)
             except DatabaseError as e:
                 logger.error(f"Database error during recordings db cleanup: {e}")
                 result.error = str(e)
                 result.aborted = True
                 return result
+            finally:
+                _drop_recordings_to_delete()
 
         if result.aborted:
             logger.warning("Recording DB sync aborted; skipping file cleanup.")

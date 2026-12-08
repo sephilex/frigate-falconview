@@ -1,9 +1,11 @@
+from collections.abc import Iterable
 from enum import Enum
-from typing import Self
+from typing import Any, Self
 
 from pydantic import Field, model_validator
 
 from frigate.const import DEFAULT_DB_PATH
+from frigate.db.url import redact_database_url
 
 from .base import FrigateBaseModel
 from .env import EnvString
@@ -48,13 +50,13 @@ class SqliteVacuumConfig(FrigateBaseModel):
         ge=0.0,
         le=1.0,
         title="Minimum free page ratio",
-        description="Only run VACUUM when the fraction of free pages in the database is at least this value. Set to 0 to always run VACUUM when the interval has elapsed.",
+        description="Only run VACUUM when the fraction of free pages in the database is at least this value. Set to 0 to always run VACUUM when the interval has elapsed. Frigate databases use auto_vacuum FULL, which keeps the free page count near zero, so for those this check is skipped and VACUUM runs every interval to defragment the file.",
     )
     require_free_disk_ratio: float = Field(
-        default=1.1,
+        default=2.0,
         ge=0.0,
         title="Required free disk ratio",
-        description="Only run VACUUM when the free disk space is at least this multiple of the database file size, since VACUUM writes a full copy of the database.",
+        description="Only run VACUUM when the free disk space is at least this multiple of the database size, including its WAL file. VACUUM writes a full copy of the database to the SQLite temporary directory and another to the WAL, so both the database directory and the temporary directory are checked, and the requirement is doubled when they share a filesystem. Set to 0 to skip the check.",
     )
 
 
@@ -89,7 +91,13 @@ class PostgresPoolConfig(FrigateBaseModel):
         default=30000,
         ge=0,
         title="Statement timeout (ms)",
-        description="Maximum time a single PostgreSQL statement may run before it is canceled, in milliseconds. Set to 0 to disable the timeout.",
+        description="Maximum time a single PostgreSQL statement may run before it is canceled, in milliseconds. Applies to API requests and other regular work, schema migrations run without a timeout. Set to 0 to disable the timeout.",
+    )
+    maintenance_statement_timeout_ms: int = Field(
+        default=600000,
+        ge=0,
+        title="Maintenance statement timeout (ms)",
+        description="Maximum time a single PostgreSQL statement run by background maintenance, such as recording cleanup, may run before it is canceled, in milliseconds. Set to 0 to disable the timeout.",
     )
     hnsw_ef_search: int = Field(
         default=128,
@@ -131,6 +139,14 @@ class DatabaseConfig(FrigateBaseModel):
         title="SQLite import mode",
         description="What to do when PostgreSQL is empty and an existing SQLite database is found at the database path. prompt stops startup and logs the migration command, auto imports the SQLite data, and ignore starts with an empty PostgreSQL database.",
     )
+
+    def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:
+        """Redact the password in the URL, which may come from a secret."""
+        for name, value in super().__repr_args__():
+            if name == "url" and isinstance(value, str):
+                value = redact_database_url(value)
+
+            yield name, value
 
     @model_validator(mode="after")
     def validate_postgres_url(self) -> Self:

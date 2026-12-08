@@ -5,7 +5,7 @@ from typing import Any
 
 from frigate.config.database import SqliteConfig
 from frigate.db.sqlitevecq import SqliteVecQueueDatabase
-from frigate.db.vector.base import VectorKind, vector_table
+from frigate.db.vector.base import VECTOR_TABLES, VectorKind, vector_table
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,10 @@ def build_sqlite_pragmas(cfg: SqliteConfig) -> dict[str, Any]:
 class FrigateSqliteDatabase(SqliteVecQueueDatabase):
     """Queue backed SQLite database that also implements the vector read API."""
 
+    def _vec_extension_loaded(self) -> bool:
+        """Read the flag again, connecting may have turned it off."""
+        return self.load_vec_extension
+
     def _vector_source(self, kind: VectorKind) -> tuple[str, str] | None:
         """Return the table and column for a kind, or None if it can't be read.
 
@@ -41,13 +45,19 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
         """
         table, column = vector_table(kind)
 
+        # connecting only ever turns load_vec_extension off, so once it is off
+        # there is no need to look the table up
+        if not self.load_vec_extension:
+            logger.debug("Skipping %s read, sqlite-vec is not loaded", table)
+            return None
+
         # checking the table first opens the connection, which is what decides
         # whether the vec extension actually loaded
         if not self._table_exists(table):
             logger.debug("Skipping %s read, table does not exist", table)
             return None
 
-        if not self.load_vec_extension:
+        if not self._vec_extension_loaded():
             logger.debug("Skipping %s read, sqlite-vec is not loaded", table)
             return None
 
@@ -74,10 +84,24 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
         )
         row = cursor.fetchone() if cursor else None
 
-        if not row:
+        if not row or row[0] is None:
             return None
 
         return bytes(row[0])
+
+    def upsert_embeddings(
+        self, table: str, column: str, embeddings: dict[str, bytes]
+    ) -> None:
+        """Write embeddings for the given ids, replacing any that exist.
+
+        Raises:
+            ValueError: If table and column are not a known embeddings column,
+                they are interpolated into the SQL
+        """
+        if (table, column) not in VECTOR_TABLES.values():
+            raise ValueError(f"Unknown embeddings table {table}.{column}")
+
+        super().upsert_embeddings(table, column, embeddings)
 
     def search_embeddings(
         self,

@@ -1,11 +1,15 @@
 """Create and migrate the Frigate schema on PostgreSQL."""
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import cached_property
 from importlib import resources
 from pathlib import Path
 
+import peewee
 from peewee import Database, DatabaseError
-from peewee_migrate import Router
+from peewee_migrate import Migrator, Router
 
 import frigate.db.migrations_pg
 
@@ -14,14 +18,20 @@ logger = logging.getLogger(__name__)
 __all__ = [
     "BASELINE_MIGRATIONS",
     "FRIGATE_TABLES",
+    "IMPORT_SENTINEL",
+    "LZ4_COLUMNS",
     "MIGRATIONS_PG_DIR",
+    "SCHEMA_ADVISORY_LOCK_KEY",
     "apply_functions",
+    "apply_lz4_compression",
     "check_collation",
     "ensure_vector_extension",
     "frigate_tables_exist",
+    "import_incomplete",
     "initialize_schema",
     "prepare_postgres_schema",
     "run_pg_migrations",
+    "schema_lock",
     "stamp_baseline",
 ]
 
@@ -80,6 +90,25 @@ FRIGATE_TABLES: tuple[str, ...] = (
 
 MIGRATIONS_PG_DIR = Path(frigate.db.migrations_pg.__file__).parent
 
+# session advisory lock held while the schema is created or migrated, so two
+# Frigate instances starting against one empty database do not both create it
+# ("FVSCHEMA" in ASCII, distinct from the SQLite import tool's lock)
+SCHEMA_ADVISORY_LOCK_KEY = 0x4656534348454D41
+
+# row the SQLite import tool keeps in frigate_migration_state while an import
+# is running, it is marked done once the import finished
+IMPORT_SENTINEL = "__migration__"
+
+# large JSON and text columns that benefit from lz4 TOAST compression
+LZ4_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("event", "zones"),
+    ("event", "thumbnail"),
+    ("event", "region"),
+    ("event", "box"),
+    ("event", "data"),
+    ("recordings", "motion_heatmap"),
+)
+
 # collations that order text by byte value, like SQLite's BINARY collation
 _BYTE_ORDER_COLLATIONS = frozenset({"C", "POSIX", "C.UTF-8", "C.utf8", "ucs_basic"})
 
@@ -92,12 +121,16 @@ def _execute_script(db: Database, sql: str) -> None:
     """Run a multi statement SQL script on the calling thread's connection.
 
     The script goes straight to a psycopg2 cursor without parameters, so the
-    % characters in function bodies are not treated as placeholders.
+    % characters in function bodies are not treated as placeholders. psycopg2
+    errors are raised as the matching peewee DatabaseError subclass, like
+    errors from execute_sql.
     """
     conn = db.connection()
 
-    with conn.cursor() as cursor:
-        cursor.execute(sql)
+    # the wrapper peewee uses in execute_sql, it is not exported by name
+    with peewee.__exception_wrapper__:  # type: ignore[attr-defined]
+        with conn.cursor() as cursor:
+            cursor.execute(sql)
 
 
 def frigate_tables_exist(db: Database) -> bool:
@@ -109,6 +142,43 @@ def frigate_tables_exist(db: Database) -> bool:
         FRIGATE_TABLES,
     ).fetchone()
     return bool(row and row[0])
+
+
+@contextmanager
+def schema_lock(db: Database) -> Iterator[None]:
+    """Hold the schema advisory lock on the calling thread's connection.
+
+    The lock is a session lock, so it stays held across the transactions run
+    inside the block and is released even if the block fails. Callers should
+    check frigate_tables_exist again once the lock is held, since another
+    instance may have created the schema while this one waited.
+    """
+    db.execute_sql("SELECT pg_advisory_lock(%s)", (SCHEMA_ADVISORY_LOCK_KEY,))
+
+    try:
+        yield
+    finally:
+        try:
+            db.execute_sql("SELECT pg_advisory_unlock(%s)", (SCHEMA_ADVISORY_LOCK_KEY,))
+        except DatabaseError:
+            # the session is gone, and with it the lock
+            logger.debug("Unable to release the schema lock, the session ended")
+
+
+def import_incomplete(db: Database) -> bool:
+    """Return whether a SQLite import into this database was interrupted."""
+    row = db.execute_sql(
+        "SELECT to_regclass('frigate_migration_state') IS NOT NULL"
+    ).fetchone()
+
+    if not row or not row[0]:
+        return False
+
+    row = db.execute_sql(
+        'SELECT "status" FROM "frigate_migration_state" WHERE "table_name" = %s',
+        (IMPORT_SENTINEL,),
+    ).fetchone()
+    return bool(row) and row[0] != "done"
 
 
 def ensure_vector_extension(db: Database) -> bool:
@@ -162,20 +232,81 @@ def apply_functions(db: Database) -> None:
     _execute_script(db, _read_sql("functions.sql"))
 
 
+class _PostgresRouter(Router):
+    """Router that does not replay the baseline migrations.
+
+    Before running pending migrations, peewee_migrate replays every applied
+    one in fake mode to rebuild its model state, reading each from the
+    migrations directory. The baseline names recorded by stamp_baseline have
+    no file here, since baseline.sql replaces them, so only applied
+    migrations that exist in the directory are replayed.
+    """
+
+    @cached_property
+    def migrator(self) -> Migrator:
+        migrator = self.migrator_class(self.database)
+        available = set(self.todo)
+
+        for name in self.done:
+            if name in available:
+                self.run_one(name, migrator)
+
+        return migrator
+
+
 def _history_router(db: Database) -> Router:
     # peewee_migrate logs every step at info, which is noisy at startup
     del logging.getLogger("peewee_migrate").handlers[:]
-    return Router(db, migrate_dir=MIGRATIONS_PG_DIR)
+    return _PostgresRouter(db, migrate_dir=MIGRATIONS_PG_DIR)
 
 
 def stamp_baseline(db: Database) -> None:
-    """Record migrations 001 to 035 as applied, since baseline.sql covers them."""
+    """Record migrations 001 to 035 as applied, since baseline.sql covers them.
+
+    Names already recorded, possibly more than once by an older build, are
+    left alone, so running this again never adds duplicate rows.
+    """
     history = _history_router(db).model
     done = {row.name for row in history.select(history.name)}
-    missing = [name for name in BASELINE_MIGRATIONS if name not in done]
+    missing = [name for name in dict.fromkeys(BASELINE_MIGRATIONS) if name not in done]
 
     if missing:
         history.insert_many([{"name": name} for name in missing]).execute()
+
+
+def _lz4_supported(db: Database) -> bool:
+    row = db.execute_sql(
+        "SELECT 'lz4' = ANY(enumvals) FROM pg_catalog.pg_settings "
+        "WHERE name = 'default_toast_compression'"
+    ).fetchone()
+    return bool(row and row[0])
+
+
+def apply_lz4_compression(db: Database) -> bool:
+    """Switch the large JSON and text columns to lz4 when the server has it.
+
+    lz4 is optional when PostgreSQL is built, so it is not part of
+    baseline.sql. Only values written afterwards are compressed with lz4.
+
+    Returns:
+        Whether lz4 was applied
+    """
+    if not _lz4_supported(db):
+        logger.debug("PostgreSQL was built without lz4, keeping pglz compression")
+        return False
+
+    try:
+        with db.atomic():
+            for table, column in LZ4_COLUMNS:
+                db.execute_sql(
+                    f'ALTER TABLE "{table}" ALTER COLUMN "{column}" SET COMPRESSION lz4'
+                )
+    except DatabaseError:
+        # FeatureNotSupported when the server cannot use lz4 after all
+        logger.warning("Unable to enable lz4 compression, keeping pglz compression")
+        return False
+
+    return True
 
 
 def initialize_schema(db: Database) -> None:
@@ -186,6 +317,8 @@ def initialize_schema(db: Database) -> None:
         _execute_script(db, _read_sql("baseline.sql"))
         apply_functions(db)
         stamp_baseline(db)
+
+    apply_lz4_compression(db)
 
 
 def run_pg_migrations(db: Database) -> list[str]:
@@ -205,6 +338,9 @@ def run_pg_migrations(db: Database) -> list[str]:
 
 def prepare_postgres_schema(db: Database, create: bool) -> None:
     """Bring a PostgreSQL database up to the current Frigate schema.
+
+    Callers hold schema_lock around this and the frigate_tables_exist check
+    that decides create.
 
     Args:
         db: A migration connection to the database

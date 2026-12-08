@@ -21,7 +21,11 @@ from frigate.config.database import (
     SqliteImportModeEnum,
 )
 from frigate.db.factory import DbRole, create_database
-from frigate.db.maintenance import initialize_database, run_migrations
+from frigate.db.maintenance import (
+    SqliteImportRequiredError,
+    initialize_database,
+    run_migrations,
+)
 from frigate.db.postgres import EMBEDDING_DIMENSIONS, FrigatePostgresDatabase
 from frigate.db.sqlite import FrigateSqliteDatabase
 from frigate.db.tools.migrate_sqlite_to_pg import (
@@ -411,6 +415,58 @@ class TestMigrationEndToEnd(unittest.TestCase):
         evt_res = next(t for t in report.tables if t.table == "event")
         self.assertGreater(evt_res.resumed_from_rowid, 0)
         self.assertEqual(evt_res.rows_copied, 6)
+
+    def test_interrupted_import_is_resumed_at_startup(self) -> None:
+        self._seed_sqlite_source()
+
+        def crash(table: str, copied: int, last_rowid: int) -> None:
+            if table == "event":
+                raise RuntimeError("simulated crash")
+
+        with self.assertRaises(RuntimeError):
+            migrate_sqlite_to_postgres(
+                self.sqlite_path, PG_TEST_URL, batch_size=2, on_batch=crash
+            )
+
+        def cfg(mode: SqliteImportModeEnum) -> DatabaseConfig:
+            return DatabaseConfig(
+                path=self.sqlite_path,
+                engine=DatabaseEngineEnum.postgresql,
+                url=PG_TEST_URL,
+                sqlite_import=mode,
+            )
+
+        # the tables exist now, but the import did not finish
+        with self.assertLogs("frigate.db.maintenance", level="ERROR"):
+            with self.assertRaises(SqliteImportRequiredError):
+                initialize_database(cfg(SqliteImportModeEnum.prompt))
+
+        initialize_database(cfg(SqliteImportModeEnum.auto))
+        # done now, so prompt starts normally
+        initialize_database(cfg(SqliteImportModeEnum.prompt))
+
+        pg_db = FrigatePostgresDatabase(
+            PG_TEST_URL, role="tool", pool=PostgresPoolConfig(max_connections=2)
+        )
+        try:
+            cnt = pg_db.execute_sql('SELECT COUNT(*) FROM "event"').fetchone()[0]
+            status = pg_db.execute_sql(
+                'SELECT "status" FROM "frigate_migration_state" '
+                "WHERE \"table_name\" = '__migration__'"
+            ).fetchone()[0]
+            hnsw = [
+                row[0]
+                for row in pg_db.execute_sql(
+                    "SELECT indexname FROM pg_indexes WHERE indexdef LIKE %s",
+                    ("%USING hnsw%",),
+                ).fetchall()
+            ]
+        finally:
+            pg_db.close_all()
+
+        self.assertEqual(cnt, 6)
+        self.assertEqual(status, "done")
+        self.assertTrue(all(name.endswith("_hnsw") for name in hnsw), hnsw)
 
     def test_auto_import_on_startup_and_second_boot_idempotent(self) -> None:
         self._seed_sqlite_source()

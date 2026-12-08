@@ -48,7 +48,12 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateTopic,
 )
 from frigate.const import REDACTED_CREDENTIAL_SENTINEL
-from frigate.db.url import redact_database_url
+from frigate.db.url import (
+    has_redacted_password,
+    redact_database_url,
+    redact_secrets_in_text,
+    restore_redacted_password,
+)
 from frigate.ffmpeg_presets import FFMPEG_HWACCEL_VAAPI, _gpu_selector
 from frigate.genai import PROVIDERS, load_providers
 from frigate.jobs.media_sync import (
@@ -173,7 +178,7 @@ def metrics(request: Request):
     stats = request.app.stats_emitter.get_latest_stats()
     # query DB for count of events by camera, label
     event_counts: list[dict[str, Any]] = (
-        Event.select(Event.camera, Event.label, fn.Count())
+        Event.select(Event.camera, Event.label, fn.COUNT(Event.id).alias("Count"))
         .group_by(Event.camera, Event.label)
         .dicts()
     )
@@ -663,7 +668,7 @@ def config_save(save_option: str, body: Any = Body(media_type="text/plain")):
             content=(
                 {
                     "success": False,
-                    "message": f"\nYour configuration is invalid.\nSee the official documentation at docs.frigate.video.\n\n{escape(str(traceback.format_exc()))}",
+                    "message": f"\nYour configuration is invalid.\nSee the official documentation at docs.frigate.video.\n\n{escape(redact_secrets_in_text(traceback.format_exc()))}",
                 }
             ),
             status_code=400,
@@ -731,26 +736,84 @@ def config_save(save_option: str, body: Any = Body(media_type="text/plain")):
 DATABASE_URL_KEY = "database.url"
 
 
-def _drop_masked_database_url(updates: dict, config: FrigateConfig) -> dict:
-    """Drop a database URL that is still the redacted one sent by /config.
+class MaskedDatabaseUrlError(ValueError):
+    """A database URL holds the redacted password and it cannot be restored."""
+
+
+def _raw_database_url(raw_config: str) -> str | None:
+    """Return database.url as written in the config file, before substitution.
+
+    Returns:
+        The raw value, an empty string when it is not set, or None when the
+        file cannot be read
+    """
+    try:
+        data = ruamel.yaml.YAML(typ="safe", pure=True).load(raw_config)
+    except ruamel.yaml.YAMLError:
+        return None
+
+    if not isinstance(data, dict):
+        return ""
+
+    database = data.get("database")
+
+    if not isinstance(database, dict):
+        return ""
+
+    url = database.get("url")
+    return url if isinstance(url, str) else ""
+
+
+def _drop_masked_database_url(
+    updates: dict, config: FrigateConfig, raw_url: str | None = ""
+) -> dict:
+    """Keep the real database password when the redacted URL is sent back.
 
     /config replaces the password in database.url with a placeholder, so the
-    settings UI can send the redacted URL back when other database fields are
-    edited. Dropping it keeps the saved YAML value, including any environment
-    variable placeholder, instead of writing the redacted password.
-    """
-    current_url = config.database.url
+    settings UI sends that placeholder back when other database fields are
+    edited. A URL that is unchanged is dropped, which keeps the saved YAML
+    value, including any environment variable placeholder. When only other
+    parts of the URL changed, the real password is put back. When that would
+    copy a password taken from an environment variable into the file, or
+    there is no password to restore, the update is rejected instead.
 
-    if DATABASE_URL_KEY not in updates or not current_url:
+    Args:
+        updates: Flattened config updates
+        config: The running config, holding the real URL
+        raw_url: database.url as written in the config file, None if unknown
+
+    Returns:
+        The updates to apply
+
+    Raises:
+        MaskedDatabaseUrlError: When the placeholder cannot be replaced
+    """
+    if DATABASE_URL_KEY not in updates:
         return updates
 
-    redacted_url = redact_database_url(current_url)
+    current_url = config.database.url
     incoming_url = updates[DATABASE_URL_KEY]
 
-    if incoming_url == redacted_url and redacted_url != current_url:
+    if current_url and incoming_url in (current_url, redact_database_url(current_url)):
         return {k: v for k, v in updates.items() if k != DATABASE_URL_KEY}
 
-    return updates
+    if not isinstance(incoming_url, str) or not has_redacted_password(incoming_url):
+        return updates
+
+    if not current_url:
+        raise MaskedDatabaseUrlError("database.url holds a redacted password")
+
+    if raw_url is None or "{FRIGATE_" in raw_url:
+        raise MaskedDatabaseUrlError(
+            "database.url password comes from an environment variable"
+        )
+
+    restored_url = restore_redacted_password(incoming_url, current_url)
+
+    if restored_url is None:
+        raise MaskedDatabaseUrlError("database.url has no password to restore")
+
+    return {**updates, DATABASE_URL_KEY: restored_url}
 
 
 def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> None:
@@ -957,7 +1020,27 @@ def config_set(request: Request, body: AppConfigSetBody):
                         if v != REDACTED_CREDENTIAL_SENTINEL
                     }
 
-                updates = _drop_masked_database_url(updates, request.app.frigate_config)
+                try:
+                    updates = _drop_masked_database_url(
+                        updates,
+                        request.app.frigate_config,
+                        _raw_database_url(old_raw_config),
+                    )
+                except MaskedDatabaseUrlError:
+                    logger.warning(
+                        "Rejected a database.url update that still holds the "
+                        "redacted password"
+                    )
+                    return JSONResponse(
+                        content=(
+                            {
+                                "success": False,
+                                "message": "Enter the database password again "
+                                "when changing the database URL",
+                            }
+                        ),
+                        status_code=400,
+                    )
 
                 if not updates:
                     return JSONResponse(
@@ -983,8 +1066,18 @@ def config_set(request: Request, body: AppConfigSetBody):
                     with open(config_file, "w") as f:
                         f.write(old_raw_config)
                         f.close()
+                    # the traceback would repeat the invalid input, which can
+                    # hold the database password, so only locations and
+                    # messages are logged
                     logger.error(
-                        f"Config Validation Error:\n\n{str(traceback.format_exc())}"
+                        "Config Validation Error:\n\n%s",
+                        redact_secrets_in_text(
+                            "\n".join(
+                                f"{'.'.join(map(str, err.get('loc', ())))}: "
+                                f"{err.get('msg', '')}"
+                                for err in e.errors()
+                            )
+                        ),
                     )
                     error_messages = []
                     for err in e.errors():
@@ -1011,7 +1104,10 @@ def config_set(request: Request, body: AppConfigSetBody):
                     with open(config_file, "w") as f:
                         f.write(old_raw_config)
                         f.close()
-                    logger.error(f"\nConfig Error:\n\n{str(traceback.format_exc())}")
+                    logger.error(
+                        "\nConfig Error:\n\n%s",
+                        redact_secrets_in_text(traceback.format_exc()),
+                    )
                     return JSONResponse(
                         content=(
                             {

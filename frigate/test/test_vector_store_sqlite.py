@@ -155,6 +155,25 @@ class TestVectorReadSql(unittest.TestCase):
         self.assertEqual(self.db.search_embeddings("thumbnail", b"q"), [])
         self.assertEqual(self.db.find_embedding_ids_like("thumbnail", "%"), [])
         self.assertEqual(self.calls, [])
+        # nothing is looked up once the extension is known to be missing
+        self.db._table_exists.assert_not_called()  # type: ignore[attr-defined]
+
+    def test_get_embedding_null_column(self) -> None:
+        self.rows = [(None,)]
+
+        self.assertIsNone(self.db.get_embedding("thumbnail", "evt1"))
+
+    def test_upsert_rejects_unknown_tables(self) -> None:
+        for table, column in (
+            ("event", "data"),
+            ("vec_thumbnails", "description_embedding"),
+            ("vec_thumbnails; DROP TABLE event", "thumbnail_embedding"),
+        ):
+            with self.subTest(table=table, column=column):
+                with self.assertRaises(ValueError):
+                    self.db.upsert_embeddings(table, column, {"x": b"\0"})
+
+        self.assertEqual(self.calls, [])
 
 
 class TestVectorReadsWithoutTables(unittest.TestCase):
@@ -162,7 +181,9 @@ class TestVectorReadsWithoutTables(unittest.TestCase):
 
     def setUp(self) -> None:
         self.tmp_dir = tempfile.TemporaryDirectory()
-        self.db = FrigateSqliteDatabase(os.path.join(self.tmp_dir.name, "test.db"))
+        self.db = FrigateSqliteDatabase(
+            os.path.join(self.tmp_dir.name, "test.db"), autostart=False
+        )
         # stand in for a database where the extension loaded, so the reads
         # are skipped because the tables are missing rather than the extension
         self.db._load_vec_extension = lambda conn: None  # type: ignore[method-assign]
@@ -187,7 +208,9 @@ class TestVectorReadsEndToEnd(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.db = FrigateSqliteDatabase(
-            os.path.join(self.tmp_dir.name, "test.db"), load_vec_extension=True
+            os.path.join(self.tmp_dir.name, "test.db"),
+            load_vec_extension=True,
+            autostart=False,
         )
         self.db.sqlite_vec_path = str(VEC_EXTENSION_PATH)
         self.db.start()

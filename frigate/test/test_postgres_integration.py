@@ -20,11 +20,16 @@ from urllib.parse import urlsplit, urlunsplit
 from peewee import fn
 from playhouse import sqlite_ext
 
-from frigate.config.database import DatabaseConfig
+from frigate.config.database import DatabaseConfig, PostgresPoolConfig
 from frigate.db.factory import DbRole, create_database
 from frigate.db.fields import JSONField
 from frigate.db.maintenance import run_migrations
-from frigate.db.pg_schema.schema import BASELINE_MIGRATIONS, check_collation
+from frigate.db.pg_schema.schema import (
+    BASELINE_MIGRATIONS,
+    IMPORT_SENTINEL,
+    check_collation,
+)
+from frigate.db.postgres import FrigatePostgresDatabase
 from frigate.models import (
     Event,
     Export,
@@ -41,6 +46,8 @@ from frigate.models import (
 )
 
 TEST_DB_URL = os.environ.get("FRIGATE_TEST_DB_URL")
+
+PG_MIGRATIONS = ("001_relax_varchar_and_defaults",)
 
 MODELS = [
     Event,
@@ -113,37 +120,67 @@ def _vector(seed: int) -> bytes:
     return array("f", values).tobytes()
 
 
-@unittest.skipUnless(TEST_DB_URL, "FRIGATE_TEST_DB_URL is not set")
-class TestPostgresIntegration(unittest.TestCase):
+class PostgresTestCase(unittest.TestCase):
+    """Creates a migrated database for the test class and drops it afterwards."""
+
     @classmethod
     def setUpClass(cls):
         assert TEST_DB_URL is not None
         cls.admin = create_database(
             DatabaseConfig(engine="postgresql", url=TEST_DB_URL), DbRole.TOOL
         )
-        cls.db_name = f"frigate_it_{uuid.uuid4().hex[:12]}"
-        cls.admin.execute_sql(
-            f'CREATE DATABASE "{cls.db_name}" TEMPLATE template0 '
-            "LC_COLLATE 'C' LC_CTYPE 'C' ENCODING 'UTF8'"
-        )
+        cls.db = None
+        cls.db_name = cls._create_test_database()
 
-        cls.cfg = DatabaseConfig(
-            engine="postgresql",
-            url=_with_database(TEST_DB_URL, cls.db_name),
-            sqlite_import="ignore",
-            path="/nonexistent/frigate.db",
-        )
-        run_migrations(cls.cfg)
+        # tearDownClass does not run when setUpClass fails, so clean up here
+        try:
+            cls.cfg = cls._config(cls.db_name)
+            run_migrations(cls.cfg)
 
-        _restore_frigate_json_fields()
-        cls.db = create_database(cls.cfg, DbRole.MAIN)
-        cls.db.bind(MODELS)
+            _restore_frigate_json_fields()
+            cls.db = create_database(cls.cfg, DbRole.MAIN)
+            cls.db.bind(MODELS)
+        except BaseException:
+            cls._drop_test_database(cls.db_name)
+            cls.admin.stop()
+            raise
 
     @classmethod
     def tearDownClass(cls):
-        cls.db.stop()
-        cls.admin.execute_sql(f'DROP DATABASE IF EXISTS "{cls.db_name}" WITH (FORCE)')
+        if cls.db is not None:
+            cls.db.stop()
+
+        cls._drop_test_database(cls.db_name)
         cls.admin.stop()
+
+    @classmethod
+    def _create_test_database(cls) -> str:
+        name = f"frigate_it_{uuid.uuid4().hex[:12]}"
+        cls.admin.execute_sql(
+            f'CREATE DATABASE "{name}" TEMPLATE template0 '
+            "LC_COLLATE 'C' LC_CTYPE 'C' ENCODING 'UTF8'"
+        )
+        return name
+
+    @classmethod
+    def _drop_test_database(cls, name: str) -> None:
+        cls.admin.execute_sql(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+    @classmethod
+    def _config(cls, name: str, **kwargs) -> DatabaseConfig:
+        return DatabaseConfig(
+            engine="postgresql",
+            url=_with_database(TEST_DB_URL, name),
+            sqlite_import=kwargs.pop("sqlite_import", "ignore"),
+            path=kwargs.pop("path", "/nonexistent/frigate.db"),
+            **kwargs,
+        )
+
+    def _scratch_database(self) -> DatabaseConfig:
+        """A separate, empty database dropped when the test ends."""
+        name = self._create_test_database()
+        self.addCleanup(self._drop_test_database, name)
+        return self._config(name)
 
     def setUp(self):
         _restore_frigate_json_fields()
@@ -163,6 +200,9 @@ class TestPostgresIntegration(unittest.TestCase):
         ):
             model.delete().execute()
 
+
+@unittest.skipUnless(TEST_DB_URL, "FRIGATE_TEST_DB_URL is not set")
+class TestPostgresIntegration(PostgresTestCase):
     # schema
 
     def test_baseline_schema_and_history(self):
@@ -172,12 +212,12 @@ class TestPostgresIntegration(unittest.TestCase):
                 "SELECT name FROM migratehistory ORDER BY id"
             ).fetchall()
         ]
-        self.assertEqual(tuple(names), BASELINE_MIGRATIONS)
+        self.assertEqual(tuple(names), BASELINE_MIGRATIONS + PG_MIGRATIONS)
 
         # running again changes nothing
         run_migrations(self.cfg)
         count = self.db.execute_sql("SELECT count(*) FROM migratehistory").fetchone()
-        self.assertEqual(count[0], len(BASELINE_MIGRATIONS))
+        self.assertEqual(count[0], len(BASELINE_MIGRATIONS) + len(PG_MIGRATIONS))
 
     def test_baseline_storage_settings(self):
         identity = self.db.execute_sql(
@@ -186,13 +226,20 @@ class TestPostgresIntegration(unittest.TestCase):
         ).fetchone()
         self.assertEqual(identity, ("YES", "bigint"))
 
+        lz4 = self.db.execute_sql(
+            "SELECT 'lz4' = ANY(enumvals) FROM pg_settings "
+            "WHERE name = 'default_toast_compression'"
+        ).fetchone()[0]
         compression = dict(
             self.db.execute_sql(
                 "SELECT attname, attcompression FROM pg_attribute "
-                "WHERE attrelid = 'recordings'::regclass AND attname = 'motion_heatmap'"
+                "WHERE attrelid = 'recordings'::regclass "
+                "AND attname IN ('motion_heatmap', 'path')"
             ).fetchall()
         )
-        self.assertEqual(compression["motion_heatmap"], "l")
+        self.assertEqual(compression["motion_heatmap"], "l" if lz4 else "")
+        # the unique path index is never compressed
+        self.assertEqual(compression["path"], "")
 
         for table in ("recordings", "timeline"):
             options = self.db.execute_sql(
@@ -670,11 +717,13 @@ class TestPostgresIntegration(unittest.TestCase):
             code = 1
 
             try:
-                code = 0 if Event.select().count() == 1 else 2
+                counted = Event.select().count() == 1
                 self.db.stop()
                 # closing the inherited connection object is what a child
                 # does when it is collected, it must not reach the parent
                 parent_conn.close()
+                # only a child that got through every step reports success
+                code = 0 if counted else 2
             finally:
                 os._exit(code)
 
@@ -684,6 +733,453 @@ class TestPostgresIntegration(unittest.TestCase):
         # the parent's session survived the child using and closing its pool
         self.assertIs(self.db.connection(), parent_conn)
         self.assertEqual(Event.select().count(), 1)
+
+
+@unittest.skipUnless(TEST_DB_URL, "FRIGATE_TEST_DB_URL is not set")
+class TestPostgresReviewFixes(PostgresTestCase):
+    """Regression tests for the post 0.18.4 review, sharing the class database."""
+
+    # schema
+
+    def test_text_columns_defaults_and_review_index(self):
+        varchar = self.db.execute_sql(
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE table_schema = current_schema() "
+            "AND data_type = 'character varying' AND table_name <> 'migratehistory'"
+        ).fetchall()
+        self.assertEqual(varchar, [])
+
+        self.db.execute_sql(
+            'INSERT INTO "event" ("id", "label", "camera", "start_time", "zones") '
+            "VALUES (%s, %s, %s, 1.0, '[]')",
+            ("1.0-defaults", "person", "front"),
+        )
+        row = self.db.execute_sql(
+            'SELECT "false_positive", "has_clip", "has_snapshot", '
+            '"retain_indefinitely", "data"::text, "ratio" FROM "event" WHERE "id" = %s',
+            ("1.0-defaults",),
+        ).fetchone()
+        self.assertEqual(row, (False, True, True, False, "{}", 1.0))
+
+        self.db.execute_sql(
+            'INSERT INTO "user" ("username", "password_hash") VALUES (%s, %s)',
+            ("viewer", "hash"),
+        )
+        self.assertEqual(User.get_by_id("viewer").notification_tokens, [])
+
+        index = self.db.execute_sql(
+            "SELECT indexdef FROM pg_indexes "
+            "WHERE indexname = 'userreviewstatus_review_segment_id'"
+        ).fetchone()
+        self.assertIsNotNone(index)
+
+    def test_long_names_and_paths_are_stored(self):
+        camera = "a_very_long_camera_name_that_sqlite_never_limited"
+        label = "an_audio_label_from_the_labelmap_longer_than_twenty"
+        Event.create(**_event("1.0-" + "x" * 60, camera=camera, label=label))
+        Recordings.create(
+            id="1.0-" + "r" * 60,
+            camera=camera,
+            path="/media/frigate/recordings/" + "p" * 300 + ".mp4",
+            start_time=1.0,
+            end_time=2.0,
+            duration=1.0,
+        )
+
+        self.assertEqual(Event.get().camera, camera)
+        self.assertEqual(Recordings.get().segment_size, 0)
+
+    def test_migration_001_upgrades_a_legacy_schema(self):
+        cfg = self._scratch_database()
+        run_migrations(cfg)
+        legacy = create_database(cfg, DbRole.TOOL)
+        self.addCleanup(legacy.stop)
+
+        legacy.execute_sql(
+            'ALTER TABLE "event" ALTER COLUMN "camera" TYPE VARCHAR(20), '
+            'ALTER COLUMN "false_positive" DROP DEFAULT'
+        )
+        legacy.execute_sql(
+            'ALTER TABLE "user" ALTER COLUMN "notification_tokens" DROP DEFAULT'
+        )
+        legacy.execute_sql('DROP INDEX "userreviewstatus_review_segment_id"')
+        legacy.execute_sql(
+            "DELETE FROM migratehistory WHERE name = %s", (PG_MIGRATIONS[0],)
+        )
+
+        run_migrations(cfg)
+        run_migrations(cfg)
+
+        camera_type = legacy.execute_sql(
+            "SELECT data_type FROM information_schema.columns "
+            "WHERE table_name = 'event' AND column_name = 'camera'"
+        ).fetchone()[0]
+        self.assertEqual(camera_type, "text")
+        defaults = dict(
+            legacy.execute_sql(
+                "SELECT column_name, column_default FROM information_schema.columns "
+                "WHERE column_name IN ('false_positive', 'notification_tokens')"
+            ).fetchall()
+        )
+        self.assertEqual(defaults["false_positive"], "false")
+        self.assertEqual(defaults["notification_tokens"], "'[]'::jsonb")
+        self.assertIsNotNone(
+            legacy.execute_sql(
+                "SELECT 1 FROM pg_indexes "
+                "WHERE indexname = 'userreviewstatus_review_segment_id'"
+            ).fetchone()
+        )
+        names = [
+            row[0]
+            for row in legacy.execute_sql("SELECT name FROM migratehistory").fetchall()
+        ]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_concurrent_startups_create_the_schema_once(self):
+        cfg = self._scratch_database()
+        errors: list[BaseException] = []
+
+        def start() -> None:
+            try:
+                run_migrations(cfg)
+            except BaseException as err:  # noqa: BLE001
+                errors.append(err)
+
+        threads = [threading.Thread(target=start) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(errors, [])
+        check = create_database(cfg, DbRole.TOOL)
+        self.addCleanup(check.stop)
+        names = [
+            row[0]
+            for row in check.execute_sql("SELECT name FROM migratehistory").fetchall()
+        ]
+        self.assertEqual(sorted(names), sorted(BASELINE_MIGRATIONS + PG_MIGRATIONS))
+
+    def test_interrupted_import_blocks_startup(self):
+        from frigate.db.maintenance import SqliteImportRequiredError
+
+        cfg = self._scratch_database()
+        run_migrations(cfg)
+        state = create_database(cfg, DbRole.TOOL)
+        self.addCleanup(state.stop)
+        state.execute_sql(
+            'CREATE TABLE "frigate_migration_state" ("table_name" TEXT PRIMARY KEY, '
+            '"last_rowid" BIGINT NOT NULL DEFAULT 0, "rows_copied" BIGINT NOT NULL '
+            "DEFAULT 0, \"status\" TEXT NOT NULL DEFAULT 'running', "
+            '"updated_at" TIMESTAMPTZ NOT NULL DEFAULT NOW())'
+        )
+        state.execute_sql(
+            'INSERT INTO "frigate_migration_state" ("table_name", "status") '
+            "VALUES (%s, 'running')",
+            (IMPORT_SENTINEL,),
+        )
+        prompt = cfg.model_copy(update={"sqlite_import": "prompt"})
+
+        with self.assertLogs("frigate.db.maintenance", level="ERROR"):
+            with self.assertRaises(SqliteImportRequiredError):
+                run_migrations(prompt)
+
+        with self.assertLogs("frigate.db.maintenance", level="WARNING"):
+            run_migrations(cfg)
+
+        state.execute_sql(
+            'UPDATE "frigate_migration_state" SET "status" = %s', ("done",)
+        )
+        run_migrations(prompt)
+
+    def test_functions_work_with_an_empty_search_path(self):
+        schema = self.db.execute_sql("SELECT current_schema()").fetchone()[0]
+
+        with self.db.atomic():
+            self.db.execute_sql("SET LOCAL search_path = ''")
+            row = self.db.execute_sql(
+                f'SELECT "{schema}".frigate_glob(%s, %s), '
+                f'"{schema}".json_extract(%s::jsonb, %s), '
+                f'"{schema}".strftime(%s, 0::double precision)',
+                ("abc", "a*", '{"a": {"b": 5}}', "$.a.b", "%Y"),
+            ).fetchone()
+
+        self.assertEqual(row, (True, "5", "1970"))
+
+    def test_glob_edge_cases_match_sqlite(self):
+        cases = [
+            ("a]", "[[:alpha:]]"),
+            ("b", "[[:alpha:]]"),
+            ("[", "[[.]"),
+            ("=", "[[=a=]]"),
+            ("b", "[z-a]"),
+            ("a[", "a["),
+            ("a", "[]a]"),
+            ("]", "[]a]"),
+            ("x", "[^]a]"),
+            ("\\", "[\\]"),
+            ("a.b", "a.b"),
+            ("axb", "a.b"),
+            ("ab", "a*"),
+            ("a^b", "a[x^]b"),
+        ]
+        sqlite = sqlite3.connect(":memory:")
+        self.addCleanup(sqlite.close)
+
+        for value, pattern in cases:
+            with self.subTest(value=value, pattern=pattern):
+                expected = bool(
+                    sqlite.execute("SELECT ? GLOB ?", (value, pattern)).fetchone()[0]
+                )
+                actual = self.db.execute_sql(
+                    "SELECT frigate_glob(%s, %s)", (value, pattern)
+                ).fetchone()[0]
+                self.assertEqual(actual, expected)
+
+    def test_invalid_plate_regex_matches_nothing(self):
+        from frigate.api.event import _plate_regexp_clause
+
+        Event.create(**_event("1.0-a", data={"recognized_license_plate": "ABC123"}))
+        plate = Event.data["recognized_license_plate"].cast("text")
+
+        self.assertEqual(list(Event.select().where(plate.regexp("("))), [])
+        self.assertEqual(list(Event.select().where(plate.regexp("[[:bogus:]]"))), [])
+        self.assertEqual(Event.select().where(plate.regexp("^AB")).count(), 1)
+        self.assertEqual(Event.select().where(_plate_regexp_clause("(")).count(), 0)
+        self.assertEqual(Event.select().where(_plate_regexp_clause("^A.C")).count(), 1)
+
+    # JSON fields
+
+    def test_notification_tokens_append(self):
+        User.create(username="admin", password_hash="h", notification_tokens=[])
+
+        for endpoint in ("https://push/1", "https://push/2"):
+            User.update(
+                notification_tokens=User.notification_tokens.append(
+                    {"endpoint": endpoint}
+                )
+            ).where(User.username == "admin").execute()
+
+        self.assertEqual(
+            User.get_by_id("admin").notification_tokens,
+            [{"endpoint": "https://push/1"}, {"endpoint": "https://push/2"}],
+        )
+
+    def test_zones_length_and_other_json_operations(self):
+        Event.create(**_event("1.0-none", zones=[]))
+        Event.create(**_event("2.0-yard", zones=["yard"], data={"list": [1]}))
+
+        no_zone = [e.id for e in Event.select().where(Event.zones.length() == 0)]
+        self.assertEqual(no_zone, ["1.0-none"])
+
+        Event.update(data=Event.data["list"].append("x")).execute()
+        Event.update(data=Event.data["flag"].set(True)).where(
+            Event.id == "2.0-yard"
+        ).execute()
+        Event.update(data=Event.data["flag"].insert(False)).execute()
+        Event.update(data=Event.data["list"].replace([9])).where(
+            Event.id == "1.0-none"
+        ).execute()
+
+        yard = Event.get_by_id("2.0-yard").data
+        none = Event.get_by_id("1.0-none").data
+        self.assertEqual(yard, {"list": [1, "x"], "flag": True})
+        # like json_set, append creates the missing array, then replace
+        # overwrites it because it exists
+        self.assertEqual(none, {"list": [9], "flag": False})
+
+        types = (
+            Event.select(Event.data["list"].json_type(), Event.data["flag"].json_type())
+            .where(Event.id == "2.0-yard")
+            .tuples()
+        )
+        self.assertEqual(list(types), [("array", "true")])
+
+        Event.update(data=Event.data["flag"].remove()).execute()
+        self.assertNotIn("flag", Event.get_by_id("2.0-yard").data)
+
+    def test_attribute_filter_matches_jsonb_text(self):
+        from frigate.api.event import _build_attribute_filter_clause
+
+        Event.create(
+            **_event("1.0-a", data={"attributes": [{"label": "face", "score": 0.9}]})
+        )
+        Event.create(**_event("2.0-b", data={"attributes": [{"label": "plate"}]}))
+
+        matched = Event.select().where(_build_attribute_filter_clause("face"))
+        self.assertEqual([e.id for e in matched], ["1.0-a"])
+
+    def test_metrics_event_counts(self):
+        Event.create(**_event("1.0-a"))
+        Event.create(**_event("2.0-b"))
+        Event.create(**_event("3.0-c", label="car"))
+
+        rows = list(
+            Event.select(Event.camera, Event.label, fn.COUNT(Event.id).alias("Count"))
+            .group_by(Event.camera, Event.label)
+            .order_by(Event.label)
+            .dicts()
+        )
+        self.assertEqual(
+            rows,
+            [
+                {"camera": "front", "label": "car", "Count": 1},
+                {"camera": "front", "label": "person", "Count": 2},
+            ],
+        )
+
+    def test_review_duration_ignores_stale_open_segments(self):
+        from frigate.api import event as event_api
+
+        event_api._review_duration_cache.clear()
+        now = datetime.datetime.now().timestamp()
+
+        def segment(segment_id, camera, start, end):
+            ReviewSegment.create(
+                id=segment_id,
+                camera=camera,
+                start_time=start,
+                end_time=end,
+                severity="alert",
+                thumb_path="/t.webp",
+                data={"detections": []},
+            )
+
+        segment("closed", "front", now - 100, now - 40)
+        segment("stale", "front", now - 10 * 86400, None)
+        segment("other", "back", now - 5000, now - 10)
+
+        duration = event_api._max_review_duration(["front"])
+        self.assertAlmostEqual(duration, 60.0, delta=1)
+        # cached per camera set
+        segment("longer", "front", now - 1000, now - 1)
+        self.assertEqual(event_api._max_review_duration(["front"]), duration)
+        self.assertAlmostEqual(
+            event_api._max_review_duration(["back", "front"]), 4990.0, delta=1
+        )
+        event_api._review_duration_cache.clear()
+
+    # recordings cleanup
+
+    def test_recordings_sync_drops_its_temporary_table(self):
+        import tempfile
+        from unittest.mock import patch
+
+        from frigate.util.media import sync_recordings
+
+        with tempfile.TemporaryDirectory() as record_dir:
+            for i in range(4):
+                path = os.path.join(record_dir, f"{i}.mp4")
+
+                if i:
+                    with open(path, "w") as f:
+                        f.write("x")
+
+                Recordings.create(
+                    id=f"{i}.0-rec",
+                    camera="front",
+                    path=path,
+                    start_time=float(i),
+                    end_time=float(i) + 1,
+                    duration=1.0,
+                )
+
+            # stale ids left on this pooled connection by an earlier run
+            RecordingsToDelete.create_table(temporary=True)
+            RecordingsToDelete.insert_many([{"id": "1.0-rec"}]).execute()
+
+            with patch("frigate.util.media.RECORD_DIR", record_dir):
+                result = sync_recordings()
+
+        self.assertFalse(result.aborted, result.error)
+        self.assertEqual(
+            sorted(r.id for r in Recordings.select()),
+            ["1.0-rec", "2.0-rec", "3.0-rec"],
+        )
+        self.assertIsNone(
+            self.db.execute_sql(
+                "SELECT to_regclass('pg_temp.recordingstodelete')"
+            ).fetchone()[0]
+        )
+
+    # pgvector
+
+    def test_filtered_vector_search_is_exact(self):
+        self.db.drop_embeddings_tables()
+        self.addCleanup(self.db.drop_embeddings_tables)
+        self.db.create_embeddings_tables()
+        vectors = {f"id-{i}": _vector(i) for i in range(200)}
+        self.db.upsert_embeddings("vec_thumbnails", "thumbnail_embedding", vectors)
+
+        wanted = ["id-7", "id-150", "id-199"]
+        results = self.db.search_embeddings(
+            "thumbnail", _vector(3), k=10, event_ids=wanted
+        )
+        self.assertEqual(sorted(r[0] for r in results), sorted(wanted))
+        self.assertEqual([r[1] for r in results], sorted(r[1] for r in results))
+        self.assertEqual(
+            self.db.search_embeddings("thumbnail", _vector(3), event_ids=[]), []
+        )
+
+        zero = array("f", [0.0] * 768).tobytes()
+        self.assertEqual(self.db.search_embeddings("thumbnail", zero, k=5), [])
+
+    def test_missing_pgvector_without_privileges_is_not_fatal(self):
+        cfg = self._scratch_database()
+        role = f"frigate_np_{uuid.uuid4().hex[:8]}"
+        self.admin.execute_sql(f"CREATE ROLE \"{role}\" LOGIN PASSWORD 'np'")
+        self.addCleanup(self.admin.execute_sql, f'DROP ROLE IF EXISTS "{role}"')
+        parts = urlsplit(cfg.url)
+        host = parts.netloc.rpartition("@")[2]
+        url = urlunsplit((parts.scheme, f"{role}:np@{host}", parts.path, "", ""))
+        db = FrigatePostgresDatabase(url, role="embeddings", pool=PostgresPoolConfig())
+        # dropped before the role, cleanups run last in first out
+        self.addCleanup(db.stop)
+
+        with self.assertLogs("frigate.db.postgres", level="WARNING"):
+            db.create_embeddings_tables()
+
+        self.assertIsNone(db.get_embedding("thumbnail", "x"))
+
+    # connections
+
+    def test_dead_connection_is_replaced_outside_a_transaction(self):
+        Event.create(**_event("1.0-a"))
+        pid = self.db.connection().get_backend_pid()
+        self.admin.execute_sql("SELECT pg_terminate_backend(%s)", (pid,))
+
+        with self.assertLogs("frigate.db.postgres", level="WARNING"):
+            self.assertEqual(Event.select().count(), 1)
+
+        self.assertNotEqual(self.db.connection().get_backend_pid(), pid)
+
+        pid = self.db.connection().get_backend_pid()
+
+        with self.assertRaises(Exception):
+            with self.db.atomic():
+                self.db.execute_sql("SELECT 1")
+                self.admin.execute_sql("SELECT pg_terminate_backend(%s)", (pid,))
+                self.db.execute_sql("SELECT 1")
+
+        self.db.close()
+        self.assertEqual(Event.select().count(), 1)
+
+    def test_statement_timeouts_by_role(self):
+        def timeout(db) -> str:
+            return db.execute_sql("SHOW statement_timeout").fetchone()[0]
+
+        self.assertEqual(timeout(self.db), "30s")
+
+        with self.db.maintenance_timeout():
+            self.assertEqual(timeout(self.db), "10min")
+
+        self.assertEqual(timeout(self.db), "30s")
+
+        from frigate.db.factory import create_migration_database
+
+        migrate = create_migration_database(self.cfg)
+        self.addCleanup(migrate.close_all)
+        self.assertEqual(timeout(migrate), "0")
 
 
 if __name__ == "__main__":

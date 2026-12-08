@@ -3,6 +3,11 @@
 -- These cover the SQLite functions Frigate calls directly, either through
 -- peewee fn.* calls or raw SQL fragments. Every function is CREATE OR
 -- REPLACE, so this file is applied on every startup.
+--
+-- Functions that call another function from this file pin their search_path
+-- to the one in effect when they were created. pg_dump and pg_restore run
+-- with an empty search_path, so an unqualified call to a helper would fail
+-- when a restore evaluates one of these functions.
 
 -- json_extract(doc, '$.a.b[0]') returns the value at a SQLite JSON path as
 -- text, JSON null and missing keys become SQL NULL like on SQLite.
@@ -29,13 +34,15 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION json_extract(doc jsonb, path text)
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path FROM CURRENT AS $fn$
     SELECT doc #>> frigate_json_path(path);
 $fn$;
 
 CREATE OR REPLACE FUNCTION json_extract(doc json, path text)
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path FROM CURRENT AS $fn$
     SELECT doc::jsonb #>> frigate_json_path(path);
 $fn$;
 
@@ -93,7 +100,8 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION datetime(value double precision, VARIADIC modifiers text[] DEFAULT '{}')
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path FROM CURRENT AS $fn$
     SELECT to_char(
         frigate_apply_modifiers(to_timestamp(value) AT TIME ZONE 'UTC', modifiers),
         'YYYY-MM-DD HH24:MI:SS'
@@ -102,7 +110,8 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION datetime(value text, VARIADIC modifiers text[] DEFAULT '{}')
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path FROM CURRENT AS $fn$
     SELECT to_char(
         frigate_apply_modifiers(frigate_time_value(value, modifiers), modifiers),
         'YYYY-MM-DD HH24:MI:SS'
@@ -155,7 +164,8 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION strftime(fmt text, value text, VARIADIC modifiers text[] DEFAULT '{}')
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path FROM CURRENT AS $fn$
     SELECT frigate_strftime(
         fmt,
         frigate_apply_modifiers(frigate_time_value(value, modifiers), modifiers)
@@ -164,7 +174,8 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION strftime(fmt text, value double precision, VARIADIC modifiers text[] DEFAULT '{}')
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+SET search_path FROM CURRENT AS $fn$
     SELECT frigate_strftime(
         fmt,
         frigate_apply_modifiers(to_timestamp(value) AT TIME ZONE 'UTC', modifiers)
@@ -172,7 +183,9 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
 $fn$;
 
 -- frigate_glob(value, pattern) matches like SQLite GLOB: case sensitive,
--- * and ? wildcards, and [...] character classes with ^ for negation
+-- * and ? wildcards, and [...] character classes with ^ for negation.
+-- frigate_glob_to_regex returns NULL for a pattern that can never match,
+-- such as one with an unclosed [, which SQLite treats as matching nothing.
 CREATE OR REPLACE FUNCTION frigate_glob_to_regex(pattern text)
 RETURNS text
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $fn$
@@ -183,7 +196,9 @@ DECLARE
     c text;
     j integer;
     close_at integer;
-    class_body text;
+    k integer;
+    negate boolean;
+    class_out text;
 BEGIN
     IF pattern IS NULL THEN
         RETURN NULL;
@@ -197,24 +212,45 @@ BEGIN
         ELSIF c = '?' THEN
             out := out || '.';
         ELSIF c = '[' THEN
-            -- a ] right after [ or [^ is part of the class, as in SQLite
             j := i + 1;
-            IF substr(pattern, j, 1) = '^' THEN
+            negate := substr(pattern, j, 1) = '^';
+            IF negate THEN
                 j := j + 1;
             END IF;
+
+            -- a ] right after [ or [^ is part of the class, as in SQLite
             IF substr(pattern, j, 1) = ']' THEN
-                j := j + 1;
+                close_at := position(']' IN substr(pattern, j + 1));
+                IF close_at > 0 THEN
+                    close_at := close_at + 1;
+                END IF;
+            ELSE
+                close_at := position(']' IN substr(pattern, j));
             END IF;
-            close_at := position(']' IN substr(pattern, j));
 
             IF close_at = 0 THEN
-                out := out || '\[';
-            ELSE
-                class_body := substr(pattern, i + 1, j + close_at - 2 - i);
-                out := out || '[' || replace(class_body, '\', '\\') || ']';
-                i := j + close_at;
-                CONTINUE;
+                RETURN NULL;
             END IF;
+
+            -- every class member is copied as a literal, escaping the
+            -- characters that are special inside a regex bracket expression,
+            -- so [: [. and [= never start a POSIX class, collating element,
+            -- or equivalence class, while - still forms a range
+            class_out := CASE WHEN negate THEN '[^' ELSE '[' END;
+            k := j;
+            WHILE k < j + close_at - 1 LOOP
+                c := substr(pattern, k, 1);
+                IF c IN ('\', '[', ']', '^') THEN
+                    class_out := class_out || '\' || c;
+                ELSE
+                    class_out := class_out || c;
+                END IF;
+                k := k + 1;
+            END LOOP;
+
+            out := out || class_out || ']';
+            i := j + close_at;
+            CONTINUE;
         ELSIF strpos('.^$+(){}|\[]', c) > 0 THEN
             out := out || '\' || c;
         ELSE
@@ -228,8 +264,44 @@ BEGIN
 END;
 $fn$;
 
+-- an invalid class, such as the reversed range [z-a], matches nothing like
+-- on SQLite instead of failing the whole query
 CREATE OR REPLACE FUNCTION frigate_glob(value text, pattern text)
 RETURNS boolean
-LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $fn$
-    SELECT value ~ frigate_glob_to_regex(pattern);
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+SET search_path FROM CURRENT AS $fn$
+DECLARE
+    regex text;
+BEGIN
+    IF value IS NULL OR pattern IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    regex := frigate_glob_to_regex(pattern);
+
+    IF regex IS NULL THEN
+        RETURN FALSE;
+    END IF;
+
+    RETURN value ~ regex;
+EXCEPTION WHEN invalid_regular_expression THEN
+    RETURN FALSE;
+END;
+$fn$;
+
+-- frigate_regexp(value, pattern) is REGEXP with SQLite's semantics, where the
+-- registered function treats an invalid pattern as no match instead of an
+-- error that fails the whole query
+CREATE OR REPLACE FUNCTION frigate_regexp(value text, pattern text)
+RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $fn$
+BEGIN
+    IF value IS NULL OR pattern IS NULL THEN
+        RETURN FALSE;
+    END IF;
+
+    RETURN value ~ pattern;
+EXCEPTION WHEN invalid_regular_expression THEN
+    RETURN FALSE;
+END;
 $fn$;

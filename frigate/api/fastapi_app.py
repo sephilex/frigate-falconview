@@ -1,10 +1,18 @@
 import asyncio
+import functools
+import inspect
 import logging
 import re
+from collections.abc import Callable
+from typing import Any
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.dependencies.models import Dependant
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from joserfc.jwk import OctKey
+from peewee import DatabaseError, InterfaceError
+from playhouse.pool import PooledDatabase
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -61,6 +69,128 @@ class RemoteUserPlugin(Plugin):
     key = "Remote-User"
 
 
+def _release_thread_connection(database: FrigateDatabase) -> None:
+    """Return the calling thread's pooled connection, if it holds one.
+
+    A connection in the middle of a transaction is left alone, the code that
+    opened the transaction closes it.
+    """
+    try:
+        if not database.is_closed() and not database.in_transaction():
+            database.close()
+    except (DatabaseError, InterfaceError):
+        # the socket broke, the pool discards it on the next checkout
+        logger.debug("Ignoring an error while releasing a database connection")
+
+
+def _releasing_connection(
+    call: Callable[..., Any], database: FrigateDatabase
+) -> Callable[..., Any]:
+    """Wrap a sync route or dependency so its worker thread releases its connection.
+
+    FastAPI runs sync callables on AnyIO worker threads, and peewee keeps one
+    connection per thread. Those threads live on between requests, so without
+    this each one would hold a pooled connection until it exits. The wrapper
+    runs on the same worker thread as the call, which a yield dependency's
+    cleanup is not guaranteed to do.
+    """
+
+    @functools.wraps(call)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return call(*args, **kwargs)
+        finally:
+            _release_thread_connection(database)
+
+    return wrapper
+
+
+def _is_plain_sync_callable(call: Any) -> bool:
+    return (
+        (inspect.isfunction(call) or inspect.ismethod(call))
+        and not inspect.iscoroutinefunction(call)
+        and not inspect.isgeneratorfunction(call)
+        and not inspect.isasyncgenfunction(call)
+    )
+
+
+def _wrap_sync_dependant(
+    dependant: Dependant, database: FrigateDatabase, seen: set[int]
+) -> None:
+    if id(dependant) in seen:
+        return
+
+    seen.add(id(dependant))
+
+    if _is_plain_sync_callable(dependant.call):
+        dependant.call = _releasing_connection(dependant.call, database)
+
+    for sub_dependant in dependant.dependencies:
+        _wrap_sync_dependant(sub_dependant, database, seen)
+
+
+def install_connection_release(app: FastAPI, database: FrigateDatabase) -> None:
+    """Release pooled connections taken by sync routes and dependencies.
+
+    Only the route's call is replaced, after the route was created, so the
+    OpenAPI schema and the auth markers read from the routes do not change.
+    """
+    seen: set[int] = set()
+
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            _wrap_sync_dependant(route.dependant, database, seen)
+
+
+def add_database_middleware(app: FastAPI, database: FrigateDatabase) -> None:
+    """Check CSRF and manage the database connection around each request.
+
+    SQLite connects before and closes after every request. PostgreSQL
+    connects lazily on whichever thread runs a query: sync routes release
+    their worker thread's connection themselves, see
+    install_connection_release, and async routes share the event loop
+    thread's connection, which is only returned once no request on the loop
+    still uses it.
+    """
+    # Middleware to connect to DB before and close connection after request
+    # https://github.com/fastapi/full-stack-fastapi-template/issues/224#issuecomment-737423886
+    # https://fastapi.tiangolo.com/tutorial/middleware/#before-and-after-the-response
+    pooled = isinstance(database, PooledDatabase)
+    in_flight = 0
+
+    @app.middleware("http")
+    async def frigate_middleware(request: Request, call_next):
+        nonlocal in_flight
+
+        # Before request
+        if not check_csrf(request):
+            return JSONResponse(
+                content={"success": False, "message": "Missing CSRF header"},
+                status_code=401,
+            )
+
+        if not pooled:
+            if database.is_closed():
+                database.connect()
+
+            response = await call_next(request)
+
+            # After request https://stackoverflow.com/a/75487519
+            if not database.is_closed():
+                database.close()
+            return response
+
+        in_flight += 1
+
+        try:
+            return await call_next(request)
+        finally:
+            in_flight -= 1
+
+            if in_flight == 0:
+                _release_thread_connection(database)
+
+
 def create_fastapi_app(
     frigate_config: FrigateConfig,
     database: FrigateDatabase,
@@ -93,27 +223,7 @@ def create_fastapi_app(
         plugins=(plugins.ForwardedForPlugin(),),
     )
 
-    # Middleware to connect to DB before and close connection after request
-    # https://github.com/fastapi/full-stack-fastapi-template/issues/224#issuecomment-737423886
-    # https://fastapi.tiangolo.com/tutorial/middleware/#before-and-after-the-response
-    @app.middleware("http")
-    async def frigate_middleware(request: Request, call_next):
-        # Before request
-        if not check_csrf(request):
-            return JSONResponse(
-                content={"success": False, "message": "Missing CSRF header"},
-                status_code=401,
-            )
-
-        if database.is_closed():
-            database.connect()
-
-        response = await call_next(request)
-
-        # After request https://stackoverflow.com/a/75487519
-        if not database.is_closed():
-            database.close()
-        return response
+    add_database_middleware(app, database)
 
     @app.on_event("startup")
     async def startup():
@@ -150,6 +260,9 @@ def create_fastapi_app(
     app.include_router(motion_search.router)
     app.include_router(record.router)
     app.include_router(debug_replay.router)
+
+    if isinstance(database, PooledDatabase):
+        install_connection_release(app, database)
     # App Properties
     app.frigate_config = frigate_config
     # snapshot the port nginx bound at startup, the live config can be swapped

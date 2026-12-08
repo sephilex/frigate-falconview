@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from playhouse.sqlite_ext import SqliteExtDatabase
 
@@ -12,6 +13,7 @@ from frigate.db.factory import (
     DbRole,
     create_database,
     create_migration_database,
+    maintenance_timeout,
 )
 from frigate.db.sqlite import FrigateSqliteDatabase, build_sqlite_pragmas
 
@@ -111,4 +113,52 @@ class TestCreateMigrationDatabase(unittest.TestCase):
             self.assertIsInstance(db, SqliteExtDatabase)
             self.assertNotIsInstance(db, FrigateSqliteDatabase)
             self.assertEqual(db.database, cfg.path)
+            self.assertEqual(db._timeout, DEFAULT_TIMEOUT_SECONDS)
             db.close()
+
+    def test_postgres_migration_session_has_no_statement_timeout(self) -> None:
+        cfg = DatabaseConfig(
+            engine="postgresql",
+            url="postgresql://u:pw@db/frigate",
+            pool={"statement_timeout_ms": 5000},
+        )
+        db = create_migration_database(cfg)
+
+        self.assertIn("-c statement_timeout=0 ", db.connect_params["options"])
+        # the caller's config is not changed
+        self.assertEqual(cfg.pool.statement_timeout_ms, 5000)
+        self.assertIn(
+            "-c statement_timeout=5000 ",
+            create_database(cfg, DbRole.MAIN).connect_params["options"],
+        )
+
+
+class TestMaintenanceTimeout(unittest.TestCase):
+    def test_sqlite_is_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db = SqliteExtDatabase(os.path.join(tmp_dir, "frigate.db"))
+
+            with maintenance_timeout(db):
+                self.assertEqual(db.execute_sql("SELECT 1").fetchone(), (1,))
+
+            self.assertFalse(db.in_transaction())
+            db.close()
+
+    def test_postgres_uses_its_maintenance_timeout(self) -> None:
+        cfg = DatabaseConfig(
+            engine="postgresql",
+            url="postgresql://u:pw@db/frigate",
+            pool={"maintenance_statement_timeout_ms": 1234},
+        )
+        db = create_database(cfg, DbRole.RECORD)
+        calls: list[tuple] = []
+        db.execute_sql = lambda sql, params=None: calls.append((sql, params))  # type: ignore[method-assign]
+
+        with patch.object(db, "atomic") as atomic:
+            with maintenance_timeout(db):
+                pass
+
+        atomic.assert_called_once_with()
+        self.assertEqual(
+            calls, [("SELECT set_config('statement_timeout', %s, true)", ("1234",))]
+        )
