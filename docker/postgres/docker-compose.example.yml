@@ -1,39 +1,63 @@
-# Example: run Frigate with PostgreSQL 16 and pgvector (experimental).
+# Example: run FalconView with PostgreSQL 16 and pgvector (experimental).
 #
 # The database is created with the C locale so text sorts by byte value, the
 # same way SQLite orders it. Point Frigate at it in config.yml:
 #
 #   database:
 #     engine: postgresql
-#     url: postgresql://frigate:{FRIGATE_POSTGRES_PASSWORD}@postgres:5432/frigate
+#     url: "{FRIGATE_DB_URL}"
 #
-# FRIGATE_POSTGRES_PASSWORD is read from the environment below, so the
-# password never has to be written into config.yml.
+# Put both secrets in a .env file next to this compose file (never commit it):
+#
+#   POSTGRES_PASSWORD=your-password
+#   FRIGATE_DB_URL=postgresql://frigate:your-password@postgres:5432/frigate
+#
+# FRIGATE_DB_URL is a URL, so any character of the password other than
+# letters, digits, and -._~ must be percent-encoded there (for example @ is
+# %40, : is %3A, / is %2F, and % is %25). POSTGRES_PASSWORD stays unencoded.
+# One way to encode it:
+#   python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' 'p@ss:w/rd'
 #
 # If /config/frigate.db already holds Frigate data, Frigate refuses to start on
 # an empty PostgreSQL database and logs the command that imports it. Set
 # database.sqlite_import to ignore to start with an empty database instead.
+#
+# PgBouncer: Frigate sets per-session settings (statement_timeout and
+# hnsw.ef_search) through the libpq "options" startup parameter, and the
+# migration tool holds a session advisory lock. PgBouncer rejects "options"
+# unless it is in ignore_startup_parameters (which silently drops the
+# settings), and transaction pooling does not keep session state. Connect to
+# PostgreSQL directly, or use session pooling and set the settings as role
+# defaults (ALTER ROLE frigate SET ...).
 
 services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: frigate-postgres
     restart: unless-stopped
+    # the default 64 MB /dev/shm is too small for parallel queries and HNSW
+    # index builds on large embedding tables
+    shm_size: "256mb"
+    # HNSW index builds after an import are much faster when the graph fits
+    # in maintenance_work_mem; raise it (within the memory of the host) for
+    # large embedding tables, for example 1GB for a few hundred thousand events
+    command: ["postgres", "-c", "maintenance_work_mem=512MB"]
     environment:
       POSTGRES_DB: frigate
       POSTGRES_USER: frigate
-      POSTGRES_PASSWORD: ${FRIGATE_POSTGRES_PASSWORD:?set FRIGATE_POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
     volumes:
       - ./postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U frigate -d frigate"]
+      # -h 127.0.0.1 checks the TCP listener Frigate uses, not only the socket
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U frigate -d frigate"]
       interval: 10s
       timeout: 5s
       retries: 5
 
   frigate:
-    image: ghcr.io/blakeblackshear/frigate:stable
+    image: ghcr.io/sephilex/frigate-falconview:latest
     container_name: frigate
     restart: unless-stopped
     shm_size: "512mb"
@@ -41,7 +65,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      FRIGATE_POSTGRES_PASSWORD: ${FRIGATE_POSTGRES_PASSWORD:?set FRIGATE_POSTGRES_PASSWORD}
+      FRIGATE_DB_URL: ${FRIGATE_DB_URL:?set FRIGATE_DB_URL in .env}
     volumes:
       - ./config:/config
       - ./storage:/media/frigate

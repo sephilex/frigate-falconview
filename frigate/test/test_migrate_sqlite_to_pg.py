@@ -5,14 +5,17 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import math
 import os
+import random
 import sqlite3
 import struct
 import tempfile
 import unittest
 from typing import Any
+from unittest import mock
 
-from peewee import Case, fn
+from peewee import Case, DatabaseError, fn
 
 from frigate.config.database import (
     DatabaseConfig,
@@ -28,9 +31,21 @@ from frigate.db.maintenance import (
 )
 from frigate.db.postgres import EMBEDDING_DIMENSIONS, FrigatePostgresDatabase
 from frigate.db.sqlite import FrigateSqliteDatabase
+from frigate.db.tools import migrate_sqlite_to_pg as migrate_tool
 from frigate.db.tools.migrate_sqlite_to_pg import (
+    TABLE_SPECS,
     ColumnSpec,
     MigrationError,
+    MigrationReport,
+    TableVerificationResult,
+    _check_sqlite_migrations,
+    _check_sqlite_schema,
+    _compare_values,
+    _format_mismatch_value,
+    _iter_copy_batches,
+    _open_sqlite_readonly,
+    _redact_message,
+    _sample_rowids,
     build_arg_parser,
     format_csv_row,
     format_vector_literal,
@@ -39,6 +54,7 @@ from frigate.db.tools.migrate_sqlite_to_pg import (
     sanitize_bytea,
     sanitize_cell,
     sanitize_float,
+    sanitize_int,
     sanitize_json,
     sanitize_text,
     sanitize_timestamp,
@@ -153,6 +169,394 @@ class TestMigrationSanitizers(unittest.TestCase):
         self.assertFalse(args.rebuild_vectors)
         self.assertFalse(args.skip_verify)
         self.assertFalse(args.verify_only)
+        self.assertFalse(args.immutable)
+
+    def test_cli_target_is_optional(self) -> None:
+        args = build_arg_parser().parse_args(["--source", "/tmp/a.db"])
+        self.assertIsNone(args.target)
+
+    def test_sanitize_timestamp_not_null_fallbacks_and_overflow(self) -> None:
+        epoch = "1970-01-01 00:00:00"
+        self.assertEqual(sanitize_timestamp(None, nullable=False), epoch)
+        self.assertEqual(sanitize_timestamp("", nullable=False), epoch)
+        self.assertEqual(sanitize_timestamp("  ", nullable=False), epoch)
+        self.assertIsNone(sanitize_timestamp(""))
+        self.assertEqual(sanitize_timestamp(float("nan"), nullable=False), epoch)
+        self.assertIsNone(sanitize_timestamp(1e20))
+        self.assertEqual(sanitize_timestamp(1e20, nullable=False), epoch)
+        self.assertEqual(sanitize_timestamp("1e20", nullable=False), epoch)
+        self.assertIsNone(sanitize_timestamp("-1e300"))
+
+    def test_sanitize_timestamp_normalizes_iso_t_and_offsets(self) -> None:
+        self.assertEqual(
+            sanitize_timestamp("2025-01-01T08:30:00"), "2025-01-01 08:30:00"
+        )
+        self.assertEqual(
+            sanitize_timestamp("2025-01-01T08:30:00+02:00"), "2025-01-01 06:30:00"
+        )
+        self.assertEqual(
+            sanitize_timestamp(datetime.datetime(2025, 1, 1, 1, 2, 3)),
+            "2025-01-01 01:02:03",
+        )
+
+    def test_sanitize_int_hardening(self) -> None:
+        self.assertEqual(sanitize_int("12.5"), "12")
+        self.assertEqual(sanitize_int(" 7 "), "7")
+        self.assertEqual(sanitize_int(3.9), "3")
+        self.assertEqual(sanitize_int(True), "1")
+        self.assertIsNone(sanitize_int(""))
+        self.assertEqual(sanitize_int("", nullable=False), "0")
+        self.assertIsNone(sanitize_int("abc"))
+        self.assertIsNone(sanitize_int(float("nan")))
+        self.assertIsNone(sanitize_int("inf"))
+        self.assertEqual(sanitize_int(float("-inf"), nullable=False), "0")
+        self.assertEqual(sanitize_int(2**31 - 1), str(2**31 - 1))
+        self.assertIsNone(sanitize_int(2**31))
+        with self.assertRaises(MigrationError):
+            sanitize_int(2**31, nullable=False)
+        self.assertEqual(sanitize_int(2**40, bits=64), str(2**40))
+
+    def test_sanitize_json_strips_lone_surrogates_and_uses_column_default(
+        self,
+    ) -> None:
+        cleaned = sanitize_json('{"a": "x\\ud800y", "b": "\\ud83d\\ude00"}')
+        assert cleaned is not None
+        self.assertEqual(json.loads(cleaned), {"a": "xy", "b": "\U0001f600"})
+        self.assertNotIn("\\ud800", cleaned)
+
+        self.assertEqual(sanitize_json(None, nullable=False), "{}")
+        self.assertEqual(sanitize_json(None, nullable=False, default="[]"), "[]")
+        self.assertEqual(sanitize_json("  ", nullable=False, default="[]"), "[]")
+
+        zones = next(
+            c for c in TABLE_SPECS[0].columns if c.name == "zones"
+        )  # event.zones
+        self.assertEqual(sanitize_cell(None, zones), "[]")
+        user_spec = next(s for s in TABLE_SPECS if s.name == "user")
+        tokens = next(c for c in user_spec.columns if c.name == "notification_tokens")
+        self.assertEqual(sanitize_cell("", tokens), "[]")
+
+    def test_sanitize_text_strips_surrogates(self) -> None:
+        self.assertEqual(sanitize_text("a\ud800b\x00c"), "abc")
+
+    def test_format_vector_literal_round_trips_float32(self) -> None:
+        rng = random.Random(1234)
+        values = [rng.uniform(-1.0, 1.0) for _ in range(EMBEDDING_DIMENSIONS)]
+        values[0] = 1.0000001
+        values[1] = -3.4028234e38
+        values[2] = 1.4e-45
+        blob = struct.pack(f"<{EMBEDDING_DIMENSIONS}f", *values)
+
+        literal = format_vector_literal(blob)
+        parsed = [float(x) for x in literal[1:-1].split(",")]
+        self.assertEqual(struct.pack(f"<{EMBEDDING_DIMENSIONS}f", *parsed), blob)
+
+    def test_format_vector_literal_rejects_null_and_non_finite(self) -> None:
+        with self.assertRaises(MigrationError) as ctx:
+            format_vector_literal(None, event_id="evt-null", table="vec_thumbnails")
+        self.assertIn("evt-null", str(ctx.exception))
+
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            values = [0.1] * EMBEDDING_DIMENSIONS
+            values[5] = bad
+            blob = struct.pack(f"<{EMBEDDING_DIMENSIONS}f", *values)
+            with self.assertRaises(MigrationError) as ctx:
+                format_vector_literal(
+                    blob, event_id="evt-bad", table="vec_descriptions"
+                )
+            self.assertIn("evt-bad", str(ctx.exception))
+            self.assertIn("vec_descriptions", str(ctx.exception))
+            self.assertIn("--rebuild-vectors", str(ctx.exception))
+
+
+class TestMigrationVerificationHelpers(unittest.TestCase):
+    """Offline tests for verification comparison, sampling, and diagnostics."""
+
+    def test_compare_values_nullable_nan_float(self) -> None:
+        nullable = ColumnSpec("end_time", "float")
+        not_null = ColumnSpec("start_time", "float", nullable=False)
+        self.assertTrue(_compare_values(float("nan"), None, nullable))
+        self.assertFalse(_compare_values(float("nan"), 0.0, nullable))
+        self.assertTrue(_compare_values(float("inf"), 0.0, not_null))
+        self.assertTrue(_compare_values(1.5, 1.5, not_null))
+        self.assertFalse(_compare_values(1.5, 2.5, not_null))
+        self.assertTrue(_compare_values(None, None, nullable))
+
+    def test_compare_values_iso_t_timestamp(self) -> None:
+        spec = ColumnSpec("created_at", "timestamp", nullable=False)
+        pg_val = datetime.datetime(2025, 1, 1, 8, 30, 0)
+        self.assertTrue(_compare_values("2025-01-01T08:30:00", pg_val, spec))
+        self.assertTrue(_compare_values("2025-01-01 08:30:00", pg_val, spec))
+        self.assertTrue(_compare_values("2025-01-01T10:30:00+02:00", pg_val, spec))
+        self.assertTrue(_compare_values(1735720200, pg_val, spec))
+        self.assertFalse(_compare_values("2025-01-01T08:30:01", pg_val, spec))
+        epoch = datetime.datetime(1970, 1, 1)
+        self.assertTrue(_compare_values(None, epoch, spec))
+        self.assertTrue(
+            _compare_values(None, None, ColumnSpec("last_triggered", "timestamp"))
+        )
+
+    def test_compare_values_bytea_text_and_int(self) -> None:
+        spec = ColumnSpec("embedding", "bytea")
+        self.assertTrue(_compare_values("abc", b"abc", spec))
+        self.assertTrue(_compare_values(b"\x00\x01", memoryview(b"\x00\x01"), spec))
+        self.assertFalse(_compare_values(b"\x00", b"\x01", spec))
+        self.assertTrue(_compare_values("a\x00b", "ab", ColumnSpec("t", "text")))
+        self.assertTrue(_compare_values("12.5", 12, ColumnSpec("n", "int")))
+        self.assertTrue(
+            _compare_values(
+                None, [], ColumnSpec("z", "json", nullable=False, json_default="[]")
+            )
+        )
+        self.assertTrue(_compare_values(1, True, ColumnSpec("b", "bool")))
+        self.assertFalse(_compare_values(1, 1, ColumnSpec("b", "bool")))
+
+    def test_mismatch_values_are_redacted_and_truncated(self) -> None:
+        self.assertEqual(
+            _format_mismatch_value("password_hash", "$pbkdf2$secret"), "<redacted>"
+        )
+        long_text = _format_mismatch_value("thumbnail", "x" * 5000)
+        self.assertLess(len(long_text), 200)
+        self.assertIn("5002 chars", long_text)
+        self.assertEqual(_format_mismatch_value("camera", "front"), "'front'")
+
+    def test_sample_rowids_cover_full_range(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute('CREATE TABLE "event" ("id" TEXT)')
+        conn.executemany(
+            'INSERT INTO "event" (rowid, "id") VALUES (?, ?)',
+            [(i, f"e{i}") for i in range(1, 50_001)],
+        )
+        spec = next(s for s in TABLE_SPECS if s.name == "event")
+
+        chosen = _sample_rowids(conn, spec, 20, rng=random.Random(7))
+        self.assertEqual(len(chosen), 20)
+        self.assertIn(1, chosen)
+        self.assertIn(50_000, chosen)
+        self.assertGreater(sum(1 for r in chosen if r > 10_000), 10)
+        self.assertEqual(_sample_rowids(conn, spec, 0), [])
+
+    def test_sample_rowids_respects_source_filter(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute('CREATE TABLE "reviewsegment" ("id" TEXT)')
+        conn.execute(
+            'CREATE TABLE "userreviewstatus" ("id" INTEGER, "review_segment_id" TEXT)'
+        )
+        conn.execute("INSERT INTO reviewsegment VALUES ('rev-1')")
+        conn.executemany(
+            "INSERT INTO userreviewstatus (rowid, id, review_segment_id) "
+            "VALUES (?, ?, ?)",
+            [(1, 1, "gone"), (2, 2, "rev-1"), (3, 3, "gone")],
+        )
+        spec = next(s for s in TABLE_SPECS if s.name == "userreviewstatus")
+        self.assertEqual(_sample_rowids(conn, spec, 5), [2])
+
+    def test_vector_table_without_sqlite_vec_is_not_verified(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute('CREATE TABLE "vec_thumbnails" ("id" TEXT)')
+        result = migrate_tool._verify_vector_table(
+            conn,
+            mock.MagicMock(),
+            "vec_thumbnails",
+            "thumbnail_embedding",
+            5,
+            vec_loaded=False,
+        )
+        self.assertFalse(result.verified)
+        self.assertFalse(result.ok)
+        self.assertIn("sqlite-vec", result.detail or "")
+
+    def test_iter_copy_batches_respects_row_and_byte_budget(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.executemany("INSERT INTO t VALUES (?)", [("x" * 99,)] * 10)
+
+        def render(row: Any) -> tuple[int, str]:
+            return 0, row[0] + "\n"
+
+        sizes = [
+            count
+            for _, count, _ in _iter_copy_batches(
+                conn.execute("SELECT v FROM t"), render, 100, 250
+            )
+        ]
+        self.assertEqual(sizes, [3, 3, 3, 1])
+
+        sizes = [
+            count
+            for _, count, _ in _iter_copy_batches(
+                conn.execute("SELECT v FROM t"), render, 4, 1 << 20
+            )
+        ]
+        self.assertEqual(sizes, [4, 4, 2])
+
+    def test_redact_message_removes_password(self) -> None:
+        url = "postgresql://frigate:s%40cret@db:5432/frigate"
+        message = f"connection to {url} failed for s@cret and s%40cret"
+        redacted = _redact_message(message, url)
+        self.assertNotIn("s@cret", redacted)
+        self.assertNotIn("s%40cret", redacted)
+
+
+class TestMigrationSqliteSource(unittest.TestCase):
+    """Offline tests for SQLite source preflight and read-only access."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.sqlite_path = os.path.join(self.tmpdir.name, "frigate.db")
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def _migrated_source(self) -> None:
+        run_migrations(DatabaseConfig(path=self.sqlite_path))
+
+    def test_preflight_accepts_current_schema(self) -> None:
+        self._migrated_source()
+        conn = _open_sqlite_readonly(self.sqlite_path)
+        try:
+            self.assertEqual(_check_sqlite_migrations(conn), [])
+            _check_sqlite_schema(conn)
+            self.assertTrue(conn.in_transaction)
+        finally:
+            conn.close()
+
+    def test_preflight_rejects_unknown_column(self) -> None:
+        self._migrated_source()
+        raw = sqlite3.connect(self.sqlite_path)
+        raw.execute('ALTER TABLE "event" ADD COLUMN "future_col" TEXT')
+        raw.commit()
+        raw.close()
+
+        conn = _open_sqlite_readonly(self.sqlite_path)
+        try:
+            with self.assertRaises(MigrationError) as ctx:
+                _check_sqlite_schema(conn)
+        finally:
+            conn.close()
+        self.assertIn("future_col", str(ctx.exception))
+
+    def test_preflight_rejects_newer_migration(self) -> None:
+        self._migrated_source()
+        raw = sqlite3.connect(self.sqlite_path)
+        raw.execute(
+            "INSERT INTO migratehistory (name, migrated_at) "
+            "VALUES ('036_future_change', '2026-01-01')"
+        )
+        raw.commit()
+        raw.close()
+
+        conn = _open_sqlite_readonly(self.sqlite_path)
+        try:
+            with self.assertRaises(MigrationError) as ctx:
+                _check_sqlite_migrations(conn)
+        finally:
+            conn.close()
+        self.assertIn("036_future_change", str(ctx.exception))
+
+    def test_invalid_utf8_text_is_replaced(self) -> None:
+        raw = sqlite3.connect(self.sqlite_path)
+        raw.execute("CREATE TABLE t (v TEXT)")
+        raw.execute("INSERT INTO t VALUES (CAST(? AS TEXT))", (b"\xff\xfeok",))
+        raw.commit()
+        raw.close()
+
+        conn = _open_sqlite_readonly(self.sqlite_path)
+        try:
+            value = conn.execute("SELECT v FROM t").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(value, "��ok")
+
+    def test_missing_source_raises(self) -> None:
+        with self.assertRaises(MigrationError):
+            _open_sqlite_readonly(os.path.join(self.tmpdir.name, "missing.db"))
+
+
+class TestMigrationCli(unittest.TestCase):
+    """Offline tests for CLI target resolution, error handling, and reports."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def test_target_defaults_to_env(self) -> None:
+        url = "postgresql://frigate:pw@db:5432/frigate"
+        with (
+            mock.patch.dict(os.environ, {"FRIGATE_DB_URL": url}),
+            mock.patch.object(
+                migrate_tool,
+                "migrate_sqlite_to_postgres",
+                return_value=MigrationReport("a.db", "redacted", 0.0),
+            ) as migrate,
+            mock.patch("builtins.print"),
+        ):
+            self.assertEqual(migrate_tool.main(["--source", "a.db"]), 0)
+        self.assertEqual(migrate.call_args.kwargs["target_url"], url)
+
+    def test_missing_target_exits(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "FRIGATE_DB_URL"}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch("sys.stderr"),
+        ):
+            with self.assertRaises(SystemExit):
+                migrate_tool.main(["--source", "a.db"])
+
+    def test_report_written_on_verification_failure(self) -> None:
+        report_path = os.path.join(self.tmpdir.name, "report.json")
+        report = MigrationReport("a.db", "redacted", 1.0)
+        report.verifications.append(
+            TableVerificationResult(
+                table="user",
+                sqlite_count=1,
+                postgres_count=1,
+                count_match=True,
+                fingerprint_match=True,
+                sample_checked=1,
+                sample_mismatches=["user['admin'].password_hash: <redacted>"],
+            )
+        )
+        with mock.patch.object(
+            migrate_tool,
+            "migrate_sqlite_to_postgres",
+            side_effect=MigrationError("verification failed", report=report),
+        ):
+            with self.assertLogs(migrate_tool.logger, level="ERROR"):
+                code = migrate_tool.main(
+                    [
+                        "--source",
+                        "a.db",
+                        "--target",
+                        "postgresql://u:pw@h/db",
+                        "--report-path",
+                        report_path,
+                    ]
+                )
+        self.assertEqual(code, 1)
+        with open(report_path) as f:
+            written = json.load(f)
+        self.assertEqual(written["verifications"][0]["table"], "user")
+
+    def test_driver_errors_are_caught_and_redacted(self) -> None:
+        import psycopg2
+
+        url = "postgresql://frigate:topsecret@db:5432/frigate"
+        with mock.patch.object(
+            migrate_tool,
+            "migrate_sqlite_to_postgres",
+            side_effect=psycopg2.OperationalError(f"could not connect: {url}"),
+        ):
+            with self.assertLogs(migrate_tool.logger, level="ERROR") as logs:
+                code = migrate_tool.main(["--source", "a.db", "--target", url])
+        self.assertEqual(code, 1)
+        self.assertNotIn("topsecret", "\n".join(logs.output))
 
 
 @unittest.skipUnless(PG_TEST_URL, "FRIGATE_TEST_DB_URL is not set")
@@ -618,6 +1022,285 @@ class TestMigrationEndToEnd(unittest.TestCase):
             pg_db.close_all()
 
         self.assertEqual(sqlite_res, pg_res)
+
+    def _pg(self) -> FrigatePostgresDatabase:
+        pg_db = FrigatePostgresDatabase(
+            PG_TEST_URL, role="tool", pool=PostgresPoolConfig(max_connections=2)
+        )
+        self.addCleanup(pg_db.close_all)
+        return pg_db
+
+    def _pg_scalar(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
+        pg_db = FrigatePostgresDatabase(
+            PG_TEST_URL, role="tool", pool=PostgresPoolConfig(max_connections=1)
+        )
+        try:
+            return pg_db.execute_sql(sql, params).fetchone()[0]
+        finally:
+            pg_db.close_all()
+
+    def _sqlite_exec(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        raw = sqlite3.connect(self.sqlite_path)
+        try:
+            raw.execute(sql, params)
+            raw.commit()
+        finally:
+            raw.close()
+
+    def _hnsw_indexes(self, table: str) -> list[str]:
+        pg_db = self._pg()
+        return [
+            row[0]
+            for row in pg_db.execute_sql(
+                "SELECT indexname FROM pg_indexes "
+                "WHERE tablename = %s AND indexdef LIKE %s",
+                (table, "%USING hnsw%"),
+            ).fetchall()
+        ]
+
+    def _upsert_sqlite_vector(self, vec_id: str, blob: bytes) -> None:
+        db: FrigateSqliteDatabase = create_database(
+            DatabaseConfig(path=self.sqlite_path), DbRole.TOOL, vectors=True
+        )  # type: ignore[assignment]
+        try:
+            import sqlite_vec  # type: ignore[import-not-found]
+
+            if not os.path.exists(db.sqlite_vec_path):
+                db.sqlite_vec_path = sqlite_vec.loadable_path()
+        except ImportError:
+            pass
+        try:
+            if not db.load_vec_extension:
+                self.skipTest("sqlite-vec is not available")
+            db.create_embeddings_tables()
+            db.upsert_embeddings(
+                "vec_thumbnails", "thumbnail_embedding", {vec_id: blob}
+            )
+        finally:
+            db.stop()
+
+    def test_atomic_batch_crash_leaves_no_partial_batch(self) -> None:
+        self._seed_sqlite_source()
+        original = migrate_tool._upsert_table_state
+        calls = {"event": 0}
+
+        def flaky(
+            cur: Any,
+            table: str,
+            last_rowid: int | None,
+            rows_copied: int,
+            status: str,
+        ) -> None:
+            if table == "event" and status == "running":
+                calls["event"] += 1
+                if calls["event"] == 2:
+                    # the second batch was already COPYed in this transaction
+                    raise RuntimeError("simulated crash mid-batch")
+            original(cur, table, last_rowid, rows_copied, status)
+
+        with mock.patch.object(migrate_tool, "_upsert_table_state", flaky):
+            with self.assertRaises(RuntimeError):
+                migrate_sqlite_to_postgres(self.sqlite_path, PG_TEST_URL, batch_size=2)
+
+        # the failed batch rolled back together with its checkpoint
+        self.assertEqual(self._pg_scalar('SELECT COUNT(*) FROM "event"'), 2)
+        self.assertEqual(
+            self._pg_scalar(
+                'SELECT "rows_copied" FROM "frigate_migration_state" '
+                "WHERE \"table_name\" = 'event'"
+            ),
+            2,
+        )
+        self.assertEqual(
+            self._pg_scalar(
+                'SELECT "status" FROM "frigate_migration_state" '
+                "WHERE \"table_name\" = '__migration__'"
+            ),
+            "running",
+        )
+
+        report = migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, batch_size=2, verify=True
+        )
+        self.assertTrue(report.verified_ok, report.verifications)
+        evt_res = next(t for t in report.tables if t.table == "event")
+        self.assertEqual(evt_res.resumed_from_rowid, 2)
+        self.assertEqual(evt_res.rows_copied, 6)
+        self.assertEqual(
+            self._pg_scalar('SELECT COUNT(DISTINCT "id") FROM "event"'),
+            self._pg_scalar('SELECT COUNT(*) FROM "event"'),
+        )
+        self.assertEqual(
+            self._pg_scalar(
+                'SELECT "status" FROM "frigate_migration_state" '
+                "WHERE \"table_name\" = '__migration__'"
+            ),
+            "done",
+        )
+
+    def test_refuses_non_empty_target_without_restart(self) -> None:
+        self._seed_sqlite_source()
+        migrate_sqlite_to_postgres(self.sqlite_path, PG_TEST_URL, verify=False)
+
+        # rows that no migration run created, such as a Frigate that already
+        # started on this database
+        pg_db = self._pg()
+        pg_db.execute_sql('TRUNCATE TABLE "frigate_migration_state"')
+
+        with self.assertRaises(MigrationError) as ctx:
+            migrate_sqlite_to_postgres(self.sqlite_path, PG_TEST_URL)
+        self.assertIn("--restart", str(ctx.exception))
+        self.assertIn("event", str(ctx.exception))
+
+        report = migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, restart=True, verify=True
+        )
+        self.assertTrue(report.verified_ok, report.verifications)
+
+    def test_orphans_and_long_names(self) -> None:
+        self._seed_sqlite_source()
+        long_camera = "driveway_camera_number_one_long"
+        long_label = "speech_and_laughter_audio_label"
+        self._sqlite_exec(
+            "UPDATE event SET camera = ?, label = ? WHERE id = 'evt-2'",
+            (long_camera, long_label),
+        )
+        self._sqlite_exec("UPDATE timeline SET camera = ?", (long_camera,))
+        self._sqlite_exec(
+            "INSERT INTO userreviewstatus "
+            "(user_id, review_segment_id, has_been_reviewed) VALUES (?, ?, ?)",
+            ("admin", "deleted-review", 1),
+        )
+
+        report = migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, batch_size=2, verify=True
+        )
+        self.assertTrue(report.verified_ok, report.verifications)
+        self.assertTrue(
+            any("orphaned userreviewstatus" in w for w in report.warnings),
+            report.warnings,
+        )
+        urs = next(t for t in report.tables if t.table == "userreviewstatus")
+        self.assertEqual(urs.filtered_rows, 1)
+        self.assertEqual(self._pg_scalar('SELECT COUNT(*) FROM "userreviewstatus"'), 1)
+        self.assertEqual(
+            self._pg_scalar(
+                'SELECT "label" FROM "event" WHERE "camera" = %s', (long_camera,)
+            ),
+            long_label,
+        )
+        self.assertEqual(
+            self._pg_scalar(
+                'SELECT COUNT(*) FROM "timeline" WHERE "camera" = %s', (long_camera,)
+            ),
+            4,
+        )
+
+    def test_non_finite_vector_names_event(self) -> None:
+        self._seed_sqlite_source()
+        values = [0.1] * EMBEDDING_DIMENSIONS
+        values[3] = float("nan")
+        try:
+            self._upsert_sqlite_vector(
+                "nan-evt", struct.pack(f"<{EMBEDDING_DIMENSIONS}f", *values)
+            )
+        except (sqlite3.Error, DatabaseError) as err:
+            self.skipTest(f"sqlite-vec refused a NaN vector: {err}")
+
+        with self.assertRaises(MigrationError) as ctx:
+            migrate_sqlite_to_postgres(self.sqlite_path, PG_TEST_URL)
+        self.assertIn("nan-evt", str(ctx.exception))
+
+        # --rebuild-vectors skips the embeddings and completes the import
+        report = migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, rebuild_vectors=True, verify=True
+        )
+        self.assertTrue(report.verified_ok, report.verifications)
+
+    def test_vector_float32_round_trip_and_single_hnsw_index(self) -> None:
+        self._seed_sqlite_source()
+        rng = random.Random(99)
+        values = [rng.uniform(-1.0, 1.0) for _ in range(EMBEDDING_DIMENSIONS)]
+        blob = struct.pack(f"<{EMBEDDING_DIMENSIONS}f", *values)
+        self._upsert_sqlite_vector("precise-evt", blob)
+
+        report = migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, batch_size=2, verify=True
+        )
+        self.assertTrue(report.verified_ok, report.verifications)
+
+        text = self._pg_scalar(
+            'SELECT "thumbnail_embedding"::text FROM "vec_thumbnails" '
+            "WHERE \"id\" = 'precise-evt'"
+        )
+        floats = [float(x) for x in text.strip("[]").split(",")]
+        self.assertTrue(all(math.isfinite(x) for x in floats))
+        self.assertEqual(struct.pack(f"<{EMBEDDING_DIMENSIONS}f", *floats), blob)
+
+        self.assertEqual(len(self._hnsw_indexes("vec_thumbnails")), 1)
+        self._pg().create_embeddings_tables()
+        self.assertEqual(len(self._hnsw_indexes("vec_thumbnails")), 1)
+        self.assertEqual(len(self._hnsw_indexes("vec_descriptions")), 1)
+
+        # a done resume keeps exactly one index
+        migrate_sqlite_to_postgres(self.sqlite_path, PG_TEST_URL, verify=True)
+        self.assertEqual(len(self._hnsw_indexes("vec_thumbnails")), 1)
+
+        # --restart drops the index before the COPY and rebuilds it once
+        migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, restart=True, verify=True
+        )
+        self.assertEqual(len(self._hnsw_indexes("vec_thumbnails")), 1)
+
+    def test_sequences_synced_for_new_inserts(self) -> None:
+        self._seed_sqlite_source()
+        migrate_sqlite_to_postgres(self.sqlite_path, PG_TEST_URL, verify=True)
+
+        pg_db = self._pg()
+        pg_db.bind([Timeline, ReviewSegment, UserReviewStatus])
+        max_timeline = self._pg_scalar('SELECT MAX("id") FROM "timeline"')
+        new_id = Timeline.insert(
+            timestamp=1_735_700_000.0,
+            camera="front",
+            source="tracked_object",
+            source_id="evt-new",
+            class_type="visible",
+            data={},
+        ).execute()
+        self.assertGreater(new_id, max_timeline)
+
+        status = UserReviewStatus.create(
+            user_id="admin", review_segment="rev-2", has_been_reviewed=False
+        )
+        self.assertGreater(status.id, 1)
+
+    def test_verify_only_against_empty_postgres(self) -> None:
+        # empty SQLite and empty PostgreSQL verify cleanly
+        run_migrations(DatabaseConfig(path=self.sqlite_path))
+        report = migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, verify_only=True
+        )
+        self.assertTrue(report.verified_ok, report.verifications)
+        self.assertEqual(report.tables, [])
+
+    def test_verify_only_reports_missing_tables(self) -> None:
+        self._seed_sqlite_source()
+        with self.assertRaises(MigrationError) as ctx:
+            migrate_sqlite_to_postgres(self.sqlite_path, PG_TEST_URL, verify_only=True)
+
+        failed = ctx.exception.report
+        assert failed is not None
+        event = next(v for v in failed.verifications if v.table == "event")
+        self.assertFalse(event.ok)
+        self.assertEqual(event.sqlite_count, 6)
+        self.assertIn("does not exist", event.detail or "")
+
+        # and passes once migrated
+        migrate_sqlite_to_postgres(self.sqlite_path, PG_TEST_URL, verify=False)
+        report = migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, verify_only=True
+        )
+        self.assertTrue(report.verified_ok, report.verifications)
 
 
 if __name__ == "__main__":
