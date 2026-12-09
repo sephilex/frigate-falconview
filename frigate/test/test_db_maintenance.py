@@ -464,6 +464,54 @@ class TestRunMigrations(unittest.TestCase):
             maintenance._sqlite_backup_path("/data/nvr"), "/data/nvr.backup.db"
         )
 
+    def test_backup_uses_source_connection_driver_module(self) -> None:
+        import sys
+        import types
+
+        module_name = "_fake_pysqlite3_driver"
+        fake_mod = types.ModuleType(module_name)
+
+        class FakeConnection:
+            def __init__(self, path: str | None = None) -> None:
+                self.path = path
+                self.closed = False
+                self.backed_up_to: list[FakeConnection] = []
+
+            def backup(self, dest: "FakeConnection") -> None:
+                if not isinstance(dest, FakeConnection):
+                    raise TypeError("dest must be FakeConnection")
+                self.backed_up_to.append(dest)
+                if dest.path is not None:
+                    with open(dest.path, "wb") as handle:
+                        handle.write(b"fake-sqlite-backup")
+
+            def close(self) -> None:
+                self.closed = True
+
+        FakeConnection.__module__ = module_name
+        created: list[FakeConnection] = []
+
+        def fake_connect(path: str) -> FakeConnection:
+            conn = FakeConnection(path)
+            created.append(conn)
+            return conn
+
+        fake_mod.connect = fake_connect  # type: ignore[attr-defined]
+        source = FakeConnection()
+        fake_db = MagicMock()
+        fake_db.connection.return_value = source
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            backup_path = os.path.join(tmp_dir, "backup.db")
+            with patch.dict(sys.modules, {module_name: fake_mod}):
+                maintenance._backup_sqlite_database(fake_db, backup_path)
+
+            self.assertEqual(len(created), 1)
+            self.assertTrue(created[0].closed)
+            self.assertEqual(source.backed_up_to, [created[0]])
+            with open(backup_path, "rb") as handle:
+                self.assertEqual(handle.read(), b"fake-sqlite-backup")
+
 
 class TestSqliteDataDetection(unittest.TestCase):
     def setUp(self) -> None:

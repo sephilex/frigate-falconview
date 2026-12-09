@@ -7,11 +7,13 @@ import os
 import shlex
 import shutil
 import sqlite3
+import sys
 import tempfile
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+import peewee
 from peewee import Database, DatabaseError
 from peewee_migrate import Router
 from playhouse.sqlite_ext import SqliteExtDatabase
@@ -288,10 +290,15 @@ def _backup_sqlite_database(db: Database, backup_path: str) -> None:
     if os.path.exists(tmp_path):
         os.remove(tmp_path)
 
-    dest = sqlite3.connect(tmp_path)
+    source = db.connection()
+    driver = sys.modules.get(type(source).__module__)
+    connect = (
+        getattr(driver, "connect", None) or getattr(peewee, "sqlite3", sqlite3).connect
+    )
+    dest = connect(tmp_path)
 
     try:
-        db.connection().backup(dest)
+        source.backup(dest)
     finally:
         dest.close()
 
