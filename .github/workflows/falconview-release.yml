@@ -233,7 +233,7 @@ jobs:
             -e PYTHONPATH=/workspace \
             --entrypoint bash \
             "${IMAGE}" -euo pipefail -c '
-              python3 -m pip install --no-cache-dir -q -r docker/main/requirements-dev.txt
+              python3 -m pip install --break-system-packages --no-cache-dir -q -r docker/main/requirements-dev.txt
               python3 generate_api_auth_spec.py --check
               python3 -u -m mypy --config-file frigate/mypy.ini \
                 frigate/db \
@@ -303,7 +303,7 @@ jobs:
         run: |
           docker pull "${IMAGE}"
           docker run --rm --entrypoint python3 "${IMAGE}" -c \
-            "import frigate.app, frigate.db.postgres, frigate.embeddings.embeddings, frigate.storage, frigate.record.cleanup, onnxruntime, psycopg2, pgvector, sqlite_vec"
+            "import frigate.app, frigate.db.postgres, frigate.embeddings.embeddings, frigate.storage, frigate.record.cleanup, onnxruntime, psycopg2, pgvector"
           docker run --rm --entrypoint python3 "${IMAGE}" -u -m unittest -v \
             frigate.test.test_db_factory \
             frigate.test.test_vector_store_sqlite \
