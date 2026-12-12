@@ -10,7 +10,7 @@ Use the provided [docker-compose.example.yml](docker-compose.example.yml) as a s
 services:
   postgres:
     image: pgvector/pgvector:pg16
-    shm_size: "256mb"
+    shm_size: "1gb"
     command: ["postgres", "-c", "maintenance_work_mem=512MB"]
     environment:
       POSTGRES_DB: frigate
@@ -33,8 +33,26 @@ python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe
 ```
 
 Tuning notes:
-- `shm_size: "256mb"`: the Docker default of 64 MB for `/dev/shm` is too small for parallel queries and HNSW index builds.
+- `shm_size`: the Docker default of 64 MB for `/dev/shm` is too small for parallel queries and HNSW index builds. Parallel HNSW builds keep the graph in shared memory, so set `shm_size` larger than `maintenance_work_mem`.
 - `maintenance_work_mem`: HNSW index builds after an import are much faster when the graph fits in memory. Raise it within the memory of the host (for example `1GB` for a few hundred thousand events).
+- `jit=off`: Frigate's queries are short, and JIT compilation can add more time to them than it saves.
+- `random_page_cost=1.1`: on SSD or NVMe storage, this lets the planner prefer index scans, such as the covering index behind the recordings summary, over sequential scans.
+- `effective_cache_size`: set it to roughly half to three quarters of the memory available to PostgreSQL, so the planner knows how much of the indexes stay cached.
+- `shared_buffers`: about a quarter of the memory available to PostgreSQL is a common starting point.
+- `work_mem`: memory per sort or hash step of a query. The default is enough for Frigate; raise it carefully, since many connections can use it at once.
+
+Settings are passed as extra `-c` arguments, for example:
+
+```yaml
+    command:
+      - postgres
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - jit=off
+      - -c
+      - random_page_cost=1.1
+```
 
 ## 2. Configure Frigate
 
@@ -82,6 +100,26 @@ Useful flags:
 The report at `--report-path` is written even when verification fails, with password hashes redacted and large values truncated. Review status rows that reference deleted review segments are skipped (PostgreSQL enforces that foreign key) and listed as a warning.
 
 4. Start Frigate normally with `database.engine: postgresql`: `docker compose up -d frigate`.
+
+After the import, the tool runs `VACUUM (ANALYZE)` on every imported table, before verification and before the import is marked complete. Rows written by `COPY` are not yet in the visibility map, so without it index only scans still read every heap page, and autovacuum may not reach a large insert only table for a long time. The log shows the elapsed time and the `relpages` and `relallvisible` counts for each table.
+
+Databases migrated with an earlier build of the tool did not get this step. On a large database, run it once:
+
+```bash
+docker compose exec postgres psql -U frigate -d frigate -c 'VACUUM (ANALYZE, VERBOSE) recordings;'
+```
+
+### Recordings Summary Index (migration `002`)
+
+PostgreSQL migration `002_recordings_summary_covering` replaces the `recordings_api_recordings_summary` index with `recordings_camera_start_time_covering`, which lets the recordings summary endpoints run as index only scans, and lowers `autovacuum_vacuum_insert_scale_factor` on `recordings` and `timeline` so the visibility map stays current. Frigate builds the index at startup, which blocks writes to `recordings` while it runs and can take several minutes on a large database.
+
+To avoid that downtime, build the index ahead of time while Frigate is running. The migration then finds it and only drops the old index:
+
+```bash
+docker compose exec postgres psql -U frigate -d frigate -c 'CREATE INDEX CONCURRENTLY IF NOT EXISTS "recordings_camera_start_time_covering" ON "recordings" ("camera", "start_time") INCLUDE ("end_time", "duration", "motion", "objects");'
+```
+
+If a concurrent build is interrupted, it leaves an invalid index behind. Migration `002` drops an invalid `recordings_camera_start_time_covering` and builds it again.
 
 ### Startup Import Guard (`sqlite_import`)
 

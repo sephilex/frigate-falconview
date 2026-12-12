@@ -8,6 +8,16 @@
 -- to the one in effect when they were created. pg_dump and pg_restore run
 -- with an empty search_path, so an unqualified call to a helper would fail
 -- when a restore evaluates one of these functions.
+--
+-- PL/pgSQL functions with an EXCEPTION block start a subtransaction on every
+-- call. PostgreSQL forbids starting a subtransaction anywhere in parallel
+-- mode ("cannot start subtransactions during a parallel operation"), and
+-- the leader stays in parallel mode for the whole query once a plan has a
+-- Gather node, so PARALLEL RESTRICTED is not enough: the leader fails while
+-- evaluating the function above the Gather. These functions are PARALLEL
+-- UNSAFE, which keeps any query that calls them out of parallel mode. The SQL
+-- wrappers that call them are PARALLEL UNSAFE too, since SET search_path
+-- keeps them from being inlined and the planner only sees their own label.
 
 -- json_extract(doc, '$.a.b[0]') returns the value at a SQLite JSON path as
 -- text, JSON null and missing keys become SQL NULL like on SQLite.
@@ -50,7 +60,7 @@ $fn$;
 -- timestamp, returning NULL for modifiers that cannot be applied
 CREATE OR REPLACE FUNCTION frigate_apply_modifiers(ts timestamp, modifiers text[])
 RETURNS timestamp
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE plpgsql IMMUTABLE PARALLEL UNSAFE AS $fn$
 DECLARE
     m text;
 BEGIN
@@ -82,7 +92,7 @@ $fn$;
 -- when the unixepoch modifier is given
 CREATE OR REPLACE FUNCTION frigate_time_value(value text, modifiers text[])
 RETURNS timestamp
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE plpgsql IMMUTABLE PARALLEL UNSAFE AS $fn$
 BEGIN
     IF value IS NULL THEN
         RETURN NULL;
@@ -100,7 +110,7 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION datetime(value double precision, VARIADIC modifiers text[] DEFAULT '{}')
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE
+LANGUAGE sql IMMUTABLE PARALLEL UNSAFE
 SET search_path FROM CURRENT AS $fn$
     SELECT to_char(
         frigate_apply_modifiers(to_timestamp(value) AT TIME ZONE 'UTC', modifiers),
@@ -110,7 +120,7 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION datetime(value text, VARIADIC modifiers text[] DEFAULT '{}')
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE
+LANGUAGE sql IMMUTABLE PARALLEL UNSAFE
 SET search_path FROM CURRENT AS $fn$
     SELECT to_char(
         frigate_apply_modifiers(frigate_time_value(value, modifiers), modifiers),
@@ -164,7 +174,7 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION strftime(fmt text, value text, VARIADIC modifiers text[] DEFAULT '{}')
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE
+LANGUAGE sql IMMUTABLE PARALLEL UNSAFE
 SET search_path FROM CURRENT AS $fn$
     SELECT frigate_strftime(
         fmt,
@@ -174,7 +184,7 @@ $fn$;
 
 CREATE OR REPLACE FUNCTION strftime(fmt text, value double precision, VARIADIC modifiers text[] DEFAULT '{}')
 RETURNS text
-LANGUAGE sql IMMUTABLE PARALLEL SAFE
+LANGUAGE sql IMMUTABLE PARALLEL UNSAFE
 SET search_path FROM CURRENT AS $fn$
     SELECT frigate_strftime(
         fmt,
@@ -268,7 +278,7 @@ $fn$;
 -- on SQLite instead of failing the whole query
 CREATE OR REPLACE FUNCTION frigate_glob(value text, pattern text)
 RETURNS boolean
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+LANGUAGE plpgsql IMMUTABLE PARALLEL UNSAFE
 SET search_path FROM CURRENT AS $fn$
 DECLARE
     regex text;
@@ -294,7 +304,7 @@ $fn$;
 -- error that fails the whole query
 CREATE OR REPLACE FUNCTION frigate_regexp(value text, pattern text)
 RETURNS boolean
-LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $fn$
+LANGUAGE plpgsql IMMUTABLE PARALLEL UNSAFE AS $fn$
 BEGIN
     IF value IS NULL OR pattern IS NULL THEN
         RETURN FALSE;

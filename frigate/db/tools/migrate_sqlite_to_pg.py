@@ -75,7 +75,8 @@ SQLITE_VEC_SYSTEM_PATH = "/usr/local/lib/vec0"
 
 # State row that marks the whole import as running or done. Frigate checks it
 # at startup (maintenance.resume_incomplete_import), so it is only marked done
-# once every table, vector index, sequence, ANALYZE, and verification finished.
+# once every table, vector index, sequence, VACUUM ANALYZE, and verification
+# finished.
 MIGRATION_SENTINEL_TABLE = IMPORT_SENTINEL
 
 # Rows are streamed from SQLite in small chunks and flushed to PostgreSQL once
@@ -1319,8 +1320,8 @@ def _copy_vector_table(
     )
 
 
-def _sync_sequences_and_analyze(pg_conn: psycopg2.extensions.connection) -> None:
-    """Sync identity sequences after explicit ID copy and run ANALYZE.
+def _sync_sequences(pg_conn: psycopg2.extensions.connection) -> None:
+    """Sync identity sequences after explicit ID copy.
 
     GREATEST keeps setval at 1 or above, the sequence minimum, even when
     every copied id is zero or negative.
@@ -1338,8 +1339,66 @@ def _sync_sequences_and_analyze(pg_conn: psycopg2.extensions.connection) -> None
                     """,
                     (spec.sequence_column,),
                 )
-        cur.execute("ANALYZE")
     pg_conn.commit()
+
+
+def _vacuum_analyze_tables(
+    pg_db: FrigatePostgresDatabase, pg_conn: psycopg2.extensions.connection
+) -> None:
+    """Run VACUUM (ANALYZE) on every imported table.
+
+    COPY leaves freshly written pages out of the visibility map, so index only
+    scans still visit the heap for every row until the first vacuum, and
+    autovacuum may not reach a large insert only table for a long time.
+    VACUUM cannot run inside a transaction block, so the connection switches
+    to autocommit for the duration and is restored afterwards.
+
+    Raises:
+        MigrationError: When a transaction is still open on the connection
+    """
+    if (
+        pg_db.in_transaction()
+        or pg_conn.get_transaction_status()
+        != psycopg2.extensions.TRANSACTION_STATUS_IDLE
+    ):
+        raise MigrationError(
+            "Cannot run VACUUM ANALYZE while a transaction is open on the "
+            "PostgreSQL connection"
+        )
+
+    tables = [spec.name for spec in TABLE_SPECS] + [t for t, _ in VECTOR_TABLES]
+    prev_autocommit = pg_conn.autocommit
+    try:
+        if not prev_autocommit:
+            pg_conn.autocommit = True
+
+        for table in tables:
+            if not _pg_table_exists(pg_conn, table):
+                continue
+
+            logger.info("Running VACUUM ANALYZE on %s", table)
+            t0 = time.monotonic()
+            with pg_conn.cursor() as cur:
+                cur.execute(f'VACUUM (ANALYZE) "{table}"')
+                cur.execute(
+                    "SELECT relpages, relallvisible FROM pg_class "
+                    "WHERE oid = to_regclass(%s)",
+                    (f'"{table}"',),
+                )
+                row = cur.fetchone()
+
+            relpages, relallvisible = row if row else (0, 0)
+            logger.info(
+                "VACUUM ANALYZE on %s finished in %.1f seconds "
+                "(relpages=%s, relallvisible=%s)",
+                table,
+                time.monotonic() - t0,
+                relpages,
+                relallvisible,
+            )
+    finally:
+        if pg_conn.autocommit != prev_autocommit:
+            pg_conn.autocommit = prev_autocommit
 
 
 # verification
@@ -1701,7 +1760,8 @@ def migrate_sqlite_to_postgres(
     Each batch and its checkpoint in frigate_migration_state commit in one
     transaction, so an interrupted migration resumes cleanly without
     duplicate rows. The import as a whole is only marked done once every
-    table, vector index, sequence sync, ANALYZE, and verification succeeded.
+    table, vector index, sequence sync, VACUUM ANALYZE, and verification
+    succeeded.
 
     Args:
         source_path: Path to the source frigate.db SQLite file
@@ -1821,7 +1881,8 @@ def migrate_sqlite_to_postgres(
                         )
                         report.vectors.append(vec_res)
 
-            _sync_sequences_and_analyze(pg_conn)
+            _sync_sequences(pg_conn)
+            _vacuum_analyze_tables(pg_db, pg_conn)
 
         if verify or verify_only:
             for spec in TABLE_SPECS:

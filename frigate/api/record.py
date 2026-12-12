@@ -10,7 +10,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Depends, Request
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
-from peewee import fn, operator
+from peewee import Database, PostgresqlDatabase, fn, operator
 
 from frigate.api.auth import (
     allow_any_authenticated,
@@ -32,6 +32,208 @@ from frigate.util.time import get_dst_transitions
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=[Tags.recordings])
+
+SECONDS_PER_DAY = 86400
+
+# SQLite stores datetimes as milliseconds since the Julian day epoch
+_SQLITE_JD_EPOCH_MS = 210866760000000.0
+_UNIX_EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+
+
+def _format_local_hour(timestamp: float, hours_offset: int, minutes_offset: int) -> str:
+    """Format an epoch timestamp as 'YYYY-MM-DD HH' like SQLite datetime().
+
+    Matches strftime('%Y-%m-%d %H', datetime(ts, 'unixepoch', 'H hour',
+    'M minute')) on SQLite byte for byte. SQLite first rounds the timestamp
+    to the nearest millisecond, in double precision, and only then truncates
+    to seconds, so 1700006399.9996 is 2023-11-15 00:00:00 there instead of
+    23:59:59 the day before.
+
+    Args:
+        timestamp: Epoch seconds
+        hours_offset: Whole hours of the UTC offset, truncated toward zero
+        minutes_offset: Remaining minutes of the UTC offset
+
+    Returns:
+        The local day and hour separated by a space
+    """
+    # same double arithmetic as the unixepoch modifier in SQLite's date.c,
+    # the sum is positive for any representable date so int() floors it
+    julian_ms = int(timestamp * 1000.0 + _SQLITE_JD_EPOCH_MS + 0.5)
+    epoch_ms = julian_ms - int(_SQLITE_JD_EPOCH_MS)
+    local = _UNIX_EPOCH + timedelta(
+        milliseconds=epoch_ms, hours=hours_offset, minutes=minutes_offset
+    )
+    return local.strftime("%Y-%m-%d %H")
+
+
+def _as_select(sql: str) -> str:
+    """Wrap a WITH query in a SELECT.
+
+    SqliteQueueDatabase sends every statement that does not start with
+    SELECT to its single writer thread, so a bare WITH query would wait
+    behind queued writes instead of reading on the calling thread.
+    """
+    return f"SELECT * FROM ({sql}) AS q"
+
+
+def _get_present_recording_cameras(database: Database) -> set[str]:
+    """Return every camera with at least one row in recordings.
+
+    A recursive loose index scan jumps from one camera to the next through
+    the camera index, so it reads one index entry per camera instead of
+    every recording.
+    """
+    cursor = database.execute_sql(
+        _as_select(
+            "WITH RECURSIVE cams(c) AS ("
+            "SELECT MIN(camera) FROM recordings "
+            "UNION ALL "
+            "SELECT (SELECT MIN(camera) FROM recordings WHERE camera > c) "
+            "FROM cams WHERE c IS NOT NULL"
+            ") SELECT c FROM cams WHERE c IS NOT NULL"
+        )
+    )
+    return {row[0] for row in cursor.fetchall()}
+
+
+def _recording_days_query(
+    database: Database,
+    camera_list: list[str],
+    period_start: float,
+    period_end: float,
+    period_offset: float,
+    *,
+    all_cameras: bool = False,
+) -> tuple[str, list[str | float]]:
+    """Build the day jump query for one DST period.
+
+    Matches SELECT DISTINCT CAST((start_time + offset) / 86400 AS INTEGER)
+    over the period, restricted to recordings starting at most
+    MAX_SEGMENT_DURATION before it, but jumps from one day to the next
+    with one indexed LIMIT 1 seek per day instead of reading every
+    recording. The day expression truncates toward zero on both engines,
+    PostgreSQL rounds on an integer cast so it truncates explicitly.
+
+    Args:
+        database: Database the Recordings model is bound to
+        camera_list: Cameras to include, must not be empty unless
+            all_cameras is set
+        period_start: Start of the period as epoch seconds
+        period_end: End of the period as epoch seconds
+        period_offset: UTC offset of the period in seconds
+        all_cameras: Seek across every camera without a camera predicate,
+            only correct when camera_list holds every camera in recordings
+
+    Returns:
+        The SQL, selecting distinct day_idx values counted from 1970-01-01
+        in local time, and its parameters
+
+    Raises:
+        ValueError: When camera_list is empty and all_cameras is not set
+    """
+    is_postgres = isinstance(database, PostgresqlDatabase)
+    param = database.param
+
+    def day_expr() -> str:
+        value = f"(r.start_time + {param}) / {SECONDS_PER_DAY}.0"
+        if is_postgres:
+            return f"CAST(TRUNC({value}) AS bigint)"
+        return f"CAST({value} AS INTEGER)"
+
+    def camera_filter(alias: str) -> str:
+        return "" if all_cameras else f"r.camera = {alias}.camera AND "
+
+    # lowest start_time that can fall on a later day. CAST truncates toward
+    # zero, so day 0 spans two days around the epoch and a negative day ends
+    # at day_idx * 86400 instead of starting there. The 1s of slack absorbs
+    # floating point error, and day_expr > d.day_idx keeps the result exact
+    next_day_start = (
+        "(CASE WHEN d.day_idx >= 0 THEN (d.day_idx + 1) ELSE d.day_idx END"
+        f" * {SECONDS_PER_DAY}.0 - {param} - 1.0)"
+    )
+    if is_postgres:
+        next_day_start = f"CAST({next_day_start} AS double precision)"
+
+    bounds = f"r.start_time <= {param} AND r.end_time >= {param}"
+    first_seek = (
+        f"SELECT {day_expr()} FROM recordings r "
+        f"WHERE {camera_filter('c')}r.start_time >= {param} AND {bounds} "
+        "ORDER BY r.start_time ASC LIMIT 1"
+    )
+    first_params: list[str | float] = [
+        period_offset,
+        period_start - MAX_SEGMENT_DURATION,
+        period_end,
+        period_start,
+    ]
+    next_seek = (
+        f"SELECT {day_expr()} FROM recordings r "
+        f"WHERE {camera_filter('d')}r.start_time >= {next_day_start} "
+        f"AND {bounds} AND {day_expr()} > d.day_idx "
+        "ORDER BY r.start_time ASC LIMIT 1"
+    )
+    next_params: list[str | float] = [
+        period_offset,
+        period_offset,
+        period_end,
+        period_start,
+        period_offset,
+    ]
+
+    if all_cameras:
+        sql = (
+            "WITH RECURSIVE days(day_idx) AS ("
+            f"SELECT ({first_seek}) "
+            "UNION ALL "
+            f"SELECT ({next_seek}) FROM days d WHERE d.day_idx IS NOT NULL"
+            ") SELECT DISTINCT day_idx FROM days WHERE day_idx IS NOT NULL"
+        )
+        return _as_select(sql), [*first_params, *next_params]
+
+    # VALUES needs at least one row
+    if not camera_list:
+        raise ValueError("camera_list must not be empty")
+
+    values = ", ".join(f"({param})" for _ in camera_list)
+    sql = (
+        f"WITH RECURSIVE cams(camera) AS (VALUES {values}), "
+        "days(camera, day_idx) AS ("
+        f"SELECT c.camera, ({first_seek}) FROM cams c "
+        "UNION ALL "
+        f"SELECT d.camera, ({next_seek}) "
+        "FROM days d WHERE d.day_idx IS NOT NULL"
+        ") SELECT DISTINCT day_idx FROM days WHERE day_idx IS NOT NULL"
+    )
+    return _as_select(sql), [*camera_list, *first_params, *next_params]
+
+
+def _recording_day_indexes(
+    database: Database,
+    camera_list: list[str],
+    period_start: float,
+    period_end: float,
+    period_offset: float,
+    *,
+    all_cameras: bool = False,
+) -> list[int]:
+    """Return the local day indexes with recordings in one DST period.
+
+    See _recording_days_query for the arguments.
+    """
+    if not camera_list and not all_cameras:
+        return []
+
+    sql, params = _recording_days_query(
+        database,
+        camera_list,
+        period_start,
+        period_end,
+        period_offset,
+        all_cameras=all_cameras,
+    )
+    cursor = database.execute_sql(sql, params)
+    return [int(row[0]) for row in cursor.fetchall()]
 
 
 @router.get("/recordings/storage", dependencies=[Depends(require_role(["admin"]))])
@@ -96,22 +298,27 @@ def all_recordings_summary(
 
     days: dict[str, bool] = {}
 
+    camera_list = list(dict.fromkeys(camera_list))
+    if not camera_list:
+        return JSONResponse(content={})
+
+    database = Recordings._meta.database
+    present_cameras = _get_present_recording_cameras(database)
+
+    # without a camera predicate a single seek per day covers every camera,
+    # which is only correct when no other camera has recordings
+    all_cameras = bool(present_cameras) and set(camera_list) >= present_cameras
+
     for period_start, period_end, period_offset in dst_periods:
-        day_expr = ((Recordings.start_time + period_offset) / 86400).cast("int")
-
-        period_query = (
-            Recordings.select(day_expr.alias("day_idx"))
-            .where(
-                (Recordings.camera << camera_list)
-                & (Recordings.end_time >= period_start)
-                & (Recordings.start_time <= period_end)
-            )
-            .distinct()
-            .namedtuples()
-        )
-
-        for g in period_query:
-            day_str = (dt.date(1970, 1, 1) + dt.timedelta(days=g.day_idx)).isoformat()
+        for day_idx in _recording_day_indexes(
+            database,
+            camera_list,
+            period_start,
+            period_end,
+            period_offset,
+            all_cameras=all_cameras,
+        ):
+            day_str = (dt.date(1970, 1, 1) + dt.timedelta(days=day_idx)).isoformat()
             days[day_str] = True
 
     return JSONResponse(content=dict(sorted(days.items())))
@@ -146,26 +353,20 @@ def recordings_summary(camera_name: str, timezone: str = "utc"):
     for period_start, period_end, period_offset in dst_periods:
         hours_offset = int(period_offset / 60 / 60)
         minutes_offset = int(period_offset / 60 - hours_offset * 60)
-        period_hour_modifier = f"{hours_offset} hour"
-        period_minute_modifier = f"{minutes_offset} minute"
 
+        # the hour labels are formatted in Python instead of with the
+        # strftime and datetime shims, which keeps the query free of
+        # PARALLEL UNSAFE functions on PostgreSQL
         recording_groups = (
             Recordings.select(
-                fn.strftime(
-                    "%Y-%m-%d %H",
-                    fn.datetime(
-                        fn.MIN(Recordings.start_time),
-                        "unixepoch",
-                        period_hour_modifier,
-                        period_minute_modifier,
-                    ),
-                ).alias("hour"),
+                fn.MIN(Recordings.start_time).alias("min_start"),
                 fn.SUM(Recordings.duration).alias("duration"),
                 fn.SUM(Recordings.motion).alias("motion"),
                 fn.SUM(Recordings.objects).alias("objects"),
             )
             .where(
                 (Recordings.camera == camera_name)
+                & (Recordings.start_time >= period_start - MAX_SEGMENT_DURATION)
                 & (Recordings.end_time >= period_start)
                 & (Recordings.start_time <= period_end)
             )
@@ -176,15 +377,7 @@ def recordings_summary(camera_name: str, timezone: str = "utc"):
 
         event_groups = (
             Event.select(
-                fn.strftime(
-                    "%Y-%m-%d %H",
-                    fn.datetime(
-                        fn.MIN(Event.start_time),
-                        "unixepoch",
-                        period_hour_modifier,
-                        period_minute_modifier,
-                    ),
-                ).alias("hour"),
+                fn.MIN(Event.start_time).alias("min_start"),
                 fn.COUNT(Event.id).alias("count"),
             )
             .where(Event.camera == camera_name, Event.has_clip)
@@ -195,13 +388,17 @@ def recordings_summary(camera_name: str, timezone: str = "utc"):
             .namedtuples()
         )
 
-        event_map = {g.hour: g.count for g in event_groups}
+        event_map = {
+            _format_local_hour(g.min_start, hours_offset, minutes_offset): g.count
+            for g in event_groups
+        }
 
         for recording_group in recording_groups:
-            parts = recording_group.hour.split()
-            hour = parts[1]
-            day = parts[0]
-            events_count = event_map.get(recording_group.hour, 0)
+            hour_str = _format_local_hour(
+                recording_group.min_start, hours_offset, minutes_offset
+            )
+            day, hour = hour_str.split()
+            events_count = event_map.get(hour_str, 0)
             hour_data = {
                 "hour": hour,
                 "events": events_count,

@@ -2,15 +2,20 @@
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import patch
 
 import pytz
 from fastapi import Request
+from fastapi.responses import JSONResponse
+from peewee import fn
 
+from frigate.api import record as record_api
 from frigate.api.auth import get_allowed_cameras_for_filter, get_current_user
-from frigate.models import Recordings
+from frigate.const import MAX_SEGMENT_DURATION
+from frigate.models import Event, Recordings
 from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
+from frigate.util.time import get_dst_transitions
 
 
 class TestHttpMedia(BaseTestHttp):
@@ -617,3 +622,656 @@ class TestHttpMedia(BaseTestHttp):
 
         self.assertEqual(response.status_code, 200)
         upload.assert_called_once_with("frame", "front_door")
+
+
+# Recordings summary parity fixtures, shared with the PostgreSQL integration
+# tests so both engines are checked against the same rows.
+
+SUMMARY_TIMEZONES = (
+    "America/New_York",
+    "America/St_Johns",
+    "Asia/Kolkata",
+    "Asia/Kathmandu",
+    "utc",
+    "Not/A_Zone",
+)
+SUMMARY_ALLOWED_CAMERAS = ["front_door", "back_door", "side", "empty_cam"]
+DELETED_CAMERA = "deleted_cam"
+# the day only deleted_cam has recordings on, in every tested timezone
+DELETED_CAMERA_DAY = "2024-05-05"
+# the day of the only front_door row that ends before the first DST period
+INVERTED_ROW_DAY = "2024-01-01"
+
+
+def _local_ts(tz_name: str, *args: int, is_dst: bool | None = None) -> float:
+    tz = pytz.timezone(tz_name)
+    return tz.localize(datetime(*args), is_dst=is_dst).timestamp()
+
+
+def summary_fixture() -> tuple[list[dict], list[dict]]:
+    """Return recordings and events covering the summary edge cases.
+
+    front_door's first row starts 2024-01-01 12:00 UTC, so in New York its
+    DST periods change at 12:00 UTC on 2024-03-10 and 2024-11-03.
+    """
+    recordings: list[dict] = []
+    events: list[dict] = []
+
+    def rec(camera: str, start: float, duration: float, end: float | None = None):
+        idx = len(recordings)
+        recordings.append(
+            {
+                "id": f"rec-{idx}",
+                "path": f"/media/frigate/recordings/{camera}/{idx}.mp4",
+                "camera": camera,
+                "start_time": start,
+                "end_time": start + duration if end is None else end,
+                "duration": duration,
+                "motion": idx % 7,
+                "objects": idx % 3,
+            }
+        )
+
+    def event(camera: str, start: float):
+        idx = len(events)
+        events.append(
+            {
+                "id": f"evt-{idx}",
+                "label": "person",
+                "camera": camera,
+                "start_time": start,
+                "end_time": start + 5,
+                "top_score": 0.9,
+                "score": 0.9,
+                "false_positive": False,
+                "zones": [],
+                "thumbnail": "",
+                "has_clip": True,
+                "has_snapshot": True,
+                "region": [],
+                "box": [],
+                "area": 0,
+                "plus_id": "",
+                "model_hash": "",
+                "detector_type": "cpu",
+                "model_type": "ssd",
+                "data": {},
+            }
+        )
+
+    utc_midnight = datetime(2024, 1, 1, tzinfo=UTC).timestamp()
+    # end_time < start_time on the earliest row, so it ends before the first
+    # period starts and is excluded, its day must not be reported
+    rec("front_door", utc_midnight + 12 * 3600, 10, end=utc_midnight + 12 * 3600 - 30)
+
+    # New York: crossing local midnight, fractional starts 1s and 0.5s
+    # before local midnight, around the spring forward and fall back hours
+    ny = "America/New_York"
+    rec("front_door", _local_ts(ny, 2024, 3, 9, 23, 55), 600)
+    rec("front_door", _local_ts(ny, 2024, 3, 10) - 1.0, 10)
+    rec("front_door", _local_ts(ny, 2024, 3, 10) - 0.5, 10)
+    rec("back_door", _local_ts(ny, 2024, 3, 10, 1, 58), 600)
+    rec("back_door", _local_ts(ny, 2024, 3, 10, 3, 30), 600)
+    rec("front_door", _local_ts(ny, 2024, 11, 2, 23, 59, 59) + 0.5, 10)
+    rec("front_door", _local_ts(ny, 2024, 11, 3, 1, 30, is_dst=True), 600)
+    rec("front_door", _local_ts(ny, 2024, 11, 3, 1, 30, is_dst=False), 600)
+    rec("back_door", _local_ts(ny, 2024, 11, 3, 23, 58), 600)
+
+    # a 3600s row starting 1200s before front_door's spring DST period in
+    # New York, so it straddles the period start by more than
+    # MAX_SEGMENT_DURATION
+    spring_period_start = datetime(2024, 3, 10, 12, tzinfo=UTC).timestamp()
+    rec("front_door", spring_period_start - 1200, 3600)
+
+    # half hour and quarter hour offsets around their local midnight
+    for tz_name, day in (("Asia/Kolkata", 15), ("Asia/Kathmandu", 20)):
+        midnight = _local_ts(tz_name, 2024, 6, day)
+        rec("side", midnight - 1.0, 10)
+        rec("side", midnight - 0.5, 10)
+        rec("side", midnight + 0.5, 600)
+        rec("side", midnight - 300, 600)
+
+    # UTC midnight and 3600s rows away from any period boundary
+    utc_july = datetime(2024, 7, 1, tzinfo=UTC).timestamp()
+    rec("front_door", utc_july - 0.5, 10)
+    rec("front_door", utc_july - 1.0, 10)
+    for hour in (10, 11, 23):
+        rec("front_door", utc_july + 30 * 86400 + hour * 3600, 3600)
+
+    # end_time < start_time in the middle of the period still ends after
+    # period_start, so it counts on both engines just like upstream
+    rec("back_door", utc_july + 60 * 86400 + 43200, 10, end=utc_july + 60 * 86400)
+
+    # a camera that was removed from the config, not allowed for anyone
+    rec(DELETED_CAMERA, datetime(2024, 5, 5, 12, tzinfo=UTC).timestamp(), 600)
+
+    for row in recordings[1:6]:
+        event(row["camera"], row["start_time"] + 1)
+    event("front_door", utc_july + 30 * 86400 + 10 * 3600 + 60)
+
+    return recordings, events
+
+
+SUB_MILLISECOND_CAMERA = "edge_cam"
+
+
+def sub_millisecond_rows() -> list[dict]:
+    """Recordings starting a fraction of a millisecond before a boundary.
+
+    SQLite's datetime() rounds to the nearest millisecond before truncating
+    to seconds, so rows less than 0.5 ms before an hour are labeled with
+    the next hour. St. John's (-3:30) puts UTC half hours on local hours.
+    """
+    # each row is alone in its hour bucket, so it is the MIN(start_time)
+    # that labels the bucket
+    utc_hour = 1700006400.0  # 2023-11-15 00:00:00 UTC
+    starts = [
+        1700003599.999999,
+        utc_hour - 0.0004,
+        utc_hour + 2 * 3600 - 0.0005,
+        utc_hour + 4 * 3600 - 0.0006,
+        utc_hour + 6 * 3600 - 0.000001,
+        # UTC half hours, local hours in St. John's (-3:30)
+        utc_hour + 8 * 3600 + 1800 - 0.0004,
+        utc_hour + 10 * 3600 + 1800 - 0.000001,
+        utc_hour + 12 * 3600 + 1800 - 0.0006,
+    ]
+    return [
+        {
+            "id": f"edge-{i}",
+            "path": f"/media/frigate/recordings/edge/{i}.mp4",
+            "camera": SUB_MILLISECOND_CAMERA,
+            "start_time": start,
+            "end_time": start + 10,
+            "duration": 10,
+            "motion": i,
+            "objects": i % 2,
+        }
+        for i, start in enumerate(starts)
+    ]
+
+
+def oracle_all_recordings_summary(
+    camera_list: list[str], timezone: str, *, bounded: bool = True
+) -> dict[str, bool]:
+    """The upstream SELECT DISTINCT day query, optionally with the start bound."""
+    if not camera_list:
+        return {}
+
+    time_range = (
+        Recordings.select(
+            fn.MIN(Recordings.start_time).alias("min_time"),
+            fn.MAX(Recordings.start_time).alias("max_time"),
+        )
+        .where(Recordings.camera << camera_list)
+        .dicts()
+        .get()
+    )
+    if time_range["min_time"] is None or time_range["max_time"] is None:
+        return {}
+
+    days: dict[str, bool] = {}
+    for period_start, period_end, period_offset in get_dst_transitions(
+        timezone, time_range["min_time"], time_range["max_time"]
+    ):
+        condition = (
+            (Recordings.camera << camera_list)
+            & (Recordings.end_time >= period_start)
+            & (Recordings.start_time <= period_end)
+        )
+        if bounded:
+            condition &= Recordings.start_time >= period_start - MAX_SEGMENT_DURATION
+
+        day_expr = ((Recordings.start_time + period_offset) / 86400).cast("int")
+        for g in (
+            Recordings.select(day_expr.alias("day_idx"))
+            .where(condition)
+            .distinct()
+            .namedtuples()
+        ):
+            day = (date(1970, 1, 1) + timedelta(days=g.day_idx)).isoformat()
+            days[day] = True
+
+    return dict(sorted(days.items()))
+
+
+def oracle_recordings_summary(
+    camera_name: str, timezone: str, *, bounded: bool = True
+) -> list[dict]:
+    """The upstream per camera hourly summary, optionally with the start bound."""
+    time_range = (
+        Recordings.select(
+            fn.MIN(Recordings.start_time).alias("min_time"),
+            fn.MAX(Recordings.start_time).alias("max_time"),
+        )
+        .where(Recordings.camera == camera_name)
+        .dicts()
+        .get()
+    )
+    days: dict[str, dict] = {}
+    if time_range["min_time"] is None or time_range["max_time"] is None:
+        return []
+
+    for period_start, period_end, period_offset in get_dst_transitions(
+        timezone, time_range["min_time"], time_range["max_time"]
+    ):
+        hours_offset = int(period_offset / 60 / 60)
+        minutes_offset = int(period_offset / 60 - hours_offset * 60)
+        hour_modifier = f"{hours_offset} hour"
+        minute_modifier = f"{minutes_offset} minute"
+
+        condition = (
+            (Recordings.camera == camera_name)
+            & (Recordings.end_time >= period_start)
+            & (Recordings.start_time <= period_end)
+        )
+        if bounded:
+            condition &= Recordings.start_time >= period_start - MAX_SEGMENT_DURATION
+
+        recording_groups = (
+            Recordings.select(
+                fn.strftime(
+                    "%Y-%m-%d %H",
+                    fn.datetime(
+                        fn.MIN(Recordings.start_time),
+                        "unixepoch",
+                        hour_modifier,
+                        minute_modifier,
+                    ),
+                ).alias("hour"),
+                fn.SUM(Recordings.duration).alias("duration"),
+                fn.SUM(Recordings.motion).alias("motion"),
+                fn.SUM(Recordings.objects).alias("objects"),
+            )
+            .where(condition)
+            .group_by((Recordings.start_time + period_offset).cast("int") / 3600)
+            .order_by(fn.MAX(Recordings.start_time).desc())
+            .namedtuples()
+        )
+        event_map = {
+            g.hour: g.count
+            for g in Event.select(
+                fn.strftime(
+                    "%Y-%m-%d %H",
+                    fn.datetime(
+                        fn.MIN(Event.start_time),
+                        "unixepoch",
+                        hour_modifier,
+                        minute_modifier,
+                    ),
+                ).alias("hour"),
+                fn.COUNT(Event.id).alias("count"),
+            )
+            .where(Event.camera == camera_name, Event.has_clip)
+            .where(
+                (Event.start_time >= period_start) & (Event.start_time <= period_end)
+            )
+            .group_by((Event.start_time + period_offset).cast("int") / 3600)
+            .namedtuples()
+        }
+
+        for group in recording_groups:
+            day, hour = group.hour.split()
+            events_count = event_map.get(group.hour, 0)
+            hour_data = {
+                "hour": hour,
+                "events": events_count,
+                "motion": group.motion,
+                "objects": group.objects,
+                "duration": round(group.duration),
+            }
+            if day in days:
+                days[day]["events"] += events_count or 0
+                days[day]["hours"].append(hour_data)
+            else:
+                days[day] = {
+                    "events": events_count or 0,
+                    "hours": [hour_data],
+                    "day": day,
+                }
+
+    return list(days.values())
+
+
+def summary_camera_lists() -> list[tuple[str, list[str]]]:
+    """Return cameras query values and the allowed cameras they resolve to."""
+    return [
+        ("all", SUMMARY_ALLOWED_CAMERAS),
+        ("front_door", ["front_door"]),
+        ("side", ["side"]),
+        ("front_door,back_door", ["front_door", "back_door"]),
+        ("back_door,side,front_door", ["front_door", "back_door", "side"]),
+        ("empty_cam", ["empty_cam"]),
+    ]
+
+
+class TestRecordingsSummaryParity(BaseTestHttp):
+    """The day jump and bounded summary queries match a reference query."""
+
+    def setUp(self):
+        super().setUp([Event, Recordings])
+        self.app = super().create_app()
+        self.allowed_cameras = list(SUMMARY_ALLOWED_CAMERAS)
+
+        async def mock_get_current_user(request: Request):
+            return {"username": "admin", "role": "admin"}
+
+        async def mock_get_allowed_cameras_for_filter(request: Request):
+            return self.allowed_cameras
+
+        self.app.dependency_overrides[get_current_user] = mock_get_current_user
+        self.app.dependency_overrides[get_allowed_cameras_for_filter] = (
+            mock_get_allowed_cameras_for_filter
+        )
+
+        recordings, events = summary_fixture()
+        Recordings.insert_many(recordings).execute()
+        Event.insert_many(events).execute()
+
+    def tearDown(self):
+        self.app.dependency_overrides.clear()
+        super().tearDown()
+
+    def _all_summary(self, client, cameras: str, timezone: str) -> dict:
+        response = client.get(
+            "/recordings/summary", params={"cameras": cameras, "timezone": timezone}
+        )
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_all_recordings_summary_matches_reference(self):
+        with AuthTestClient(self.app) as client:
+            for timezone in SUMMARY_TIMEZONES:
+                for cameras, camera_list in summary_camera_lists():
+                    with self.subTest(timezone=timezone, cameras=cameras):
+                        summary = self._all_summary(client, cameras, timezone)
+                        self.assertEqual(
+                            summary,
+                            oracle_all_recordings_summary(camera_list, timezone),
+                        )
+                        # every fixture row that straddles a period start is
+                        # on the same local day in both periods, so the days
+                        # match upstream without the start bound as well
+                        self.assertEqual(
+                            summary,
+                            oracle_all_recordings_summary(
+                                camera_list, timezone, bounded=False
+                            ),
+                        )
+                        self.assertEqual(list(summary), sorted(summary))
+
+    def test_all_recordings_summary_hides_cameras_that_are_not_allowed(self):
+        with (
+            AuthTestClient(self.app) as client,
+            patch(
+                "frigate.api.record._recording_day_indexes",
+                wraps=record_api._recording_day_indexes,
+            ) as day_indexes,
+        ):
+            summary = self._all_summary(client, "all", "America/New_York")
+
+        self.assertNotIn(DELETED_CAMERA_DAY, summary)
+        self.assertEqual(
+            summary,
+            oracle_all_recordings_summary(SUMMARY_ALLOWED_CAMERAS, "America/New_York"),
+        )
+        # deleted_cam has rows but is not allowed, so the per camera seek runs
+        self.assertTrue(day_indexes.called)
+        for call in day_indexes.call_args_list:
+            self.assertFalse(call.kwargs["all_cameras"])
+
+        # it would be reported if it were allowed
+        self.allowed_cameras.append(DELETED_CAMERA)
+        with AuthTestClient(self.app) as client:
+            self.assertIn(DELETED_CAMERA_DAY, self._all_summary(client, "all", "utc"))
+
+    def test_all_recordings_summary_global_seek_when_every_camera_is_allowed(self):
+        self.allowed_cameras.append(DELETED_CAMERA)
+        camera_list = self.allowed_cameras + [DELETED_CAMERA]
+
+        for timezone in SUMMARY_TIMEZONES:
+            with (
+                self.subTest(timezone=timezone),
+                AuthTestClient(self.app) as client,
+                patch(
+                    "frigate.api.record._recording_day_indexes",
+                    wraps=record_api._recording_day_indexes,
+                ) as day_indexes,
+            ):
+                summary = self._all_summary(client, "all", timezone)
+                self.assertEqual(
+                    summary, oracle_all_recordings_summary(camera_list, timezone)
+                )
+                for call in day_indexes.call_args_list:
+                    self.assertTrue(call.kwargs["all_cameras"])
+
+    def test_all_recordings_summary_empty_inputs(self):
+        with AuthTestClient(self.app) as client:
+            self.assertEqual(self._all_summary(client, "empty_cam", "utc"), {})
+            self.assertEqual(self._all_summary(client, "unknown_cam", "utc"), {})
+            self.assertEqual(self._all_summary(client, DELETED_CAMERA, "utc"), {})
+
+            self.allowed_cameras = []
+            self.assertEqual(self._all_summary(client, "all", "utc"), {})
+
+            self.allowed_cameras = ["front_door", "front_door"]
+            self.assertEqual(
+                self._all_summary(client, "all", "utc"),
+                oracle_all_recordings_summary(["front_door"], "utc"),
+            )
+
+    def test_all_recordings_summary_skips_row_ending_before_the_period(self):
+        with AuthTestClient(self.app) as client:
+            summary = self._all_summary(client, "front_door", "utc")
+
+        self.assertNotIn(INVERTED_ROW_DAY, summary)
+        # both fractional rows before UTC midnight stay on the previous day
+        self.assertIn("2024-06-30", summary)
+        self.assertNotIn("2024-07-01", summary)
+        self.assertIn("2024-07-31", summary)
+
+    def test_recordings_summary_matches_reference(self):
+        with AuthTestClient(self.app) as client:
+            for timezone in SUMMARY_TIMEZONES:
+                for camera in SUMMARY_ALLOWED_CAMERAS:
+                    with self.subTest(timezone=timezone, camera=camera):
+                        response = client.get(
+                            f"/{camera}/recordings/summary",
+                            params={"timezone": timezone},
+                        )
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(
+                            response.json(),
+                            oracle_recordings_summary(camera, timezone),
+                        )
+
+    def test_recordings_summary_long_row_straddling_a_period_start(self):
+        """A row longer than MAX_SEGMENT_DURATION counts only in its own period.
+
+        Recording segments never exceed MAX_SEGMENT_DURATION, so the start
+        bound changes nothing for real data. The 3600s fixture row starting
+        1200s before front_door's spring DST period was also summed into that
+        later period, under its offset, by the unbounded upstream query.
+        """
+        with AuthTestClient(self.app) as client:
+            response = client.get(
+                "/front_door/recordings/summary",
+                params={"timezone": "America/New_York"},
+            )
+
+        summary = response.json()
+        self.assertEqual(
+            summary, oracle_recordings_summary("front_door", "America/New_York")
+        )
+        unbounded = oracle_recordings_summary(
+            "front_door", "America/New_York", bounded=False
+        )
+        self.assertNotEqual(summary, unbounded)
+
+        def hours(data: list[dict], day: str) -> list[str]:
+            return [h["hour"] for d in data if d["day"] == day for h in d["hours"]]
+
+        # 11:40 UTC is 06:40 EST, the unbounded query adds 07 under EDT too
+        self.assertEqual(hours(summary, "2024-03-10").count("06"), 1)
+        self.assertNotIn("07", hours(summary, "2024-03-10"))
+        self.assertIn("07", hours(unbounded, "2024-03-10"))
+
+        # with UTC there is a single period and no difference
+        with AuthTestClient(self.app) as client:
+            response = client.get("/front_door/recordings/summary")
+        self.assertEqual(
+            response.json(),
+            oracle_recordings_summary("front_door", "utc", bounded=False),
+        )
+
+    def test_format_local_hour_matches_sqlite_datetime(self):
+        database = Recordings._meta.database
+        offsets = [0, -12600, -9000, -18000, 19800, 20700, 45900]
+        timestamps = [
+            1700003599.999999,
+            1700006399.9994,
+            1700006399.9995,
+            1700006399.9996,
+            1700006399.999999,
+            1700006400.0,
+            1700008199.9996,
+            -0.0004,
+            -0.0006,
+            -86400.5,
+            0.0,
+        ]
+        for offset in offsets:
+            hours_offset = int(offset / 60 / 60)
+            minutes_offset = int(offset / 60 - hours_offset * 60)
+            for timestamp in timestamps:
+                with self.subTest(timestamp=timestamp, offset=offset):
+                    expected = database.execute_sql(
+                        "SELECT strftime('%Y-%m-%d %H', "
+                        "datetime(?, 'unixepoch', ?, ?))",
+                        (
+                            timestamp,
+                            f"{hours_offset} hour",
+                            f"{minutes_offset} minute",
+                        ),
+                    ).fetchone()[0]
+                    self.assertEqual(
+                        record_api._format_local_hour(
+                            timestamp, hours_offset, minutes_offset
+                        ),
+                        expected,
+                    )
+
+        # rounding to the millisecond, not flooring, moves these to the next
+        # hour, St. John's is -3:30 so the UTC half hour is a local hour
+        self.assertEqual(
+            record_api._format_local_hour(1700006399.9996, 0, 0), "2023-11-15 00"
+        )
+        self.assertEqual(
+            record_api._format_local_hour(1700006399.9994, 0, 0), "2023-11-14 23"
+        )
+        self.assertEqual(
+            record_api._format_local_hour(1700008199.9996, -3, -30),
+            "2023-11-14 21",
+        )
+
+    def test_recordings_summary_sub_millisecond_and_half_hour_offsets(self):
+        Recordings.insert_many(sub_millisecond_rows()).execute()
+        with AuthTestClient(self.app) as client:
+            for timezone in ("America/St_Johns", "utc", "Asia/Kathmandu"):
+                with self.subTest(timezone=timezone):
+                    response = client.get(
+                        f"/{SUB_MILLISECOND_CAMERA}/recordings/summary",
+                        params={"timezone": timezone},
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    # compare the raw bytes too, not only the decoded JSON
+                    expected = oracle_recordings_summary(
+                        SUB_MILLISECOND_CAMERA, timezone
+                    )
+                    self.assertEqual(response.json(), expected)
+                    self.assertEqual(
+                        response.content,
+                        JSONResponse(content=expected).body,
+                    )
+
+    def test_day_indexes_before_the_epoch(self):
+        Recordings.delete().execute()
+        starts = [
+            -3 * 86400 + 0.5,
+            -2 * 86400 - 0.5,
+            -86400 - 1.0,
+            -86400 + 0.5,
+            -0.5,
+            0.5,
+            86399.5,
+            86400.5,
+            2 * 86400 + 100,
+        ]
+        Recordings.insert_many(
+            [
+                {
+                    "id": f"old-{i}",
+                    "path": f"/old/{i}.mp4",
+                    "camera": "front_door" if i % 2 else "back_door",
+                    "start_time": start,
+                    "end_time": start + 10,
+                    "duration": 10,
+                }
+                for i, start in enumerate(starts)
+            ]
+        ).execute()
+        database = Recordings._meta.database
+
+        for offset in (0, -18000, 19800, 20700, 86400 - 1):
+            period_start, period_end = min(starts), max(starts)
+            # int() truncates toward zero like CAST AS INTEGER on SQLite
+            expected = sorted({int((s + offset) / 86400) for s in starts})
+            for cameras, all_cameras in (
+                (["front_door", "back_door"], False),
+                (["front_door", "back_door"], True),
+            ):
+                with self.subTest(offset=offset, all_cameras=all_cameras):
+                    self.assertEqual(
+                        sorted(
+                            record_api._recording_day_indexes(
+                                database,
+                                cameras,
+                                period_start,
+                                period_end,
+                                offset,
+                                all_cameras=all_cameras,
+                            )
+                        ),
+                        expected,
+                    )
+
+        self.assertEqual(record_api._recording_day_indexes(database, [], 0, 1, 0), [])
+        with self.assertRaises(ValueError):
+            record_api._recording_days_query(database, [], 0, 1, 0)
+
+    def test_present_cameras_loose_index_scan(self):
+        self.assertEqual(
+            record_api._get_present_recording_cameras(Recordings._meta.database),
+            {"front_door", "back_door", "side", DELETED_CAMERA},
+        )
+        Recordings.delete().execute()
+        self.assertEqual(
+            record_api._get_present_recording_cameras(Recordings._meta.database),
+            set(),
+        )
+
+    def test_day_jump_query_plan_uses_covering_index(self):
+        database = Recordings._meta.database
+        sql, params = record_api._recording_days_query(
+            database, ["front_door", "back_door"], 1.7e9, 1.8e9, -18000
+        )
+        plan = [
+            row[-1]
+            for row in database.execute_sql(
+                f"EXPLAIN QUERY PLAN {sql}", params
+            ).fetchall()
+        ]
+        seeks = [detail for detail in plan if "recordings" in detail]
+        self.assertTrue(seeks, plan)
+        self.assertTrue(any("COVERING INDEX" in detail for detail in seeks), plan)
+        self.assertFalse(any(detail.startswith("SCAN r") for detail in seeks), plan)

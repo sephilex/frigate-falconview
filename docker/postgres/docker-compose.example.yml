@@ -36,11 +36,15 @@ services:
     container_name: frigate-postgres
     restart: unless-stopped
     # the default 64 MB /dev/shm is too small for parallel queries and HNSW
-    # index builds on large embedding tables
-    shm_size: "256mb"
+    # index builds on large embedding tables. Parallel HNSW builds keep the
+    # graph in shared memory, so keep shm_size above maintenance_work_mem
+    shm_size: "1gb"
     # HNSW index builds after an import are much faster when the graph fits
     # in maintenance_work_mem; raise it (within the memory of the host) for
-    # large embedding tables, for example 1GB for a few hundred thousand events
+    # large embedding tables, for example 1GB for a few hundred thousand events.
+    # Optional, see docker/postgres/README.md: add "-c", "jit=off" for short
+    # queries, "-c", "random_page_cost=1.1" on SSD or NVMe storage, and size
+    # shared_buffers, effective_cache_size, and work_mem to the host memory
     command: ["postgres", "-c", "maintenance_work_mem=512MB"]
     environment:
       POSTGRES_DB: frigate

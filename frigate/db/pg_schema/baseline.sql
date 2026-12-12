@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS "timeline" (
     "source_id" TEXT,
     "class_type" TEXT NOT NULL,
     "data" JSONB
-) WITH (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.01);
+) WITH (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01);
 CREATE INDEX IF NOT EXISTS "timeline_camera" ON "timeline" ("camera");
 CREATE INDEX IF NOT EXISTS "timeline_source" ON "timeline" ("source");
 CREATE INDEX IF NOT EXISTS "timeline_source_id" ON "timeline" ("source_id");
@@ -77,13 +77,16 @@ CREATE TABLE IF NOT EXISTS "recordings" (
     "dBFS" INTEGER,
     "regions" INTEGER,
     "motion_heatmap" JSONB
-) WITH (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.01);
+) WITH (autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.01, autovacuum_vacuum_insert_scale_factor = 0.01);
 CREATE INDEX IF NOT EXISTS "recordings_activity" ON "recordings" ("camera", "start_time" DESC, "regions");
 CREATE INDEX IF NOT EXISTS "recordings_camera" ON "recordings" ("camera");
 CREATE UNIQUE INDEX IF NOT EXISTS "recordings_path" ON "recordings" ("path");
 CREATE INDEX IF NOT EXISTS "recordings_camera_segment_size" ON "recordings" ("camera", "segment_size");
 CREATE INDEX IF NOT EXISTS "recordings_camera_start_time_end_time" ON "recordings" ("camera", "start_time" DESC, "end_time" DESC);
-CREATE INDEX IF NOT EXISTS "recordings_api_recordings_summary" ON "recordings" ("camera", "start_time" DESC, "duration", "motion", "objects");
+-- ascending start_time keeps monotonic appends on the right edge instead of
+-- splitting the leftmost leaf, backward scans cost the same, and INCLUDE keeps
+-- branch pages compact while covering the summary columns for index only scans
+CREATE INDEX IF NOT EXISTS "recordings_camera_start_time_covering" ON "recordings" ("camera", "start_time") INCLUDE ("end_time", "duration", "motion", "objects");
 CREATE INDEX IF NOT EXISTS "recordings_start_time" ON "recordings" ("start_time");
 CREATE INDEX IF NOT EXISTS "recordings_start_time_brin" ON "recordings" USING BRIN ("start_time");
 

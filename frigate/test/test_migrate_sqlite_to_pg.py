@@ -559,6 +559,149 @@ class TestMigrationCli(unittest.TestCase):
         self.assertNotIn("topsecret", "\n".join(logs.output))
 
 
+class TestMigrationVacuumAnalyze(unittest.TestCase):
+    """VACUUM (ANALYZE) after the import, with a mocked PostgreSQL connection."""
+
+    def _connection(
+        self, *, autocommit: bool = False, status: int | None = None
+    ) -> tuple[mock.MagicMock, mock.MagicMock, list[tuple[str, bool]]]:
+        import psycopg2
+
+        pg_db = mock.MagicMock()
+        pg_db.in_transaction.return_value = False
+        pg_conn = mock.MagicMock()
+        pg_conn.autocommit = autocommit
+        pg_conn.get_transaction_status.return_value = (
+            psycopg2.extensions.TRANSACTION_STATUS_IDLE if status is None else status
+        )
+        executed: list[tuple[str, bool]] = []
+        cur = pg_conn.cursor.return_value.__enter__.return_value
+        cur.execute.side_effect = lambda sql, *args: executed.append(
+            (sql, pg_conn.autocommit)
+        )
+        cur.fetchone.return_value = (10, 10)
+        return pg_db, pg_conn, executed
+
+    def test_vacuums_every_existing_table_in_autocommit_mode(self) -> None:
+        pg_db, pg_conn, executed = self._connection()
+        missing = {"vec_descriptions", "trigger"}
+
+        with mock.patch.object(
+            migrate_tool,
+            "_pg_table_exists",
+            side_effect=lambda _conn, table: table not in missing,
+        ):
+            with self.assertLogs(migrate_tool.logger, level="INFO") as logs:
+                migrate_tool._vacuum_analyze_tables(pg_db, pg_conn)
+
+        expected_tables = [
+            table
+            for table in [spec.name for spec in TABLE_SPECS]
+            + [t for t, _ in migrate_tool.VECTOR_TABLES]
+            if table not in missing
+        ]
+        vacuums = [sql for sql, _ in executed if sql.startswith("VACUUM")]
+        self.assertEqual(
+            vacuums, [f'VACUUM (ANALYZE) "{table}"' for table in expected_tables]
+        )
+        # every statement ran in autocommit mode, VACUUM fails in a transaction
+        self.assertTrue(all(autocommit for _, autocommit in executed))
+        self.assertIs(pg_conn.autocommit, False)
+        self.assertIn("relallvisible=10", "\n".join(logs.output))
+        self.assertFalse(any(line.endswith(".") for line in logs.output))
+
+    def test_keeps_an_autocommit_connection_in_autocommit_mode(self) -> None:
+        pg_db, pg_conn, executed = self._connection(autocommit=True)
+
+        with mock.patch.object(migrate_tool, "_pg_table_exists", return_value=True):
+            migrate_tool._vacuum_analyze_tables(pg_db, pg_conn)
+
+        self.assertTrue(executed)
+        self.assertIs(pg_conn.autocommit, True)
+
+    def test_refuses_to_run_inside_a_transaction(self) -> None:
+        import psycopg2
+
+        pg_db, pg_conn, executed = self._connection()
+        pg_db.in_transaction.return_value = True
+        with self.assertRaises(MigrationError):
+            migrate_tool._vacuum_analyze_tables(pg_db, pg_conn)
+
+        pg_db, pg_conn, executed = self._connection(
+            status=psycopg2.extensions.TRANSACTION_STATUS_INTRANS
+        )
+        with self.assertRaises(MigrationError):
+            migrate_tool._vacuum_analyze_tables(pg_db, pg_conn)
+
+        self.assertEqual(executed, [])
+        self.assertIs(pg_conn.autocommit, False)
+
+    def test_restores_autocommit_when_vacuum_fails(self) -> None:
+        import psycopg2
+
+        pg_db, pg_conn, _ = self._connection()
+        cur = pg_conn.cursor.return_value.__enter__.return_value
+        cur.execute.side_effect = psycopg2.OperationalError("boom")
+
+        with (
+            mock.patch.object(migrate_tool, "_pg_table_exists", return_value=True),
+            self.assertRaises(psycopg2.OperationalError),
+        ):
+            migrate_tool._vacuum_analyze_tables(pg_db, pg_conn)
+
+        self.assertIs(pg_conn.autocommit, False)
+
+    def test_runs_after_sequence_sync_and_before_done(self) -> None:
+        order = mock.MagicMock()
+        copy_result = mock.MagicMock(filtered_rows=0)
+        verification = mock.MagicMock(ok=True)
+
+        patches = {
+            "_open_sqlite_readonly": mock.MagicMock(),
+            "_check_sqlite_migrations": mock.MagicMock(return_value=[]),
+            "_check_sqlite_schema": mock.MagicMock(),
+            "_try_load_sqlite_vec": mock.MagicMock(return_value=False),
+            "FrigatePostgresDatabase": mock.MagicMock(),
+            "_acquire_advisory_lock": mock.MagicMock(),
+            "_release_advisory_lock": mock.MagicMock(),
+            "ensure_vector_extension": mock.MagicMock(return_value=True),
+            "check_collation": mock.MagicMock(return_value=True),
+            "frigate_tables_exist": mock.MagicMock(return_value=True),
+            "apply_functions": mock.MagicMock(),
+            "run_pg_migrations": mock.MagicMock(),
+            "_ensure_state_table": mock.MagicMock(),
+            "_has_migration_state": mock.MagicMock(return_value=True),
+            "_copy_relational_table": mock.MagicMock(return_value=copy_result),
+            "_sqlite_table_exists": mock.MagicMock(return_value=False),
+        }
+        for name in (
+            "_set_import_status",
+            "_sync_sequences",
+            "_vacuum_analyze_tables",
+            "_verify_relational_table",
+        ):
+            patches[name] = getattr(order, name)
+        order._verify_relational_table.return_value = verification
+
+        with mock.patch.multiple(migrate_tool, **patches):
+            migrate_sqlite_to_postgres("frigate.db", "postgresql://u@h/db", verify=True)
+
+        calls = [c[0] for c in order.mock_calls]
+        statuses = [c for c in order.mock_calls if c[0] == "_set_import_status"]
+        self.assertEqual([c.args[1] for c in statuses], ["running", "done"])
+        sync = calls.index("_sync_sequences")
+        vacuum = calls.index("_vacuum_analyze_tables")
+        verify = calls.index("_verify_relational_table")
+        done = len(calls) - 1 - calls[::-1].index("_set_import_status")
+        self.assertLess(sync, vacuum)
+        self.assertLess(vacuum, verify)
+        self.assertLess(verify, done)
+        pg_db = patches["FrigatePostgresDatabase"].return_value
+        order._vacuum_analyze_tables.assert_called_once_with(
+            pg_db, pg_db.connection.return_value
+        )
+
+
 @unittest.skipUnless(PG_TEST_URL, "FRIGATE_TEST_DB_URL is not set")
 class TestMigrationEndToEnd(unittest.TestCase):
     """Real PostgreSQL 16 + pgvector end-to-end migration and GROUP BY tests."""

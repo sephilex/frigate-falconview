@@ -7,19 +7,35 @@ used to connect, and drops it afterwards. Without the variable every test is
 skipped.
 """
 
+import asyncio
 import datetime
 import gc
+import json
+import logging
 import os
 import sqlite3
+import tempfile
 import threading
+import time
 import unittest
 import uuid
 from array import array
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from peewee import fn
 from playhouse import sqlite_ext
 
+from frigate.api.defs.query.recordings_query_parameters import (
+    MediaRecordingsSummaryQueryParams,
+)
+from frigate.api.defs.query.review_query_parameters import ReviewSummaryQueryParams
+from frigate.api.record import (
+    _recording_days_query,
+    all_recordings_summary,
+    recordings_summary,
+)
+from frigate.api.review import review_summary
 from frigate.config.database import DatabaseConfig, PostgresPoolConfig
 from frigate.db.factory import DbRole, create_database
 from frigate.db.fields import JSONField
@@ -30,6 +46,7 @@ from frigate.db.pg_schema.schema import (
     check_collation,
 )
 from frigate.db.postgres import FrigatePostgresDatabase
+from frigate.db.tools.migrate_sqlite_to_pg import migrate_sqlite_to_postgres
 from frigate.models import (
     Event,
     Export,
@@ -44,10 +61,24 @@ from frigate.models import (
     User,
     UserReviewStatus,
 )
+from frigate.test.http_api.test_http_media import (
+    DELETED_CAMERA,
+    SUB_MILLISECOND_CAMERA,
+    SUMMARY_ALLOWED_CAMERAS,
+    SUMMARY_TIMEZONES,
+    oracle_all_recordings_summary,
+    oracle_recordings_summary,
+    sub_millisecond_rows,
+    summary_camera_lists,
+    summary_fixture,
+)
 
 TEST_DB_URL = os.environ.get("FRIGATE_TEST_DB_URL")
 
-PG_MIGRATIONS = ("001_relax_varchar_and_defaults",)
+PG_MIGRATIONS = (
+    "001_relax_varchar_and_defaults",
+    "002_recordings_summary_covering",
+)
 
 MODELS = [
     Event,
@@ -1184,3 +1215,471 @@ class TestPostgresReviewFixes(PostgresTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# the shims with an EXCEPTION block, and the SQL wrappers that call them
+PARALLEL_UNSAFE_FUNCTIONS = (
+    "frigate_apply_modifiers(timestamp without time zone, text[])",
+    "frigate_time_value(text, text[])",
+    "frigate_glob(text, text)",
+    "frigate_regexp(text, text)",
+    "datetime(double precision, text[])",
+    "datetime(text, text[])",
+    "strftime(text, text, text[])",
+    "strftime(text, double precision, text[])",
+)
+PARALLEL_SAFE_FUNCTIONS = (
+    "frigate_json_path(text)",
+    "json_extract(jsonb, text)",
+    "json_extract(json, text)",
+    "frigate_strftime(text, timestamp without time zone)",
+    "frigate_glob_to_regex(text)",
+)
+
+COVERING_INDEX = "recordings_camera_start_time_covering"
+LEGACY_SUMMARY_INDEX = "recordings_api_recordings_summary"
+
+
+def _response_json(response: Any) -> Any:
+    return json.loads(response.body)
+
+
+def _summary_outputs() -> dict[str, Any]:
+    """Run both recordings summary endpoints for every fixture combination."""
+    outputs: dict[str, Any] = {}
+    for timezone in SUMMARY_TIMEZONES:
+        for cameras, _camera_list in summary_camera_lists():
+            outputs[f"all:{timezone}:{cameras}"] = _response_json(
+                all_recordings_summary(
+                    None,
+                    MediaRecordingsSummaryQueryParams(
+                        timezone=timezone, cameras=cameras
+                    ),
+                    list(SUMMARY_ALLOWED_CAMERAS),
+                )
+            )
+        # every present camera allowed, so the global seek runs
+        outputs[f"all:{timezone}:global"] = _response_json(
+            all_recordings_summary(
+                None,
+                MediaRecordingsSummaryQueryParams(timezone=timezone, cameras="all"),
+                [*SUMMARY_ALLOWED_CAMERAS, DELETED_CAMERA],
+            )
+        )
+        for camera in SUMMARY_ALLOWED_CAMERAS:
+            outputs[f"camera:{timezone}:{camera}"] = _response_json(
+                recordings_summary(camera, timezone)
+            )
+    return outputs
+
+
+def _insert_summary_fixture() -> None:
+    recordings, events = summary_fixture()
+    Recordings.insert_many(recordings).execute()
+    Event.insert_many(events).execute()
+
+
+@unittest.skipUnless(TEST_DB_URL, "FRIGATE_TEST_DB_URL is not set")
+class TestPostgresRecordingsSummary(PostgresTestCase):
+    """Recordings summary queries, parallel safety, and migration 002."""
+
+    def _scalar(self, db: Any, sql: str, params: tuple = ()) -> Any:
+        row = db.execute_sql(sql, params).fetchone()
+        return row[0] if row else None
+
+    def _index_state(self, db: Any, name: str) -> tuple[int, bool] | None:
+        row = db.execute_sql(
+            "SELECT i.indexrelid::bigint, i.indisvalid FROM pg_index AS i "
+            "JOIN pg_class AS c ON c.oid = i.indexrelid "
+            "WHERE c.relname = %s AND c.relnamespace = current_schema()::regnamespace",
+            (name,),
+        ).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def _reloptions(self, db: Any, table: str) -> list[str]:
+        return list(
+            self._scalar(
+                db,
+                "SELECT reloptions FROM pg_class WHERE oid = to_regclass(%s)",
+                (table,),
+            )
+            or []
+        )
+
+    def _assert_current_schema(self, db: Any) -> None:
+        state = self._index_state(db, COVERING_INDEX)
+        self.assertIsNotNone(state)
+        self.assertTrue(state[1])
+        self.assertIsNone(self._index_state(db, LEGACY_SUMMARY_INDEX))
+        definition = self._scalar(
+            db, "SELECT pg_get_indexdef(to_regclass(%s))", (COVERING_INDEX,)
+        )
+        self.assertIn(
+            "(camera, start_time) INCLUDE (end_time, duration, motion, objects)",
+            definition,
+        )
+        for table in ("recordings", "timeline"):
+            self.assertIn(
+                "autovacuum_vacuum_insert_scale_factor=0.01",
+                self._reloptions(db, table),
+            )
+
+    def _capture_sql(self) -> list[tuple[str, Any]]:
+        """Collect the (sql, params) peewee logs at debug level."""
+        captured: list[tuple[str, Any]] = []
+
+        class Handler(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if isinstance(record.msg, tuple):
+                    captured.append(record.msg)
+
+        peewee_logger = logging.getLogger("peewee")
+        handler = Handler(level=logging.DEBUG)
+        previous_level = peewee_logger.level
+        peewee_logger.addHandler(handler)
+        peewee_logger.setLevel(logging.DEBUG)
+
+        def restore() -> None:
+            peewee_logger.removeHandler(handler)
+            peewee_logger.setLevel(previous_level)
+
+        self.addCleanup(restore)
+        return captured
+
+    # function parallel safety
+
+    def test_function_parallel_labels(self):
+        for signature, expected in [
+            *((sig, "u") for sig in PARALLEL_UNSAFE_FUNCTIONS),
+            *((sig, "s") for sig in PARALLEL_SAFE_FUNCTIONS),
+        ]:
+            with self.subTest(function=signature):
+                self.assertEqual(
+                    self._scalar(
+                        self.db,
+                        "SELECT proparallel FROM pg_proc WHERE oid = to_regprocedure(%s)",
+                        (signature,),
+                    ),
+                    expected,
+                )
+
+    def test_endpoints_run_under_forced_parallel_query(self):
+        _insert_summary_fixture()
+        now = datetime.datetime.now().timestamp()
+        for i, start in enumerate((now - 3600, now - 86400 * 3)):
+            ReviewSegment.insert(
+                id=f"review-{i}",
+                camera="front_door",
+                start_time=start,
+                end_time=start + 30,
+                severity="alert",
+                thumb_path="/media/thumb.webp",
+                data={"objects": ["person"], "zones": ["yard"], "detections": []},
+            ).execute()
+
+        def run_everything() -> None:
+            _summary_outputs()
+            for params in (
+                ReviewSummaryQueryParams(timezone="America/New_York"),
+                ReviewSummaryQueryParams(
+                    timezone="Asia/Kathmandu", labels="person", zones="yard"
+                ),
+            ):
+                asyncio.run(
+                    review_summary(
+                        params=params,
+                        current_user={"username": "admin", "role": "admin"},
+                        allowed_cameras=list(SUMMARY_ALLOWED_CAMERAS),
+                    )
+                )
+            self.db.execute_sql(
+                "SELECT count(*) FROM recordings "
+                "WHERE frigate_glob(camera, 'front*') "
+                "OR frigate_regexp(path, '[') OR frigate_glob(path, '[z-a]')"
+            ).fetchone()
+
+        def force_parallel() -> None:
+            for setting in (
+                "SET LOCAL debug_parallel_query = regress",
+                "SET LOCAL parallel_setup_cost = 0",
+                "SET LOCAL parallel_tuple_cost = 0",
+                "SET LOCAL min_parallel_table_scan_size = 0",
+                "SET LOCAL min_parallel_index_scan_size = 0",
+            ):
+                self.db.execute_sql(setting)
+
+        with self.db.atomic() as txn:
+            force_parallel()
+            run_everything()
+            txn.rollback()
+
+    # recordings summary parity
+
+    def test_summary_endpoints_match_sqlite(self):
+        _insert_summary_fixture()
+        postgres = _summary_outputs()
+
+        # the reference query, compiled for PostgreSQL by pg_compat
+        for timezone in SUMMARY_TIMEZONES:
+            for cameras, camera_list in summary_camera_lists():
+                self.assertEqual(
+                    postgres[f"all:{timezone}:{cameras}"],
+                    oracle_all_recordings_summary(camera_list, timezone),
+                )
+            for camera in SUMMARY_ALLOWED_CAMERAS:
+                self.assertEqual(
+                    postgres[f"camera:{timezone}:{camera}"],
+                    oracle_recordings_summary(camera, timezone),
+                )
+
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        sqlite_db = sqlite_ext.SqliteExtDatabase(os.path.join(tmpdir.name, "s.db"))
+        self.addCleanup(sqlite_db.close)
+        with sqlite_db.bind_ctx([Event, Recordings]):
+            sqlite_db.create_tables([Event, Recordings])
+            _insert_summary_fixture()
+            sqlite = _summary_outputs()
+
+        self.assertEqual(postgres.keys(), sqlite.keys())
+        for key in postgres:
+            with self.subTest(key=key):
+                self.assertEqual(postgres[key], sqlite[key])
+        self.assertTrue(any(postgres.values()))
+
+    def _seed_plan_rows(self) -> None:
+        rows = [
+            {
+                "id": f"plan-{camera}-{i}",
+                "path": f"/media/{camera}/{i}.mp4",
+                "camera": camera,
+                "start_time": 1_700_000_000.0 + i * 10,
+                "end_time": 1_700_000_010.0 + i * 10,
+                "duration": 10,
+                "motion": i % 5,
+                "objects": i % 3,
+                "segment_size": 1.0,
+            }
+            for camera in ("front_door", "back_door", "side", "garage")
+            for i in range(5000)
+        ]
+        for start in range(0, len(rows), 2000):
+            Recordings.insert_many(rows[start : start + 2000]).execute()
+        self.db.execute_sql('VACUUM (ANALYZE) "recordings"')
+
+    def _recordings_summary_sql(self) -> list[tuple[str, Any]]:
+        """Run recordings_summary and return its hourly recordings queries."""
+        captured = self._capture_sql()
+        recordings_summary("front_door", "America/New_York")
+        summary_sql = [
+            (sql, params)
+            for sql, params in captured
+            if 'FROM "recordings"' in sql and "SUM" in sql
+        ]
+        self.assertTrue(summary_sql)
+        return summary_sql
+
+    def test_recordings_summary_uses_the_covering_index(self):
+        self._seed_plan_rows()
+
+        for sql, params in self._recordings_summary_sql():
+            plan = "\n".join(
+                row[0]
+                for row in self.db.execute_sql(f"EXPLAIN {sql}", params).fetchall()
+            )
+            self.assertIn(f"Index Only Scan using {COVERING_INDEX}", plan, plan)
+            self.assertNotIn("Seq Scan", plan, plan)
+
+        # the per camera day jump seeks the same index
+        sql, params = _recording_days_query(
+            self.db, ["front_door", "back_door"], 1.7e9, 1.8e9, -18000
+        )
+        plan = "\n".join(
+            row[0] for row in self.db.execute_sql(f"EXPLAIN {sql}", params).fetchall()
+        )
+        self.assertIn("Index Only Scan", plan, plan)
+        self.assertNotIn("Seq Scan", plan, plan)
+
+    def test_recordings_summary_can_use_a_parallel_plan(self):
+        self._seed_plan_rows()
+        summary_sql = self._recordings_summary_sql()
+
+        for sql, _params in summary_sql:
+            # no shim function is left in the query, the hour labels are
+            # formatted in Python
+            self.assertNotIn("strftime", sql)
+            self.assertNotIn("datetime", sql)
+
+        with self.db.atomic() as txn:
+            for setting in (
+                "SET LOCAL parallel_setup_cost = 0",
+                "SET LOCAL parallel_tuple_cost = 0",
+                "SET LOCAL min_parallel_table_scan_size = 0",
+                "SET LOCAL min_parallel_index_scan_size = 0",
+                "SET LOCAL max_parallel_workers_per_gather = 2",
+            ):
+                self.db.execute_sql(setting)
+
+            for sql, params in summary_sql:
+                plan = "\n".join(
+                    row[0]
+                    for row in self.db.execute_sql(f"EXPLAIN {sql}", params).fetchall()
+                )
+                self.assertRegex(plan, r"Gather( Merge)?", plan)
+                self.assertIn(
+                    f"Parallel Index Only Scan using {COVERING_INDEX}", plan, plan
+                )
+                # and it runs, with the leader and workers in parallel mode
+                self.db.execute_sql(sql, params).fetchall()
+            txn.rollback()
+
+    def test_sub_millisecond_hour_labels_match_sqlite(self):
+        Recordings.insert_many(sub_millisecond_rows()).execute()
+        timezones = ("America/St_Johns", "utc", "Asia/Kathmandu")
+        postgres = {
+            tz: _response_json(recordings_summary(SUB_MILLISECOND_CAMERA, tz))
+            for tz in timezones
+        }
+
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        sqlite_db = sqlite_ext.SqliteExtDatabase(os.path.join(tmpdir.name, "s.db"))
+        self.addCleanup(sqlite_db.close)
+        with sqlite_db.bind_ctx([Event, Recordings]):
+            sqlite_db.create_tables([Event, Recordings])
+            Recordings.insert_many(sub_millisecond_rows()).execute()
+            for tz in timezones:
+                with self.subTest(timezone=tz):
+                    sqlite = _response_json(
+                        recordings_summary(SUB_MILLISECOND_CAMERA, tz)
+                    )
+                    self.assertEqual(postgres[tz], sqlite)
+                    # the SQLite reference query, strftime(datetime(...))
+                    self.assertEqual(
+                        sqlite, oracle_recordings_summary(SUB_MILLISECOND_CAMERA, tz)
+                    )
+
+    # migration 002
+
+    def test_migration_002_is_a_no_op_on_the_current_baseline(self):
+        self._assert_current_schema(self.db)
+        cfg = self._scratch_database()
+        run_migrations(cfg)
+        fresh = create_database(cfg, DbRole.TOOL)
+        self.addCleanup(fresh.stop)
+        before = self._index_state(fresh, COVERING_INDEX)
+
+        fresh.execute_sql(
+            "DELETE FROM migratehistory WHERE name = %s", (PG_MIGRATIONS[1],)
+        )
+        run_migrations(cfg)
+
+        self._assert_current_schema(fresh)
+        self.assertEqual(self._index_state(fresh, COVERING_INDEX), before)
+
+    def test_migration_002_upgrades_an_old_baseline(self):
+        cfg = self._scratch_database()
+        run_migrations(cfg)
+        legacy = create_database(cfg, DbRole.TOOL)
+        self.addCleanup(legacy.stop)
+
+        legacy.execute_sql(f'DROP INDEX "{COVERING_INDEX}"')
+        legacy.execute_sql(
+            f'CREATE INDEX "{LEGACY_SUMMARY_INDEX}" ON "recordings" '
+            '("camera", "start_time" DESC, "duration", "motion", "objects")'
+        )
+        for table in ("recordings", "timeline"):
+            legacy.execute_sql(
+                f'ALTER TABLE "{table}" RESET (autovacuum_vacuum_insert_scale_factor)'
+            )
+        legacy.execute_sql(
+            "DELETE FROM migratehistory WHERE name = %s", (PG_MIGRATIONS[1],)
+        )
+
+        run_migrations(cfg)
+        run_migrations(cfg)
+
+        self._assert_current_schema(legacy)
+        names = [
+            row[0]
+            for row in legacy.execute_sql("SELECT name FROM migratehistory").fetchall()
+        ]
+        self.assertEqual(names.count(PG_MIGRATIONS[1]), 1)
+
+    def test_migration_002_rebuilds_an_invalid_index(self):
+        cfg = self._scratch_database()
+        run_migrations(cfg)
+        legacy = create_database(cfg, DbRole.TOOL)
+        self.addCleanup(legacy.stop)
+
+        # what an interrupted CREATE INDEX CONCURRENTLY leaves behind
+        legacy.execute_sql(
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass(%s)",
+            (COVERING_INDEX,),
+        )
+        invalid = self._index_state(legacy, COVERING_INDEX)
+        self.assertFalse(invalid[1])
+        legacy.execute_sql(
+            "DELETE FROM migratehistory WHERE name = %s", (PG_MIGRATIONS[1],)
+        )
+
+        run_migrations(cfg)
+
+        rebuilt = self._index_state(legacy, COVERING_INDEX)
+        self.assertTrue(rebuilt[1])
+        self.assertNotEqual(rebuilt[0], invalid[0])
+
+    # SQLite import
+
+    def test_import_leaves_recordings_all_visible(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        sqlite_path = os.path.join(tmpdir.name, "frigate.db")
+        run_migrations(DatabaseConfig(path=sqlite_path))
+        # the upstream SQLite migrations swap in the stock JSONField and bind
+        # the models they touch to the SQLite database
+        _restore_frigate_json_fields()
+        self.db.bind(MODELS)
+
+        source = sqlite3.connect(sqlite_path)
+        try:
+            source.executemany(
+                "INSERT INTO recordings (id, camera, path, start_time, end_time, "
+                "duration, motion, objects, segment_size) "
+                "VALUES (?, ?, ?, ?, ?, 10, 1, 0, 1.0)",
+                [
+                    (
+                        f"vis-{i}",
+                        f"cam{i % 3}",
+                        f"/media/vis/{i}.mp4",
+                        1_700_000_000.0 + i * 10,
+                        1_700_000_010.0 + i * 10,
+                    )
+                    for i in range(20000)
+                ],
+            )
+            source.commit()
+        finally:
+            source.close()
+
+        cfg = self._scratch_database()
+        t0 = time.monotonic()
+        migrate_sqlite_to_postgres(sqlite_path, cfg.url, verify=True)
+        self.assertLess(time.monotonic() - t0, 300)
+
+        target = create_database(cfg, DbRole.TOOL)
+        self.addCleanup(target.stop)
+        relpages, relallvisible = target.execute_sql(
+            "SELECT relpages, relallvisible FROM pg_class "
+            "WHERE oid = 'recordings'::regclass"
+        ).fetchone()
+        self.assertGreater(relpages, 0)
+        self.assertGreaterEqual(relallvisible / relpages, 0.99)
+        self.assertEqual(
+            self._scalar(
+                target,
+                "SELECT status FROM frigate_migration_state WHERE table_name = %s",
+                (IMPORT_SENTINEL,),
+            ),
+            "done",
+        )
