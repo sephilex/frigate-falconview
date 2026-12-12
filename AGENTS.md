@@ -11,6 +11,15 @@ Frigate NVR is a realtime object detection system for IP cameras that uses:
 - **Architecture**: Multiprocessing design with ZMQ and MQTT communication
 - **Focus**: Minimal resource usage with maximum performance
 
+## Upstream API Compatibility
+
+All HTTP, WebSocket, and MQTT APIs must remain 100% compatible with upstream Frigate NVR so the web UI, Home Assistant integration, and third-party clients work without modification:
+
+- Never remove, rename, or change the URL paths, HTTP methods, authentication requirements, or status-code semantics of upstream endpoints.
+- Never remove, rename, or change the types or semantics of existing request query/body parameters or response JSON fields.
+- Any FalconView extensions (such as new optional query parameters, additive response fields, or new endpoints) must be strictly backwards-compatible with upstream clients and preserve upstream behavior by default.
+- SQLite and PostgreSQL backends must return identical API responses and error behavior for every endpoint.
+
 ## Code Review Guidelines
 
 When reviewing code, do NOT comment on:
