@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- iPhone Safari offers the native app by itself. -->
+    <meta name="apple-itunes-app" content="app-id=6818516011" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      /* Synchronous on purpose: applies a manual theme before the first paint. */
+      (function () {
+        var t = new URLSearchParams(location.search).get("theme");
+        try {
+          t = t || localStorage.getItem("fv-theme");
+        } catch (e) {}
+        if (t === "dark" || t === "light") document.querySelector('meta[name="color-scheme"]').content = t;
+      })();
+    </script>
+    <meta name="theme-color" content="#0b0d10" />
+    <title>FalconView 原型（示例数据）</title>
+    <link rel="icon" href="assets/falcon.png" media="(prefers-color-scheme: light)" />
+    <link rel="icon" href="assets/falcon-dark.png" media="(prefers-color-scheme: dark)" />
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/base.css" />
+    <link rel="stylesheet" href="css/components.css" />
+    <link rel="stylesheet" href="css/views.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="live-status" class="sr" role="status"></div>
+    <div id="live-alert" class="sr" role="alert"></div>
+    <noscript>这个原型需要启用 JavaScript。</noscript>
+    <script src="js/icons.js"></script>
+    <script src="js/ui.js"></script>
+    <script src="js/data.js"></script>
+    <script src="js/scene.js"></script>
+    <script src="js/schema.js"></script>
+    <script src="js/live.js"></script>
+    <script src="js/timeline.js"></script>
+    <script src="js/playback.js"></script>
+    <script src="js/review.js"></script>
+    <script src="js/search.js"></script>
+    <script src="js/exports.js"></script>
+    <script src="js/library.js"></script>
+    <script src="js/alerts.js"></script>
+    <script src="js/system.js"></script>
+    <script src="js/settings.js"></script>
+    <script src="js/workbench.js"></script>
+    <script src="js/gallery.js"></script>
+    <script src="js/app.js"></script>
+  </body>
+</html>

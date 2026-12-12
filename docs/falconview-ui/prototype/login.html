@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <!-- iPhone Safari offers the native app by itself. -->
+    <meta name="apple-itunes-app" content="app-id=6818516011" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (function () {
+        var t = new URLSearchParams(location.search).get("theme");
+        try {
+          t = t || localStorage.getItem("fv-theme");
+        } catch (e) {}
+        if (t === "dark" || t === "light") document.querySelector('meta[name="color-scheme"]').content = t;
+      })();
+    </script>
+    <title>登录 | FalconView 原型（示例数据）</title>
+    <link rel="icon" href="assets/falcon.png" media="(prefers-color-scheme: light)" />
+    <link rel="icon" href="assets/falcon-dark.png" media="(prefers-color-scheme: dark)" />
+    <link rel="stylesheet" href="css/tokens.css" />
+    <link rel="stylesheet" href="css/base.css" />
+    <link rel="stylesheet" href="css/components.css" />
+    <style>
+      main {
+        display: grid;
+        place-items: center;
+        min-height: 100dvh;
+        padding: 24px 16px 72px;
+      }
+      .box {
+        display: grid;
+        gap: 24px;
+        width: min(400px, 100%);
+      }
+      .head {
+        display: grid;
+        justify-items: center;
+        gap: 12px;
+        text-align: center;
+      }
+      form {
+        display: grid;
+        gap: 16px;
+        padding: 24px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="box">
+        <div class="head">
+          <span id="logo"></span>
+          <h1>登录 FalconView</h1>
+        </div>
+        <form id="form" class="panel" novalidate>
+          <div class="field">
+            <label for="user">用户名</label>
+            <input class="input" id="user" autocomplete="off" autocapitalize="off" spellcheck="false" />
+            <div class="err" id="user-err" role="alert" hidden></div>
+          </div>
+          <div class="field">
+            <label for="pass">密码</label>
+            <input class="input" id="pass" type="password" autocomplete="off" />
+            <div class="err" id="pass-err" role="alert" hidden></div>
+          </div>
+          <div id="msg" role="alert"></div>
+          <button type="submit" class="btn primary lg">登录</button>
+        </form>
+        <div class="note">
+          <span id="flask"></span>
+          <div class="grow">
+            演示登录：用户名填写 admin 或 viewer，密码任意。填写其他用户名可以看到失败提示。请勿输入真实密码，内容不会发送或保存。
+          </div>
+        </div>
+      </div>
+    </main>
+    <span class="sample corner">示例数据</span>
+    <div id="live-status" class="sr" role="status"></div>
+    <div id="live-alert" class="sr" role="alert"></div>
+    <script src="js/icons.js"></script>
+    <script src="js/ui.js"></script>
+    <script>
+      (() => {
+        const { $, ic } = FV;
+        $("#logo").innerHTML = FV.logo(72);
+        $("#flask").innerHTML = ic("flask-conical");
+        $("#form").addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const u = $("#user").value.trim();
+          const p = $("#pass").value;
+          $("#msg").innerHTML = "";
+          if (!p) FV.setErr("pass", "请填写密码");
+          if (!u) FV.setErr("user", "请填写用户名");
+          if (!u || !p) return $(!u ? "#user" : "#pass").focus();
+          const done = FV.busy($("#form button"), "登录中");
+          await FV.wait(600);
+          done();
+          $("#pass").value = "";
+          if (!["admin", "viewer"].includes(u)) {
+            $("#msg").innerHTML = `<div class="note danger">${ic("circle-alert")}<span>用户名或密码不正确。多次失败后需要等待一段时间再试。</span></div>`;
+            return $("#pass").focus();
+          }
+          try {
+            const s = JSON.parse(sessionStorage.getItem("fv-demo") || "{}");
+            sessionStorage.setItem("fv-demo", JSON.stringify({ ...s, role: u, safe: false }));
+          } catch {
+            /* Storage can be blocked: the prototype then opens as admin. */
+          }
+          location.href = "index.html#/live";
+        });
+        $("#user").focus();
+      })();
+    </script>
+  </body>
+</html>
