@@ -1264,6 +1264,13 @@ async def delete_camera(
             # toggles for the surviving cameras, same as /api/config/set
             swap_runtime_config(request.app, config)
 
+            # the removal applies without a restart, only the file baseline
+            # moves so this write isn't reported as an outside edit
+            restart_state = getattr(request.app, "restart_state", None)
+
+            if restart_state is not None:
+                restart_state.update_known_config_fingerprint(old_raw_config)
+
             # drop the deleted camera's persisted overrides so a camera later
             # added under the same name doesn't inherit them
             if request.app.dispatcher is not None:

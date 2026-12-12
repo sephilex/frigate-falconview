@@ -245,6 +245,30 @@ class EmbeddingsContext:
     def reindex_embeddings(self) -> dict[str, Any]:
         return self.requestor.send_data(EmbeddingsRequestEnum.reindex.value, {})
 
+    def get_text_model_status(self) -> dict[str, Any] | None:
+        """Ask the embeddings process for the semantic text model status.
+
+        Returns:
+            The status dict, or None when the process is busy or replied with
+            something unexpected
+        """
+        data = self.requestor.send_data(
+            EmbeddingsRequestEnum.get_text_model_status.value, {}
+        )
+        return data if isinstance(data, dict) else None
+
+    def unload_text_model(self) -> dict[str, Any] | None:
+        """Ask the embeddings process to unload the semantic text model now.
+
+        Returns:
+            The result dict, or None when the process is busy or replied with
+            something unexpected
+        """
+        data = self.requestor.send_data(
+            EmbeddingsRequestEnum.unload_text_model.value, {}
+        )
+        return data if isinstance(data, dict) else None
+
     def start_classification_training(self, model_name: str) -> dict[str, Any]:
         threading.Thread(
             target=kickoff_model_training,

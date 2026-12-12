@@ -39,6 +39,7 @@ __all__ = [
     "checkpoint_wal_if_needed",
     "guard_sqlite_import",
     "initialize_database",
+    "read_last_vacuum_at",
     "resume_incomplete_import",
     "run_migrations",
     "sqlite_database_has_data",
@@ -355,6 +356,19 @@ def _read_last_vacuum(state_path: str) -> float | None:
             return round(float(f.readline()))
     except (OSError, ValueError):
         return 0
+
+
+def read_last_vacuum_at(config_dir: str = CONFIG_DIR) -> float | None:
+    """Return when VACUUM last ran on the SQLite database.
+
+    Args:
+        config_dir: Directory holding the .vacuum state file
+
+    Returns:
+        The UTC timestamp, None if it never ran or the state file is unreadable
+    """
+    last_vacuum = _read_last_vacuum(os.path.join(config_dir, VACUUM_STATE_FILE))
+    return float(last_vacuum) if last_vacuum else None
 
 
 def _freelist_ratio(db: SqliteExtDatabase) -> float:

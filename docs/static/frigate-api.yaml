@@ -7225,6 +7225,64 @@ paths:
       security:
         - frigateAdminAuth: []
       x-required-role: admin
+  /falconview/system/restart-state:
+    get:
+      tags:
+        - FalconView
+      summary: Pending restart state
+      description: |-
+        **Access:** Admin role required.
+
+        Config changes saved since startup that wait for a restart, and whether the config file was edited outside the API.
+      operationId: get_restart_state_falconview_system_restart_state_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+  /falconview/system/telemetry:
+    get:
+      tags:
+        - FalconView
+      summary: System telemetry
+      description: |-
+        **Access:** Admin role required.
+
+        Restart state, database, storage, memory and detector telemetry. The structure is the same for SQLite and PostgreSQL, values that are unavailable are null.
+      operationId: get_system_telemetry_falconview_system_telemetry_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+  /falconview/embeddings/text-model/unload:
+    post:
+      tags:
+        - FalconView
+      summary: Unload the semantic search text model
+      description: |-
+        **Access:** Admin role required.
+
+        Release the semantic search text model now. It loads again on the next text search. Always answers 200, success is false when the model can't be unloaded.
+      operationId: 
+        unload_text_model_falconview_embeddings_text_model_unload_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
 components:
   schemas:
     AppConfigSetBody:

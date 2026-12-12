@@ -77,6 +77,7 @@ from frigate.util.config import (
     find_config_file,
     redact_credential,
 )
+from frigate.util.restart_state import RestartStateTracker
 from frigate.util.schema import get_config_schema
 from frigate.util.services import (
     Go2rtcStreamIssue,
@@ -599,7 +600,11 @@ def _restricted_go2rtc_response(
 
 
 @router.post("/config/save", dependencies=[Depends(require_role(["admin"]))])
-def config_save(save_option: str, body: Any = Body(media_type="text/plain")):
+def config_save(
+    request: Request,
+    save_option: str,
+    body: Any = Body(media_type="text/plain"),
+):
     new_config = body.decode()
     if not new_config:
         return JSONResponse(
@@ -702,11 +707,18 @@ def config_save(save_option: str, body: Any = Body(media_type="text/plain")):
             status_code=400,
         )
 
+    restart_state = _restart_state(request)
+
+    if restart_state is not None:
+        restart_state.update_known_config_fingerprint(old_raw_config)
+
     if save_option == "restart":
         try:
             restart_frigate()
         except Exception as e:
             logging.error(f"Error restarting Frigate: {e}")
+            # the saved config is still waiting for a restart
+            _record_raw_config_pending(request, restart_state)
             return JSONResponse(
                 content=(
                     {
@@ -727,10 +739,30 @@ def config_save(save_option: str, body: Any = Body(media_type="text/plain")):
             status_code=200,
         )
     else:
+        _record_raw_config_pending(request, restart_state)
         return JSONResponse(
             content=({"success": True, "message": "Config successfully saved."}),
             status_code=200,
         )
+
+
+def _restart_state(request: Request) -> RestartStateTracker | None:
+    """Return the app's restart state tracker, None when it isn't set up."""
+    return getattr(request.app, "restart_state", None)
+
+
+def _record_raw_config_pending(
+    request: Request, restart_state: RestartStateTracker | None
+) -> None:
+    """Record a raw config save from the config editor as waiting for a restart."""
+    if restart_state is None:
+        return
+
+    restart_state.record_pending(
+        ["raw_config"],
+        updated_by=request.headers.get("remote-user"),
+        source="config_save",
+    )
 
 
 DATABASE_URL_KEY = "database.url"
@@ -1130,6 +1162,18 @@ def config_set(request: Request, body: AppConfigSetBody):
                     content=({"success": False, "message": "Error updating config"}),
                     status_code=500,
                 )
+
+            restart_state = _restart_state(request)
+
+            if restart_state is not None:
+                restart_state.update_known_config_fingerprint(old_raw_config)
+
+                if body.requires_restart != 0 and not body.update_topic:
+                    restart_state.record_pending(
+                        updates.keys(),
+                        updated_by=request.headers.get("remote-user"),
+                        source="config_set",
+                    )
 
             # drop runtime overrides for any fields the user just rewrote in
             # yaml so a stale override doesn't silently win after restart

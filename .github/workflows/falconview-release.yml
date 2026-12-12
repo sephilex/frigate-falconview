@@ -248,6 +248,8 @@ jobs:
                 frigate/embeddings/onnx/jina_v2_embedding.py \
                 frigate/data_processing/post/semantic_trigger.py \
                 frigate/util/memory.py \
+                frigate/util/restart_state.py \
+                frigate/api/falconview.py \
                 frigate/object_detection/base.py
             '
       - name: Run FalconView test suite inside built image
@@ -274,7 +276,8 @@ jobs:
             frigate.test.test_config \
             frigate.test.test_detection_runners \
             frigate.test.test_post_processing \
-            frigate.test.test_ws_outbound_filter
+            frigate.test.test_ws_outbound_filter \
+            frigate.test.test_falconview_telemetry
 
   test_container_arm64:
     name: Verify Built Image (arm64)
@@ -311,7 +314,8 @@ jobs:
             frigate.test.test_memory_and_lazy_embeddings \
             frigate.test.test_query_perf_and_affinity \
             frigate.test.test_storage \
-            frigate.test.test_record_retention
+            frigate.test.test_record_retention \
+            frigate.test.test_falconview_telemetry
 
   publish:
     name: Publish Multi-Arch & RK Tags

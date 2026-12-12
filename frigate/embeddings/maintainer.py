@@ -72,7 +72,12 @@ from frigate.util.builtin import serialize
 from frigate.util.file import get_event_thumbnail_bytes
 from frigate.util.image import SharedMemoryFrameManager
 
-from .embeddings import Embeddings
+from .embeddings import (
+    TEXT_MODEL_SEMANTIC_SEARCH_DISABLED,
+    Embeddings,
+    text_model_status,
+    text_model_unload_result,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -464,6 +469,23 @@ class EmbeddingMaintainer(threading.Thread):
 
         def _handle_request(topic: str, data: dict[str, Any]) -> str:
             try:
+                # the text model topics answer even with semantic search off,
+                # so the API always gets a structured status
+                if topic == EmbeddingsRequestEnum.get_text_model_status.value:
+                    if self.embeddings is None:
+                        return text_model_status(
+                            False, None, None, TEXT_MODEL_SEMANTIC_SEARCH_DISABLED
+                        )
+
+                    return self.embeddings.get_text_model_status()
+                elif topic == EmbeddingsRequestEnum.unload_text_model.value:
+                    if self.embeddings is None:
+                        return text_model_unload_result(
+                            False, None, TEXT_MODEL_SEMANTIC_SEARCH_DISABLED
+                        )
+
+                    return self.embeddings.unload_text_model()
+
                 # First handle the embedding-specific topics when semantic search is enabled
                 if self.config.semantic_search.enabled:
                     if topic == EmbeddingsRequestEnum.embed_description.value:

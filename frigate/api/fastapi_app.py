@@ -28,6 +28,7 @@ from frigate.api import (
     debug_replay,
     event,
     export,
+    falconview,
     media,
     motion_search,
     notification,
@@ -51,6 +52,7 @@ from frigate.genai import GenAIClientManager
 from frigate.ptz.onvif import OnvifController
 from frigate.stats.emitter import StatsEmitter
 from frigate.storage import StorageMaintainer
+from frigate.util.restart_state import RestartStateTracker
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +262,7 @@ def create_fastapi_app(
     app.include_router(motion_search.router)
     app.include_router(record.router)
     app.include_router(debug_replay.router)
+    app.include_router(falconview.router)
 
     if isinstance(database, PooledDatabase):
         install_connection_release(app, database)
@@ -280,6 +283,9 @@ def create_fastapi_app(
     app.dispatcher = dispatcher
     app.profile_manager = profile_manager
     app.config_holder = config_holder
+    app.frigate_database = database
+    # cleared by every restart, which builds a new app and tracker
+    app.restart_state = RestartStateTracker()
 
     if frigate_config.auth.enabled:
         secret = get_jwt_secret()

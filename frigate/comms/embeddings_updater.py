@@ -29,6 +29,8 @@ class EmbeddingsRequestEnum(Enum):
     embed_thumbnail = "embed_thumbnail"
     generate_search = "generate_search"
     reindex = "reindex"
+    get_text_model_status = "get_text_model_status"
+    unload_text_model = "unload_text_model"
     # LPR
     reprocess_plate = "reprocess_plate"
     # Review Descriptions

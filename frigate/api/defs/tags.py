@@ -8,6 +8,7 @@ class Tags(Enum):
     chat = "Chat"
     events = "Events"
     export = "Export"
+    falconview = "FalconView"
     classification = "Classification"
     logs = "Logs"
     media = "Media"
