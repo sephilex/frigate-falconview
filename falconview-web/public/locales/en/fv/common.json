@@ -1,0 +1,38 @@
+{
+  "brand": "FalconView",
+  "nav": {
+    "label": "Main navigation",
+    "home": "Home",
+    "probe": "Live probe"
+  },
+  "actions": {
+    "switchToClassic": "Switch to classic UI",
+    "openProbe": "Open the 9-stream probe",
+    "openInClassic": "Open in classic UI",
+    "backHome": "Back to home"
+  },
+  "home": {
+    "title": "FalconView preview",
+    "intro": "This is the F0 scaffold of the new interface. The classic UI stays available at any time.",
+    "probeTitle": "Liquid Glass performance probe",
+    "probeBody": "Plays 9 live streams in a 3x3 wall and measures dropped frames, long tasks and frame times while glass blur sits on top of the video.",
+    "classicTitle": "Classic UI",
+    "classicBody": "Switching back stores your choice in a cookie, so the entry pages keep opening the classic UI."
+  },
+  "theme": {
+    "legend": "Appearance",
+    "system": "Match system",
+    "systemResolved": "Match system (currently {{scheme}})",
+    "light": "Light",
+    "dark": "Dark",
+    "scheme": {
+      "light": "light",
+      "dark": "dark"
+    }
+  },
+  "notFound": {
+    "title": "Page not available yet",
+    "body": "{{path}} is not part of FalconView yet. It will arrive in a later milestone."
+  },
+  "loading": "Loading"
+}

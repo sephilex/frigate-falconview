@@ -1,0 +1,91 @@
+/*
+  Floating top capsules (docs/falconview-ui/05-liquid-glass-redesign-plan.md
+  section 5.1): the title sits on the content, actions live in glass groups,
+  related buttons share one capsule and glass never stacks on glass.
+*/
+
+.shell {
+  min-block-size: 100dvh;
+}
+
+.topbar {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-3) 0;
+  padding-inline: var(--space-3) var(--space-5);
+  pointer-events: none;
+}
+
+.capsule {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-full);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-edge);
+}
+
+.brand {
+  gap: var(--space-2);
+  padding-inline: var(--space-2) var(--space-4);
+  min-block-size: calc(var(--ctl-h) + 8px);
+  font-weight: 600;
+}
+
+.logo {
+  border-radius: 6px;
+}
+
+.navItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--ctl-h);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+  text-decoration: none;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .navItem:hover {
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  }
+}
+
+.navItem:active {
+  transform: scale(0.98);
+}
+
+.navItemActive {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.main {
+  min-inline-size: 0;
+}
+
+@media (forced-colors: active) {
+  .capsule {
+    border: 1px solid CanvasText;
+  }
+
+  .navItemActive {
+    outline: 2px solid Highlight;
+  }
+}

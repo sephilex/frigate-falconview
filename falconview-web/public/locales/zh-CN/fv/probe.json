@@ -1,0 +1,88 @@
+{
+  "title": "9 路真流探针",
+  "intro": "在当前浏览器中测量直播画面上叠加 Liquid Glass 模糊的真实开销。所有数值都来自本页的浏览器接口。",
+  "controls": {
+    "label": "探针控制",
+    "source": "画面来源",
+    "sourceLive": "真实摄像头",
+    "sourceMock": "模拟预览（仅用于界面检查）",
+    "protocol": "协议",
+    "blur": "视频上的模糊块",
+    "reset": "重新开始测量",
+    "copy": "复制 Markdown 探针报告",
+    "copied": "报告已复制",
+    "copyFailed": "复制失败，报告显示在下方",
+    "blurOptions": {
+      "0": "0 块（纯色基线）",
+      "1": "1 块",
+      "3": "3 块（上限）"
+    }
+  },
+  "status": {
+    "loadingConfig": "正在读取摄像头配置",
+    "configError": "无法读取 /api/config（{{reason}}）。请先在经典版中登录，或切换到模拟预览检查布局。",
+    "noCameras": "/api/config 中没有已启用的摄像头。",
+    "cycled": "{{cameras}} 路摄像头循环复用，填满 {{tiles}} 格。",
+    "mockNotice": "模拟预览：画面来自本地画布，结论不代表真实直播性能。",
+    "tileError": "视频流错误：{{error}}",
+    "connecting": "连接中",
+    "notRestreamed": "以下摄像头未经 go2rtc 转流，MSE 与 WebRTC 可能无法播放：{{cameras}}"
+  },
+  "overlay": {
+    "toolbar": "控件",
+    "timeline": "14:32:07  直播",
+    "tag": "告警"
+  },
+  "hud": {
+    "label": "性能",
+    "elapsed": "测量时长",
+    "droppedRate": "丢帧率",
+    "frames": "帧数（丢帧 / 总数）",
+    "longTasks": "每秒长任务",
+    "longTaskCount": "长任务数",
+    "fps": "帧率（rAF）",
+    "fpsNow": "最近 1 秒",
+    "p95": "帧耗时 p95",
+    "threshold": "目标 {{value}}",
+    "unsupported": "不支持",
+    "notAvailable": "无",
+    "verdict": "结论",
+    "verdictValue": {
+      "pending": "采集中",
+      "pass": "PASS",
+      "fail": "FAIL",
+      "incomplete": "不完整"
+    },
+    "reason": {
+      "warmup": "需要 {{seconds}} 秒数据",
+      "noFrames": "尚无已解码的视频帧",
+      "droppedFrames": "丢帧率达到或超过 1%",
+      "longTasks": "每秒长任务达到或超过 2 次",
+      "longTaskUnsupported": "此浏览器无法报告长任务",
+      "mockSource": "模拟来源，不是真实测量"
+    },
+    "fallbackAdvice": "未达标：关闭视频上的模糊，改用纯色半透明（决策 D8）。"
+  },
+  "report": {
+    "title": "FalconView 9 路真流探针报告",
+    "generated": "生成时间",
+    "userAgent": "浏览器标识",
+    "viewport": "视口",
+    "source": "画面来源",
+    "protocol": "协议",
+    "blur": "模糊块",
+    "blurSupport": "支持 backdrop-filter",
+    "reducedTransparency": "请求降低透明度",
+    "cameras": "摄像头",
+    "tiles": "格数",
+    "duration": "测量时长",
+    "metric": "指标",
+    "value": "数值",
+    "target": "目标",
+    "tileTable": "逐格明细",
+    "tile": "格",
+    "stream": "视频流",
+    "yes": "是",
+    "no": "否"
+  }
+}

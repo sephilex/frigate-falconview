@@ -7,56 +7,73 @@ from typing import Any
 
 from ruamel.yaml import YAML
 
-sys.path.insert(0, "/opt/frigate")
+if "/opt/frigate" not in sys.path and os.path.isdir("/opt/frigate/frigate"):
+    sys.path.insert(0, "/opt/frigate")
+
 from frigate.util.config import find_config_file
 
-sys.path.remove("/opt/frigate")
+VALID_UI_DEFAULTS = ("classic", "fv")
 
-yaml = YAML()
 
-config_file = find_config_file()
+def get_ui_default(raw_value: str | None = None) -> str:
+    """Return the validated default entry UI ('classic' or 'fv')."""
+    candidate = (
+        os.environ.get("FALCONVIEW_UI_DEFAULT", "classic")
+        if raw_value is None
+        else raw_value
+    )
+    normalized = candidate.strip().lower()
+    return normalized if normalized in VALID_UI_DEFAULTS else "classic"
 
-try:
-    with open(config_file) as f:
-        raw_config = f.read()
 
-    if config_file.endswith((".yaml", ".yml")):
-        config: dict[str, Any] = yaml.load(raw_config)
-    elif config_file.endswith(".json"):
-        config: dict[str, Any] = json.loads(raw_config)
-except FileNotFoundError:
+def _extract_port(value: Any) -> Any:
+    if isinstance(value, str):
+        return int(value.split(":")[-1])
+    return value
+
+
+def build_nginx_settings(config_file: str | None = None) -> dict[str, Any]:
+    """Load Frigate network/UI settings and format them for nginx templates."""
+    yaml = YAML()
+    resolved_file = config_file or find_config_file()
     config: dict[str, Any] = {}
 
-tls_config: dict[str, Any] = config.get("tls", {})
-tls_config.setdefault("enabled", True)
+    try:
+        with open(resolved_file) as f:
+            raw_config = f.read()
 
-networking_config: dict[str, Any] = config.get("networking", {})
-ipv6_config: dict[str, Any] = networking_config.get("ipv6", {})
-ipv6_config.setdefault("enabled", False)
+        if resolved_file.endswith((".yaml", ".yml")):
+            loaded = yaml.load(raw_config)
+            if isinstance(loaded, dict):
+                config = loaded
+        elif resolved_file.endswith(".json"):
+            loaded = json.loads(raw_config)
+            if isinstance(loaded, dict):
+                config = loaded
+    except FileNotFoundError:
+        config = {}
 
-listen_config: dict[str, Any] = networking_config.get("listen", {})
-listen_config.setdefault("internal", 5000)
-listen_config.setdefault("external", 8971)
+    tls_config: dict[str, Any] = dict(config.get("tls") or {})
+    tls_config.setdefault("enabled", True)
 
-# handle case where internal port is a string with ip:port
-internal_port = listen_config["internal"]
-if type(internal_port) is str:
-    internal_port = int(internal_port.split(":")[-1])
-listen_config["internal_port"] = internal_port
+    networking_config: dict[str, Any] = config.get("networking") or {}
+    ipv6_config: dict[str, Any] = dict(networking_config.get("ipv6") or {})
+    ipv6_config.setdefault("enabled", False)
 
-# handle case where external port is a string with ip:port
-external_port = listen_config["external"]
-if type(external_port) is str:
-    external_port = int(external_port.split(":")[-1])
-listen_config["external_port"] = external_port
+    listen_config: dict[str, Any] = dict(networking_config.get("listen") or {})
+    listen_config.setdefault("internal", 5000)
+    listen_config.setdefault("external", 8971)
+    listen_config["internal_port"] = _extract_port(listen_config["internal"])
+    listen_config["external_port"] = _extract_port(listen_config["external"])
 
-base_path = os.environ.get("FRIGATE_BASE_PATH", "")
+    return {
+        "tls": tls_config,
+        "ipv6": ipv6_config,
+        "listen": listen_config,
+        "base_path": os.environ.get("FRIGATE_BASE_PATH", ""),
+        "ui_default": get_ui_default(),
+    }
 
-result: dict[str, Any] = {
-    "tls": tls_config,
-    "ipv6": ipv6_config,
-    "listen": listen_config,
-    "base_path": base_path,
-}
 
-print(json.dumps(result))
+if __name__ == "__main__":
+    print(json.dumps(build_nginx_settings()))

@@ -1,0 +1,63 @@
+/**
+ * i18n setup.
+ *
+ * Shared dictionaries (common, objects, config/global, config/cameras, ...)
+ * are the classic UI assets under `${window.baseUrl}locales/`. Namespaces
+ * prefixed with "fv/" belong to FalconView and are served from
+ * `${window.baseUrl}fv/locales/` (falconview-web/public/locales).
+ */
+import i18n from "i18next";
+import HttpBackend from "i18next-http-backend";
+import { initReactI18next } from "react-i18next";
+import { getBasePath } from "@/api/baseUrl";
+
+export const FV_NAMESPACE_PREFIX = "fv/";
+export const FV_LANGUAGES = ["en", "zh-CN"] as const;
+export const DEFAULT_NAMESPACE = "fv/common";
+
+/** Builds the dictionary URL for one language and namespace. */
+export function resolveLoadPath(
+  lng: string,
+  ns: string,
+  basePath: string = getBasePath(),
+): string {
+  const root = ns.startsWith(FV_NAMESPACE_PREFIX)
+    ? `${basePath}fv/locales/`
+    : `${basePath}locales/`;
+  return `${root}${lng}/${ns}.json`;
+}
+
+/** Maps a browser language tag to a language the dictionaries provide. */
+export function pickLanguage(candidates: readonly string[]): string {
+  for (const tag of candidates) {
+    const lower = tag.toLowerCase();
+    if (lower.startsWith("zh")) return "zh-CN";
+    if (lower.startsWith("en")) return "en";
+  }
+  return "en";
+}
+
+export function initI18n() {
+  const lng = pickLanguage(navigator.languages ?? [navigator.language]);
+  document.documentElement.lang = lng;
+
+  return i18n
+    .use(HttpBackend)
+    .use(initReactI18next)
+    .init({
+      lng,
+      fallbackLng: "en",
+      ns: [DEFAULT_NAMESPACE],
+      defaultNS: DEFAULT_NAMESPACE,
+      // Namespaces contain "/" so ":" keeps the default separator usable.
+      nsSeparator: ":",
+      interpolation: { escapeValue: false },
+      backend: {
+        loadPath: (lngs: string[], namespaces: string[]) =>
+          resolveLoadPath(lngs[0], namespaces[0]),
+      },
+      react: { useSuspense: true },
+    });
+}
+
+export default i18n;

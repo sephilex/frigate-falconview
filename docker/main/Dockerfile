@@ -350,6 +350,17 @@ RUN npm run build \
     && mv dist/BASE_PATH/monacoeditorwork/* dist/assets/ \
     && rm -rf dist/BASE_PATH
 
+# FalconView web build
+# Architecture agnostic so multiarch builds skip QEMU emulation.
+FROM --platform=$BUILDPLATFORM node:20 AS fv-web-build
+
+WORKDIR /work
+COPY falconview-web/package.json falconview-web/package-lock.json ./
+RUN npm ci
+
+COPY falconview-web/ ./
+RUN npm run build
+
 # Collect final files in a single layer
 FROM scratch AS rootfs
 
@@ -357,6 +368,7 @@ WORKDIR /opt/frigate/
 COPY frigate frigate/
 COPY migrations migrations/
 COPY --from=web-build /work/dist/ web/
+COPY --from=fv-web-build /work/dist/ web/fv/
 
 # Frigate final container
 FROM deps AS frigate

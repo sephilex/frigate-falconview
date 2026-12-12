@@ -1,0 +1,13 @@
+map $cookie_fv_ui $fv_ui_pref {
+    default {{ if eq .ui_default "fv" }}fv{{ else }}classic{{ end }};
+    fv fv;
+    classic classic;
+}
+
+map "$fv_ui_pref:$uri" $fv_redirect_target {
+    default "";
+    "fv:/" "/";
+    "fv:/index.html" "/";
+    "fv:/review" "/review";
+    "fv:/explore" "/explore";
+}

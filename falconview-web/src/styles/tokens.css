@@ -1,0 +1,390 @@
+/*
+  Semantic tokens, migrated from docs/falconview-ui/prototype/css/tokens.css
+  (values generated from docs/falconview-ui/DESIGN.md sections 2 to 5 and 9).
+  Components must only reference these tokens.
+*/
+/* Fallback path for browsers without light-dark(). */
+:root {
+  color-scheme: light dark;
+  --surface-canvas: #f5f6f8;
+  --surface-1: #ffffff;
+  --surface-2: #eceff3;
+  --surface-3: #e0e5eb;
+  --surface-overlay: #ffffff;
+  --text-primary: #14181f;
+  --text-secondary: #5b6472;
+  --text-disabled: #98a1ae;
+  --border-hairline: #0f172a1a;
+  --border-control: #727b89;
+  --accent: #1d64d8;
+  --accent-hover: #1857c0;
+  --accent-active: #134aa6;
+  --accent-text: #1857c0;
+  --accent-soft: #e4edfb;
+  --on-accent: #ffffff;
+  --status-live: #d2343a;
+  --status-alert: #b26a00;
+  --status-alert-text: #8a5200;
+  --status-alert-soft: #fcf0da;
+  --status-ok: #1e8a50;
+  --status-ok-text: #17693d;
+  --status-ok-soft: #e0f4e9;
+  --status-info: #0a7caf;
+  --status-info-text: #075f87;
+  --status-info-soft: #dff2fb;
+  --status-danger: #d2343a;
+  --status-danger-text: #b4232a;
+  --status-danger-soft: #fce8e8;
+  --danger-fill: #c9343a;
+  --status-attention: #b26a00;
+  --status-attention-text: #8a5200;
+  --status-attention-soft: #fcf0da;
+  --tl-recorded: #858f9e;
+  --tl-motion: #5b6472;
+  --tl-alert: #b26a00;
+  --tl-detection: #0a7caf;
+  --tl-playhead: #1d64d8;
+  --tl-selection: #1d64d826;
+  --heat-1: #d3e3fa;
+  --heat-2: #9dc1f3;
+  --heat-3: #5c93e6;
+  --heat-4: #1d64d8;
+  --backdrop: #14233d66;
+  --shadow-1: 0 4px 12px #14233d14;
+  --shadow-2: 0 16px 40px #14233d29;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface-canvas: #0b0d10;
+    --surface-1: #111419;
+    --surface-2: #181c23;
+    --surface-3: #222832;
+    --surface-overlay: #1b2028;
+    --text-primary: #e8eaed;
+    --text-secondary: #9aa3af;
+    --text-disabled: #5f6875;
+    --border-hairline: #ffffff14;
+    --border-control: #6f7886;
+    --accent: #5e9beb;
+    --accent-hover: #7badef;
+    --accent-active: #478ae1;
+    --accent-text: #97bef2;
+    --accent-soft: #15263d;
+    --on-accent: #0b0d10;
+    --status-live: #e5484d;
+    --status-alert: #f5a524;
+    --status-alert-text: #f5a524;
+    --status-alert-soft: #33260f;
+    --status-ok: #2fb36d;
+    --status-ok-text: #4cc985;
+    --status-ok-soft: #12291d;
+    --status-info: #38bdf8;
+    --status-info-text: #38bdf8;
+    --status-info-soft: #0f2834;
+    --status-danger: #e5484d;
+    --status-danger-text: #ff8a8d;
+    --status-danger-soft: #35181b;
+    --danger-fill: #c9343a;
+    --status-attention: #f5a524;
+    --status-attention-text: #f5a524;
+    --status-attention-soft: #33260f;
+    --tl-recorded: #5c6778;
+    --tl-motion: #8c96a4;
+    --tl-alert: #f5a524;
+    --tl-detection: #38bdf8;
+    --tl-playhead: #5e9beb;
+    --tl-selection: #5e9beb33;
+    --heat-1: #17304f;
+    --heat-2: #1f4a7e;
+    --heat-3: #2c69b3;
+    --heat-4: #5e9beb;
+    --backdrop: #05070aa3;
+    --shadow-1: 0 4px 12px #05070a66;
+    --shadow-2: 0 16px 40px #05070a99;
+  }
+}
+
+/* A manual choice is written to the meta tag and mapped back to the property. */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+  --surface-canvas: #0b0d10;
+  --surface-1: #111419;
+  --surface-2: #181c23;
+  --surface-3: #222832;
+  --surface-overlay: #1b2028;
+  --text-primary: #e8eaed;
+  --text-secondary: #9aa3af;
+  --text-disabled: #5f6875;
+  --border-hairline: #ffffff14;
+  --border-control: #6f7886;
+  --accent: #5e9beb;
+  --accent-hover: #7badef;
+  --accent-active: #478ae1;
+  --accent-text: #97bef2;
+  --accent-soft: #15263d;
+  --on-accent: #0b0d10;
+  --status-live: #e5484d;
+  --status-alert: #f5a524;
+  --status-alert-text: #f5a524;
+  --status-alert-soft: #33260f;
+  --status-ok: #2fb36d;
+  --status-ok-text: #4cc985;
+  --status-ok-soft: #12291d;
+  --status-info: #38bdf8;
+  --status-info-text: #38bdf8;
+  --status-info-soft: #0f2834;
+  --status-danger: #e5484d;
+  --status-danger-text: #ff8a8d;
+  --status-danger-soft: #35181b;
+  --danger-fill: #c9343a;
+  --status-attention: #f5a524;
+  --status-attention-text: #f5a524;
+  --status-attention-soft: #33260f;
+  --tl-recorded: #5c6778;
+  --tl-motion: #8c96a4;
+  --tl-alert: #f5a524;
+  --tl-detection: #38bdf8;
+  --tl-playhead: #5e9beb;
+  --tl-selection: #5e9beb33;
+  --heat-1: #17304f;
+  --heat-2: #1f4a7e;
+  --heat-3: #2c69b3;
+  --heat-4: #5e9beb;
+  --backdrop: #05070aa3;
+  --shadow-1: 0 4px 12px #05070a66;
+  --shadow-2: 0 16px 40px #05070a99;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+  --surface-canvas: #f5f6f8;
+  --surface-1: #ffffff;
+  --surface-2: #eceff3;
+  --surface-3: #e0e5eb;
+  --surface-overlay: #ffffff;
+  --text-primary: #14181f;
+  --text-secondary: #5b6472;
+  --text-disabled: #98a1ae;
+  --border-hairline: #0f172a1a;
+  --border-control: #727b89;
+  --accent: #1d64d8;
+  --accent-hover: #1857c0;
+  --accent-active: #134aa6;
+  --accent-text: #1857c0;
+  --accent-soft: #e4edfb;
+  --on-accent: #ffffff;
+  --status-live: #d2343a;
+  --status-alert: #b26a00;
+  --status-alert-text: #8a5200;
+  --status-alert-soft: #fcf0da;
+  --status-ok: #1e8a50;
+  --status-ok-text: #17693d;
+  --status-ok-soft: #e0f4e9;
+  --status-info: #0a7caf;
+  --status-info-text: #075f87;
+  --status-info-soft: #dff2fb;
+  --status-danger: #d2343a;
+  --status-danger-text: #b4232a;
+  --status-danger-soft: #fce8e8;
+  --danger-fill: #c9343a;
+  --status-attention: #b26a00;
+  --status-attention-text: #8a5200;
+  --status-attention-soft: #fcf0da;
+  --tl-recorded: #858f9e;
+  --tl-motion: #5b6472;
+  --tl-alert: #b26a00;
+  --tl-detection: #0a7caf;
+  --tl-playhead: #1d64d8;
+  --tl-selection: #1d64d826;
+  --heat-1: #d3e3fa;
+  --heat-2: #9dc1f3;
+  --heat-3: #5c93e6;
+  --heat-4: #1d64d8;
+  --backdrop: #14233d66;
+  --shadow-1: 0 4px 12px #14233d14;
+  --shadow-2: 0 16px 40px #14233d29;
+}
+
+@supports (color: light-dark(#fff, #000)) {
+  :root,
+  :root:has(> head > meta[name="color-scheme"][content="dark"]),
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    --surface-canvas: light-dark(#f5f6f8, #0b0d10);
+    --surface-1: light-dark(#ffffff, #111419);
+    --surface-2: light-dark(#eceff3, #181c23);
+    --surface-3: light-dark(#e0e5eb, #222832);
+    --surface-overlay: light-dark(#ffffff, #1b2028);
+    --text-primary: light-dark(#14181f, #e8eaed);
+    --text-secondary: light-dark(#5b6472, #9aa3af);
+    --text-disabled: light-dark(#98a1ae, #5f6875);
+    --border-hairline: light-dark(#0f172a1a, #ffffff14);
+    --border-control: light-dark(#727b89, #6f7886);
+    --accent: light-dark(#1d64d8, #5e9beb);
+    --accent-hover: light-dark(#1857c0, #7badef);
+    --accent-active: light-dark(#134aa6, #478ae1);
+    --accent-text: light-dark(#1857c0, #97bef2);
+    --accent-soft: light-dark(#e4edfb, #15263d);
+    --on-accent: light-dark(#ffffff, #0b0d10);
+    --status-live: light-dark(#d2343a, #e5484d);
+    --status-alert: light-dark(#b26a00, #f5a524);
+    --status-alert-text: light-dark(#8a5200, #f5a524);
+    --status-alert-soft: light-dark(#fcf0da, #33260f);
+    --status-ok: light-dark(#1e8a50, #2fb36d);
+    --status-ok-text: light-dark(#17693d, #4cc985);
+    --status-ok-soft: light-dark(#e0f4e9, #12291d);
+    --status-info: light-dark(#0a7caf, #38bdf8);
+    --status-info-text: light-dark(#075f87, #38bdf8);
+    --status-info-soft: light-dark(#dff2fb, #0f2834);
+    --status-danger: light-dark(#d2343a, #e5484d);
+    --status-danger-text: light-dark(#b4232a, #ff8a8d);
+    --status-danger-soft: light-dark(#fce8e8, #35181b);
+    --danger-fill: light-dark(#c9343a, #c9343a);
+    --status-attention: light-dark(#b26a00, #f5a524);
+    --status-attention-text: light-dark(#8a5200, #f5a524);
+    --status-attention-soft: light-dark(#fcf0da, #33260f);
+    --tl-recorded: light-dark(#858f9e, #5c6778);
+    --tl-motion: light-dark(#5b6472, #8c96a4);
+    --tl-alert: light-dark(#b26a00, #f5a524);
+    --tl-detection: light-dark(#0a7caf, #38bdf8);
+    --tl-playhead: light-dark(#1d64d8, #5e9beb);
+    --tl-selection: light-dark(#1d64d826, #5e9beb33);
+    --heat-1: light-dark(#d3e3fa, #17304f);
+    --heat-2: light-dark(#9dc1f3, #1f4a7e);
+    --heat-3: light-dark(#5c93e6, #2c69b3);
+    --heat-4: light-dark(#1d64d8, #5e9beb);
+    --backdrop: light-dark(#14233d66, #05070aa3);
+    --shadow-1: 0 4px 12px light-dark(#14233d14, #05070a66);
+    --shadow-2: 0 16px 40px light-dark(#14233d29, #05070a99);
+  }
+}
+
+/* Video overlay tokens do not change with the theme. */
+:root {
+  --media-letterbox: #050608;
+  --media-pill: #0b0d10d6;
+  --media-glass: #0b0d1099;
+  --media-glass-icon: #0b0d1075;
+  --media-stale: #0b0d1099;
+  --media-text: #ffffff;
+  --media-live: #ff6b70;
+  --media-alert: #f5a524;
+
+  --font-ui:
+    "Geist", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", system-ui,
+    sans-serif;
+  /* A monospaced fallback sits before the CJK fonts so digits stay aligned while Geist Mono loads. */
+  --font-mono:
+    "Geist Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas,
+    "PingFang SC", "Noto Sans SC", monospace;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-14: 56px;
+
+  --radius-xs: 4px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-full: 999px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --dur-slow: 320ms;
+
+  --ctl-h: 36px;
+  --ctl-h-sm: 32px;
+  --ctl-h-lg: 40px;
+  --nav-w: 208px;
+  --top-h: 64px;
+}
+
+@media (pointer: coarse) {
+  :root {
+    --ctl-h: 44px;
+    --ctl-h-sm: 36px;
+    --ctl-h-lg: 48px;
+  }
+}
+
+@media (max-width: 1199.98px) {
+  :root {
+    --nav-w: 64px;
+  }
+}
+
+/* Glass: navigation, controls and floating layers only. The opacity is set so that
+   text stays at 4.5:1 over pure black or white content, with no help from the blur.
+   Secondary text is allowed on --glass-thick only. */
+:root {
+  --glass-a: 86%;
+  --glass-thick-a: 92%;
+  --glass-blur: blur(24px) saturate(1.6);
+  --glass-media-blur: blur(16px) saturate(1.4);
+  --glass: color-mix(
+    in srgb,
+    var(--surface-overlay) var(--glass-a),
+    transparent
+  );
+  --glass-thick: color-mix(
+    in srgb,
+    var(--surface-overlay) var(--glass-thick-a),
+    transparent
+  );
+  --glass-edge:
+    inset 0 1px 0 color-mix(in srgb, #fff 18%, transparent),
+    inset 0 0 0 1px var(--border-hairline), var(--shadow-1);
+  --media-edge: inset 0 1px 0 #ffffff33, inset 0 0 0 1px #ffffff1f;
+}
+
+@media (prefers-reduced-transparency: reduce),
+  (prefers-contrast: more),
+  (forced-colors: active) {
+  :root {
+    --glass-a: 100%;
+    --glass-thick-a: 100%;
+    --glass-blur: none;
+    --glass-media-blur: none;
+    --media-glass: #0b0d10;
+    --media-glass-icon: #0b0d10;
+  }
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  :root {
+    --glass-a: 100%;
+    --glass-thick-a: 100%;
+    --media-glass: #0b0d10;
+    --media-glass-icon: #0b0d10;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --border-hairline: var(--border-control);
+  }
+}
+
+/* Geist 1.10.0, self-hosted variable fonts. SIL Open Font License, see
+   public/fonts/OFL.txt. The absolute /fonts/ path resolves against the build
+   base, so it is emitted as /BASE_PATH/fv/fonts/ and rewritten by nginx. */
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}

@@ -1,0 +1,46 @@
+/* Content layer pages: opaque cards, no glass (DESIGN.md section 2.7). */
+
+.page {
+  display: grid;
+  gap: var(--space-6);
+  padding-block: var(--space-8);
+  padding-inline: var(--space-3) var(--space-5);
+  max-inline-size: 1200px;
+}
+
+.header {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.lead {
+  color: var(--text-secondary);
+  max-inline-size: 72ch;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: var(--space-4);
+}
+
+.card {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  justify-items: start;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  border: 1px solid var(--border-hairline);
+}
+
+.body {
+  color: var(--text-secondary);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

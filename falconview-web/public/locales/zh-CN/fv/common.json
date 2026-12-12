@@ -1,0 +1,38 @@
+{
+  "brand": "FalconView",
+  "nav": {
+    "label": "主导航",
+    "home": "首页",
+    "probe": "真流探针"
+  },
+  "actions": {
+    "switchToClassic": "切回经典版 UI",
+    "openProbe": "打开 9 路真流探针",
+    "openInClassic": "在经典版中打开",
+    "backHome": "返回首页"
+  },
+  "home": {
+    "title": "FalconView 预览",
+    "intro": "这是新界面的 F0 脚手架。经典版界面随时可用。",
+    "probeTitle": "Liquid Glass 性能探针",
+    "probeBody": "以 3x3 播放 9 路直播，在画面上叠加玻璃模糊，测量丢帧率、长任务与帧耗时。",
+    "classicTitle": "经典版界面",
+    "classicBody": "切回后会把选择写入 Cookie，之后的入口页面都会打开经典版。"
+  },
+  "theme": {
+    "legend": "外观",
+    "system": "跟随系统",
+    "systemResolved": "跟随系统（当前为{{scheme}}）",
+    "light": "浅色",
+    "dark": "深色",
+    "scheme": {
+      "light": "浅色",
+      "dark": "深色"
+    }
+  },
+  "notFound": {
+    "title": "页面尚未提供",
+    "body": "{{path}} 还不属于 FalconView，将在后续里程碑提供。"
+  },
+  "loading": "加载中"
+}

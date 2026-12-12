@@ -1,0 +1,39 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { pickLanguage, resolveLoadPath } from "./index";
+
+describe("dictionary paths", () => {
+  afterEach(() => {
+    delete window.baseUrl;
+  });
+
+  it("loads shared namespaces from the classic locales", () => {
+    expect(resolveLoadPath("en", "common", "/")).toBe(
+      "/locales/en/common.json",
+    );
+    expect(resolveLoadPath("zh-CN", "config/cameras", "/")).toBe(
+      "/locales/zh-CN/config/cameras.json",
+    );
+  });
+
+  it("loads fv namespaces from the FalconView locales", () => {
+    expect(resolveLoadPath("en", "fv/probe", "/")).toBe(
+      "/fv/locales/en/fv/probe.json",
+    );
+  });
+
+  it("follows window.baseUrl by default", () => {
+    window.baseUrl = "/api/hassio_ingress/t/";
+    expect(resolveLoadPath("en", "objects")).toBe(
+      "/api/hassio_ingress/t/locales/en/objects.json",
+    );
+    expect(resolveLoadPath("en", "fv/common")).toBe(
+      "/api/hassio_ingress/t/fv/locales/en/fv/common.json",
+    );
+  });
+
+  it("maps browser languages to the provided dictionaries", () => {
+    expect(pickLanguage(["zh-TW"])).toBe("zh-CN");
+    expect(pickLanguage(["de-DE", "en-US"])).toBe("en");
+    expect(pickLanguage(["fr"])).toBe("en");
+  });
+});
