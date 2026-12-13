@@ -18,6 +18,7 @@ import psutil
 
 from frigate.comms.detections_updater import DetectionSubscriber, DetectionTypeEnum
 from frigate.comms.inter_process import InterProcessRequestor
+from frigate.comms.logger_updater import LoggerConfigSubscriber
 from frigate.comms.recordings_updater import (
     RecordingsDataPublisher,
     RecordingsDataTypeEnum,
@@ -705,92 +706,97 @@ class RecordingMaintainer(threading.Thread):
     def run(self) -> None:
         # Check for new files every 5 seconds
         wait_time = 0.0
-        while not self.stop_event.is_set():
-            time.sleep(wait_time)
+        logger_subscriber = LoggerConfigSubscriber()
+        try:
+            while not self.stop_event.is_set():
+                time.sleep(wait_time)
 
-            if self.stop_event.is_set():
-                break
-
-            run_start = datetime.datetime.now().timestamp()
-
-            # check if there is an updated config
-            self.config_subscriber.check_for_updates()
-
-            stale_frame_count = 0
-            stale_frame_count_threshold = 10
-            # empty the object recordings info queue
-            while True:
-                result = self.detection_subscriber.check_for_update(
-                    timeout=FAST_QUEUE_TIMEOUT
-                )
-
-                if not result:
+                if self.stop_event.is_set():
                     break
 
-                topic, data = result
+                run_start = datetime.datetime.now().timestamp()
 
-                if not topic or not data:
-                    break
+                # check if there is an updated config
+                self.config_subscriber.check_for_updates()
+                logger_subscriber.check_for_updates()
 
-                if topic == DetectionTypeEnum.video.value:
-                    (
-                        camera,
-                        _,
-                        frame_time,
-                        current_tracked_objects,
-                        motion_boxes,
-                        regions,
-                    ) = data
+                stale_frame_count = 0
+                stale_frame_count_threshold = 10
+                # empty the object recordings info queue
+                while True:
+                    result = self.detection_subscriber.check_for_update(
+                        timeout=FAST_QUEUE_TIMEOUT
+                    )
 
-                    if self.config.cameras[camera].record.enabled:
-                        self.object_recordings_info[camera].append(
-                            (
-                                frame_time,
-                                current_tracked_objects,
-                                motion_boxes,
-                                regions,
+                    if not result:
+                        break
+
+                    topic, data = result
+
+                    if not topic or not data:
+                        break
+
+                    if topic == DetectionTypeEnum.video.value:
+                        (
+                            camera,
+                            _,
+                            frame_time,
+                            current_tracked_objects,
+                            motion_boxes,
+                            regions,
+                        ) = data
+
+                        if self.config.cameras[camera].record.enabled:
+                            self.object_recordings_info[camera].append(
+                                (
+                                    frame_time,
+                                    current_tracked_objects,
+                                    motion_boxes,
+                                    regions,
+                                )
                             )
-                        )
-                elif topic == DetectionTypeEnum.audio.value:
-                    (
-                        camera,
-                        frame_time,
-                        dBFS,
-                        audio_detections,
-                    ) = data
+                    elif topic == DetectionTypeEnum.audio.value:
+                        (
+                            camera,
+                            frame_time,
+                            dBFS,
+                            audio_detections,
+                        ) = data
 
-                    if self.config.cameras[camera].record.enabled:
-                        self.audio_recordings_info[camera].append(
-                            (
-                                frame_time,
-                                dBFS,
-                                audio_detections,
+                        if self.config.cameras[camera].record.enabled:
+                            self.audio_recordings_info[camera].append(
+                                (
+                                    frame_time,
+                                    dBFS,
+                                    audio_detections,
+                                )
                             )
-                        )
-                elif (
-                    topic == DetectionTypeEnum.api.value
-                    or topic == DetectionTypeEnum.lpr.value
-                ):
-                    continue
+                    elif (
+                        topic == DetectionTypeEnum.api.value
+                        or topic == DetectionTypeEnum.lpr.value
+                    ):
+                        continue
 
-                if frame_time < run_start - stale_frame_count_threshold:
-                    stale_frame_count += 1
+                    if frame_time < run_start - stale_frame_count_threshold:
+                        stale_frame_count += 1
 
-            if stale_frame_count > 0:
-                logger.debug(f"Found {stale_frame_count} old frames.")
+                if stale_frame_count > 0:
+                    logger.debug(f"Found {stale_frame_count} old frames.")
 
-            try:
-                asyncio.run(self.move_files())
-            except Exception as e:
-                logger.error(
-                    "Error occurred when attempting to maintain recording cache"
-                )
-                logger.error(e)
-            duration = datetime.datetime.now().timestamp() - run_start
-            wait_time = max(0, 5 - duration)
+                try:
+                    asyncio.run(self.move_files())
+                except Exception as e:
+                    logger.error(
+                        "Error occurred when attempting to maintain recording cache"
+                    )
+                    logger.error(e)
 
-        self.requestor.stop()
-        self.config_subscriber.stop()
-        self.detection_subscriber.stop()
-        self.recordings_publisher.stop()
+                duration = datetime.datetime.now().timestamp() - run_start
+                wait_time = max(0, 5 - duration)
+        finally:
+            logger_subscriber.stop()
+            self.requestor.stop()
+            self.config_subscriber.stop()
+            self.detection_subscriber.stop()
+            self.recordings_publisher.stop()
         logger.info("Exiting recording maintenance...")

@@ -23,6 +23,7 @@ from frigate.comms.event_metadata_updater import (
 )
 from frigate.comms.events_updater import EventEndSubscriber, EventUpdateSubscriber
 from frigate.comms.inter_process import InterProcessRequestor
+from frigate.comms.logger_updater import apply_logger_config
 from frigate.comms.recordings_updater import (
     RecordingsDataSubscriber,
     RecordingsDataTypeEnum,
@@ -82,6 +83,7 @@ from .embeddings import (
 logger = logging.getLogger(__name__)
 
 MAX_THUMBNAILS = 10
+_MAX_CONFIG_UPDATES_PER_POLL = 64
 
 GENAI_UPDATE_TOPICS = frozenset(
     {
@@ -367,26 +369,71 @@ class EmbeddingMaintainer(threading.Thread):
 
     def _check_enrichment_config_updates(self) -> None:
         """Check for enrichment config updates and delegate to processors."""
-        topic, payload = self.enrichment_config_subscriber.check_for_update()
+        for _ in range(_MAX_CONFIG_UPDATES_PER_POLL):
+            topic, payload = self.enrichment_config_subscriber.check_for_update()
 
-        if topic is None:
-            return
+            if topic is None:
+                return
 
-        # Custom classification add/remove requires managing the processor list
-        if topic.startswith("config/classification/custom/"):
-            self._handle_custom_classification_update(topic, payload)
-            return
+            # Custom classification add/remove requires managing the processor list
+            if topic.startswith("config/classification/custom/"):
+                self._handle_custom_classification_update(topic, payload)
+                continue
 
-        if topic == "config/genai":
-            self.config.genai = payload
-            self.genai_manager.update_config(self.config)
+            if topic == "config/logger":
+                if payload is not None:
+                    self.config.logger = payload
+                apply_logger_config(payload)
+            elif topic == "config/database/pool":
+                if payload is not None:
+                    self.config.database.pool = payload
+                    ef_search = getattr(payload, "hnsw_ef_search", None)
+                    set_ef_search = getattr(self.db, "set_hnsw_ef_search", None)
+                    if ef_search is not None and callable(set_ef_search):
+                        try:
+                            set_ef_search(ef_search)
+                        except ValueError:
+                            logger.warning(
+                                "Ignoring invalid hnsw_ef_search value %r", ef_search
+                            )
+            elif topic == "config/database":
+                if payload is not None:
+                    self.config.database = payload
+                    pool = getattr(payload, "pool", None)
+                    ef_search = getattr(pool, "hnsw_ef_search", None)
+                    set_ef_search = getattr(self.db, "set_hnsw_ef_search", None)
+                    if ef_search is not None and callable(set_ef_search):
+                        try:
+                            set_ef_search(ef_search)
+                        except ValueError:
+                            logger.warning(
+                                "Ignoring invalid hnsw_ef_search value %r", ef_search
+                            )
+            elif topic == "config/semantic_search":
+                if payload is not None:
+                    self.config.semantic_search = payload
+                    idle_unload = getattr(payload, "text_model_idle_unload", None)
+                    if self.embeddings is not None and idle_unload is not None:
+                        try:
+                            self.embeddings.update_idle_unload(idle_unload)
+                        except ValueError:
+                            logger.warning(
+                                "Ignoring invalid text_model_idle_unload value %r",
+                                idle_unload,
+                            )
+            elif topic == "config/ui":
+                if payload is not None:
+                    self.config.ui = payload
+            elif topic == "config/genai":
+                self.config.genai = payload
+                self.genai_manager.update_config(self.config)
 
-        # Broadcast to all processors — each decides if the topic is relevant
-        for processor in self.realtime_processors:
-            processor.update_config(topic, payload)
+            # Broadcast to all processors; each decides if the topic is relevant
+            for processor in self.realtime_processors:
+                processor.update_config(topic, payload)
 
-        for processor in self.post_processors:
-            processor.update_config(topic, payload)
+            for processor in self.post_processors:
+                processor.update_config(topic, payload)
 
     def _remove_custom_classification_processor(self, model_name: str) -> None:
         """Shut down and drop any running processor for a custom model."""

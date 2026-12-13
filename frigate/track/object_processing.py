@@ -15,6 +15,7 @@ import numpy as np
 from peewee import DoesNotExist
 
 from frigate.camera.state import CameraState
+from frigate.comms.config_updater import ConfigSubscriber
 from frigate.comms.detections_updater import DetectionPublisher, DetectionTypeEnum
 from frigate.comms.dispatcher import Dispatcher
 from frigate.comms.event_metadata_updater import (
@@ -29,6 +30,7 @@ from frigate.config import (
     FrigateConfig,
     RecordConfig,
     SnapshotsConfig,
+    UIConfig,
 )
 from frigate.config.camera.updater import (
     CameraConfigUpdateEnum,
@@ -46,6 +48,7 @@ from frigate.track.tracked_object import TrackedObject
 from frigate.util.image import SharedMemoryFrameManager
 
 logger = logging.getLogger(__name__)
+_MAX_UI_UPDATES_PER_POLL = 16
 
 
 class ManualEventState(str, Enum):
@@ -92,6 +95,7 @@ class TrackedObjectProcessor(threading.Thread):
         self.event_sender = EventUpdatePublisher()
         self.event_end_subscriber = EventEndSubscriber()
         self.sub_label_subscriber = EventMetadataSubscriber(EventMetadataTypeEnum.all)
+        self.ui_config_subscriber = ConfigSubscriber("config/ui", exact=True)
 
         self.camera_activity: dict[str, dict[str, Any]] = {}
         self.ongoing_manual_events: dict[str, str] = {}
@@ -113,6 +117,32 @@ class TrackedObjectProcessor(threading.Thread):
 
         for camera in self.config.cameras.keys():
             self.create_camera_state(camera)
+
+    def update_ui_config(self, ui_config: UIConfig) -> None:
+        """Apply an updated UIConfig across active camera states and objects."""
+        self.config.ui = ui_config
+        for camera_state in self.camera_states.values():
+            camera_state.config.ui = ui_config
+            for tracked_objects in (
+                camera_state.tracked_objects,
+                camera_state.best_objects,
+            ):
+                for obj in tracked_objects.values():
+                    if obj._ui_config_getter is None and obj._config_holder is None:
+                        obj.ui_config = ui_config
+                    else:
+                        obj._ui_config = ui_config
+
+    def _check_ui_config_updates(self) -> None:
+        subscriber = getattr(self, "ui_config_subscriber", None)
+        if subscriber is None:
+            return
+        for _ in range(_MAX_UI_UPDATES_PER_POLL):
+            topic, payload = subscriber.check_for_update()
+            if topic is None:
+                return
+            if topic == "config/ui" and payload is not None:
+                self.update_ui_config(payload)
 
     def create_camera_state(self, camera: str) -> None:
         """Creates a new camera state."""
@@ -692,6 +722,7 @@ class TrackedObjectProcessor(threading.Thread):
     def run(self) -> None:
         while not self.stop_event.is_set():
             # check for config updates
+            self._check_ui_config_updates()
             updated_topics = self.camera_config_subscriber.check_for_updates()
 
             # a single drain can carry several topics at once, so add and
@@ -834,5 +865,7 @@ class TrackedObjectProcessor(threading.Thread):
         self.event_end_subscriber.stop()
         self.sub_label_subscriber.stop()
         self.camera_config_subscriber.stop()
+        if getattr(self, "ui_config_subscriber", None) is not None:
+            self.ui_config_subscriber.stop()
 
         logger.info("Exiting object processor...")

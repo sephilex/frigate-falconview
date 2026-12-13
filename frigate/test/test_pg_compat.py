@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
 import ruamel.yaml
@@ -1095,6 +1096,7 @@ class TestPostgresVectorStoreUnit(unittest.TestCase):
             cursor.fetchall.return_value = self.rows
             return cursor
 
+        self.db.atomic = lambda *a, **kw: nullcontext()  # type: ignore[method-assign]
         self.db.execute_sql = fake_execute  # type: ignore[method-assign]
 
     def test_empty_filter_returns_nothing_without_a_query(self):

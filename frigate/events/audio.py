@@ -13,6 +13,7 @@ import numpy as np
 
 from frigate.comms.detections_updater import DetectionPublisher, DetectionTypeEnum
 from frigate.comms.inter_process import InterProcessRequestor
+from frigate.comms.logger_updater import LoggerConfigSubscriber
 from frigate.config import CameraConfig, CameraInput, FrigateConfig
 from frigate.config.camera.ffmpeg import CameraFfmpegConfig
 from frigate.config.camera.updater import (
@@ -135,6 +136,7 @@ class AudioProcessor(FrigateProcess):
                 CameraConfigUpdateEnum.remove,
             ],
         )
+        logger_subscriber = LoggerConfigSubscriber()
 
         def spawn_if_needed(camera: CameraConfig) -> None:
             name = camera.name
@@ -164,6 +166,7 @@ class AudioProcessor(FrigateProcess):
         # poll for newly added/removed cameras or cameras flipped to
         # audio.enabled at runtime
         while not self.stop_event.wait(timeout=1.0):
+            logger_subscriber.check_for_updates()
             updated_topics = config_subscriber.check_for_updates()
 
             # stop maintainers for removed cameras so their ffmpeg process is
@@ -178,6 +181,7 @@ class AudioProcessor(FrigateProcess):
                 spawn_if_needed(camera)
 
         config_subscriber.stop()
+        logger_subscriber.stop()
 
         for thread in self.audio_threads.values():
             thread.join(1)

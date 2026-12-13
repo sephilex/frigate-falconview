@@ -54,6 +54,37 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=[Tags.camera])
 
 
+def _has_control_chars(value: str) -> bool:
+    """Return True if value contains ASCII control characters."""
+    return bool(re.search(r"[\x00-\x1f\x7f]", value))
+
+
+def _is_valid_go2rtc_stream_name(stream_name: str) -> bool:
+    """Validate that a go2rtc stream name is non-empty and safe."""
+    if (
+        not stream_name
+        or _has_control_chars(stream_name)
+        or re.search(r"\s", stream_name)
+    ):
+        return False
+    if "/" in stream_name or "\\" in stream_name or ".." in stream_name:
+        return False
+    if "?" in stream_name or "#" in stream_name:
+        return False
+    return True
+
+
+def _extract_go2rtc_sources(request: Request, src: str) -> list[str]:
+    """Extract all non-empty src query parameters while supporting single-src calls."""
+    query_params = getattr(request, "query_params", None)
+    getlist = getattr(query_params, "getlist", None)
+    if callable(getlist):
+        raw_sources = getlist("src")
+        if isinstance(raw_sources, (list, tuple)) and raw_sources:
+            return [str(item) for item in raw_sources if item != ""]
+    return [src] if src else []
+
+
 def _is_valid_host(host: str) -> bool:
     """
     Validate that the host is in a valid format.
@@ -79,7 +110,16 @@ def _is_valid_host(host: str) -> bool:
 
 @router.get("/go2rtc/streams", dependencies=[Depends(allow_any_authenticated())])
 async def go2rtc_streams(request: Request):
-    r = await asyncio.to_thread(requests.get, "http://127.0.0.1:1984/api/streams")
+    try:
+        r = await asyncio.to_thread(
+            requests.get, "http://127.0.0.1:1984/api/streams", timeout=10
+        )
+    except requests.RequestException as e:
+        logger.error("Error communicating with go2rtc: %s", e)
+        return JSONResponse(
+            content=({"success": False, "message": "Error fetching stream data"}),
+            status_code=500,
+        )
     if not r.ok:
         logger.error("Failed to fetch streams from go2rtc")
         return JSONResponse(
@@ -116,15 +156,29 @@ async def go2rtc_streams(request: Request):
     dependencies=[Depends(require_go2rtc_stream_access)],
 )
 def go2rtc_camera_stream(request: Request, stream_name: str):
-    r = requests.get(
-        "http://127.0.0.1:1984/api/streams",
-        params={
-            "src": stream_name,
-            "video": "all",
-            "audio": "all",
-            "microphone": "",
-        },
-    )
+    if not stream_name or _has_control_chars(stream_name):
+        return JSONResponse(
+            content={"success": False, "message": "Invalid stream name"},
+            status_code=400,
+        )
+
+    try:
+        r = requests.get(
+            "http://127.0.0.1:1984/api/streams",
+            params={
+                "src": stream_name,
+                "video": "all",
+                "audio": "all",
+                "microphone": "",
+            },
+            timeout=10,
+        )
+    except requests.RequestException as e:
+        logger.error("Error communicating with go2rtc: %s", e)
+        return JSONResponse(
+            content=({"success": False, "message": "Error fetching stream data"}),
+            status_code=500,
+        )
     if not r.ok:
         camera_config = request.app.frigate_config.cameras.get(stream_name)
 
@@ -142,7 +196,7 @@ def go2rtc_camera_stream(request: Request, stream_name: str):
             status_code=500,
         )
     stream_data = r.json()
-    for producer in stream_data.get("producers", []):
+    for producer in stream_data.get("producers") or []:
         producer["url"] = clean_camera_user_pass(producer.get("url", ""))
     return JSONResponse(content=stream_data)
 
@@ -152,41 +206,55 @@ def go2rtc_camera_stream(request: Request, stream_name: str):
 )
 def go2rtc_add_stream(request: Request, stream_name: str, src: str = ""):
     """Add or update a go2rtc stream configuration."""
-    if src and is_restricted_go2rtc_api_source(src):
-        logger.warning(
-            "Rejected go2rtc stream '%s' with restricted source",
-            stream_name,
-        )
+    if not _is_valid_go2rtc_stream_name(stream_name):
         return JSONResponse(
-            content={
-                "success": False,
-                "message": "Restricted stream source type",
-            },
+            content={"success": False, "message": "Invalid stream name"},
             status_code=400,
         )
 
+    sources = _extract_go2rtc_sources(request, src)
+    for raw_src in sources:
+        if is_restricted_go2rtc_api_source(raw_src):
+            logger.warning(
+                "Rejected go2rtc stream '%s' with restricted source",
+                stream_name,
+            )
+            return JSONResponse(
+                content={
+                    "success": False,
+                    "message": "Restricted stream source type",
+                },
+                status_code=400,
+            )
+
+    resolved_sources: list[str] = []
+    for raw_src in sources:
+        try:
+            resolved_src = substitute_frigate_vars(raw_src)
+        except KeyError:
+            resolved_src = raw_src
+
+        if is_restricted_go2rtc_api_source(resolved_src):
+            logger.warning(
+                "Rejected go2rtc stream '%s' with restricted source",
+                stream_name,
+            )
+            return JSONResponse(
+                content={
+                    "success": False,
+                    "message": "Restricted stream source type",
+                },
+                status_code=400,
+            )
+
+        resolved_sources.append(resolved_src)
+
     try:
-        params = {"name": stream_name}
-        if src:
-            try:
-                resolved_src = substitute_frigate_vars(src)
-            except KeyError:
-                resolved_src = src
-
-            if is_restricted_go2rtc_api_source(resolved_src):
-                logger.warning(
-                    "Rejected go2rtc stream '%s' with restricted source",
-                    stream_name,
-                )
-                return JSONResponse(
-                    content={
-                        "success": False,
-                        "message": "Restricted stream source type",
-                    },
-                    status_code=400,
-                )
-
-            params["src"] = resolved_src
+        params: dict[str, str | list[str]] = {"name": stream_name}
+        if len(resolved_sources) == 1:
+            params["src"] = resolved_sources[0]
+        elif resolved_sources:
+            params["src"] = resolved_sources
 
         r = requests.put(
             "http://127.0.0.1:1984/api/streams",
@@ -222,6 +290,12 @@ def go2rtc_add_stream(request: Request, stream_name: str, src: str = ""):
 )
 def go2rtc_delete_stream(stream_name: str):
     """Delete a go2rtc stream."""
+    if not _is_valid_go2rtc_stream_name(stream_name):
+        return JSONResponse(
+            content={"success": False, "message": "Invalid stream name"},
+            status_code=400,
+        )
+
     try:
         r = requests.delete(
             "http://127.0.0.1:1984/api/streams",

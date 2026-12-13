@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import zmq
 
+from frigate.comms.logger_updater import LoggerConfigSubscriber
 from frigate.comms.object_detector_signaler import (
     ObjectDetectorPublisher,
     ObjectDetectorSubscriber,
@@ -221,42 +222,46 @@ class DetectorRunner(FrigateProcess):
         for name in self.cameras:
             self.create_output_shm(name)
 
-        while not self.stop_event.is_set():
-            try:
-                connection_id = self.detection_queue.get(timeout=1)
-            except queue.Empty:
-                continue
-            input_frame = frame_manager.get(
-                connection_id,
-                (
-                    1,
-                    self.detector_config.model.height,  # type: ignore[union-attr]
-                    self.detector_config.model.width,  # type: ignore[union-attr]
-                    3,
-                ),
-            )
+        logger_subscriber = LoggerConfigSubscriber()
+        try:
+            while not self.stop_event.is_set():
+                logger_subscriber.check_for_updates()
+                try:
+                    connection_id = self.detection_queue.get(timeout=1)
+                except queue.Empty:
+                    continue
+                input_frame = frame_manager.get(
+                    connection_id,
+                    (
+                        1,
+                        self.detector_config.model.height,  # type: ignore[union-attr]
+                        self.detector_config.model.width,  # type: ignore[union-attr]
+                        3,
+                    ),
+                )
 
-            if input_frame is None:
-                logger.warning(f"Failed to get frame {connection_id} from SHM")
-                continue
+                if input_frame is None:
+                    logger.warning(f"Failed to get frame {connection_id} from SHM")
+                    continue
 
-            # detect and send the output
-            self.start_time.value = datetime.datetime.now().timestamp()
-            mono_start = time.monotonic()
-            detections = object_detector.detect_raw(input_frame)
-            duration = time.monotonic() - mono_start
-            frame_manager.close(connection_id)
+                # detect and send the output
+                self.start_time.value = datetime.datetime.now().timestamp()
+                mono_start = time.monotonic()
+                detections = object_detector.detect_raw(input_frame)
+                duration = time.monotonic() - mono_start
+                frame_manager.close(connection_id)
 
-            if connection_id not in self.outputs:
-                self.create_output_shm(connection_id)
+                if connection_id not in self.outputs:
+                    self.create_output_shm(connection_id)
 
-            self.outputs[connection_id]["np"][:] = detections[:]
-            detector_publisher.publish(connection_id)
-            self.start_time.value = 0.0
+                self.outputs[connection_id]["np"][:] = detections[:]
+                detector_publisher.publish(connection_id)
+                self.start_time.value = 0.0
 
-            self.avg_speed.value = (self.avg_speed.value * 9 + duration) / 10
-
-        detector_publisher.stop()
+                self.avg_speed.value = (self.avg_speed.value * 9 + duration) / 10
+        finally:
+            logger_subscriber.stop()
+            detector_publisher.stop()
         logger.info("Exited detection process...")
 
 
@@ -369,8 +374,10 @@ class AsyncDetectorRunner(FrigateProcess):
         t_detect.start()
         t_result.start()
 
+        logger_subscriber = LoggerConfigSubscriber()
         try:
             while not self.stop_event.is_set():
+                logger_subscriber.check_for_updates()
                 time.sleep(0.5)
 
             logger.info(
@@ -388,6 +395,7 @@ class AsyncDetectorRunner(FrigateProcess):
         except Exception as e:
             logger.error(f"Error during async detector shutdown: {e}")
         finally:
+            logger_subscriber.stop()
             logger.info("Exited Async detection process...")
 
 

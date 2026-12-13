@@ -260,6 +260,10 @@ def _after_fork_in_child(
         db._discard_inherited_connections()
 
 
+_MIN_HNSW_EF_SEARCH = 1
+_MAX_HNSW_EF_SEARCH = 1000
+
+
 class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
     """Pooled PostgreSQL database that also implements the VectorStore protocol."""
 
@@ -303,6 +307,8 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
         self.role = role
         self.redacted_url = redact_database_url(url)
         self.maintenance_statement_timeout_ms = pool.maintenance_statement_timeout_ms
+        self._hnsw_ef_search_lock = threading.Lock()
+        self._hnsw_ef_search = self._validate_hnsw_ef_search(pool.hnsw_ef_search)
         self._owner_pid = os.getpid()
         self._thread_sentinels = threading.local()
         self._existing_tables: set[str] = set()
@@ -355,6 +361,7 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
         self._in_use = {}
         self._pool_lock = threading.RLock()
         self._lock = threading.RLock()
+        self._hnsw_ef_search_lock = threading.Lock()
         self._fork_locks_held = False
 
         # newer peewee pools wait on a condition tied to the pool lock, the
@@ -737,6 +744,31 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
 
         return array("f", row[0]).tobytes()
 
+    @staticmethod
+    def _validate_hnsw_ef_search(value: int) -> int:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not (_MIN_HNSW_EF_SEARCH <= value <= _MAX_HNSW_EF_SEARCH)
+        ):
+            raise ValueError(
+                f"hnsw_ef_search must be an integer between "
+                f"{_MIN_HNSW_EF_SEARCH} and {_MAX_HNSW_EF_SEARCH}, got {value!r}"
+            )
+        return int(value)
+
+    @property
+    def hnsw_ef_search(self) -> int:
+        """Return the HNSW ef_search parameter applied to vector index scans."""
+        with self._hnsw_ef_search_lock:
+            return self._hnsw_ef_search
+
+    def set_hnsw_ef_search(self, value: int) -> None:
+        """Update the HNSW ef_search parameter for subsequent vector searches."""
+        validated = self._validate_hnsw_ef_search(value)
+        with self._hnsw_ef_search_lock:
+            self._hnsw_ef_search = validated
+
     def search_embeddings(
         self,
         kind: VectorKind,
@@ -775,6 +807,13 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
                 f'SELECT "id", {distance} AS distance FROM "{table}" '
                 "ORDER BY distance LIMIT %s"
             )
+            params.append(k)
+            ef_search = self._validate_hnsw_ef_search(self.hnsw_ef_search)
+            with self.atomic():
+                # Apply the current GUC value locally to this transaction so
+                # pooled connections pick up config changes immediately.
+                self.execute_sql(f"SET LOCAL hnsw.ef_search = {ef_search}")
+                rows = self.execute_sql(sql, params).fetchall()
         else:
             # an empty filter matches nothing, rather than every row
             if not event_ids:
@@ -789,9 +828,8 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
                 'SELECT "id", dist FROM candidates ORDER BY dist ASC LIMIT %s'
             )
             params.append(list(event_ids))
-
-        params.append(k)
-        rows = self.execute_sql(sql, params).fetchall()
+            params.append(k)
+            rows = self.execute_sql(sql, params).fetchall()
 
         # a zero vector has no cosine distance, pgvector returns NaN for it
         return [

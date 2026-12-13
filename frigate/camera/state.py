@@ -376,6 +376,7 @@ class CameraState:
                 self.config.ui,
                 self.frame_cache,
                 current_detections[id],
+                ui_config_getter=lambda: self.config.ui,
             )
 
             # Skip caching when the frame buffer isn't readable — e.g.

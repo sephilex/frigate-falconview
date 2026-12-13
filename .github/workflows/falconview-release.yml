@@ -268,6 +268,7 @@ jobs:
               python3 generate_api_auth_spec.py --check
               python3 -u -m mypy --config-file frigate/mypy.ini \
                 frigate/db \
+                frigate/comms/logger_updater.py \
                 frigate/storage.py \
                 frigate/record/cleanup.py \
                 frigate/record/record.py \
@@ -311,6 +312,7 @@ jobs:
             frigate.test.test_post_processing \
             frigate.test.test_ws_outbound_filter \
             frigate.test.test_falconview_telemetry \
+            frigate.test.test_falconview_hot_reload \
             frigate.test.test_falconview_notify \
             frigate.test.test_nginx_fv_settings
 
@@ -351,6 +353,7 @@ jobs:
             frigate.test.test_storage \
             frigate.test.test_record_retention \
             frigate.test.test_falconview_telemetry \
+            frigate.test.test_falconview_hot_reload \
             frigate.test.test_falconview_notify \
             frigate.test.test_nginx_fv_settings
 

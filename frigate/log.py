@@ -76,27 +76,55 @@ def _stop_logging() -> None:
         log_listener = None
 
 
-def apply_log_levels(default: str, log_levels: dict[str, LogLevel]) -> None:
-    logging.getLogger().setLevel(default)
+_DEFAULT_LOG_LEVELS: dict[str, LogLevel] = {
+    "absl": LogLevel.error,
+    "httpx": LogLevel.error,
+    "h5py": LogLevel.error,
+    "keras": LogLevel.error,
+    "matplotlib": LogLevel.error,
+    "tensorflow": LogLevel.error,
+    "tensorflow.python": LogLevel.error,
+    "werkzeug": LogLevel.error,
+    "ws4py": LogLevel.error,
+    "PIL": LogLevel.warning,
+    "numba": LogLevel.warning,
+    "google_genai.models": LogLevel.warning,
+}
+_APPLIED_LOGGER_NAMES: set[str] = set()
+_LOG_LEVEL_LOCK = threading.Lock()
 
-    log_levels = {
-        "absl": LogLevel.error,
-        "httpx": LogLevel.error,
-        "h5py": LogLevel.error,
-        "keras": LogLevel.error,
-        "matplotlib": LogLevel.error,
-        "tensorflow": LogLevel.error,
-        "tensorflow.python": LogLevel.error,
-        "werkzeug": LogLevel.error,
-        "ws4py": LogLevel.error,
-        "PIL": LogLevel.warning,
-        "numba": LogLevel.warning,
-        "google_genai.models": LogLevel.warning,
-        **log_levels,
+
+def _normalize_log_level(level: LogLevel | str | int) -> str | int:
+    if isinstance(level, LogLevel):
+        return level.value.upper()
+    if isinstance(level, int) and not isinstance(level, bool):
+        return level
+    return str(level).upper()
+
+
+def apply_log_levels(
+    default: LogLevel | str | int,
+    log_levels: dict[str, Any] | None = None,
+) -> None:
+    """Apply root and per-module log levels, resetting prior overrides."""
+    default_level = _normalize_log_level(default)
+    merged_levels: dict[str, Any] = {
+        **_DEFAULT_LOG_LEVELS,
+        **(log_levels or {}),
     }
 
-    for log, level in log_levels.items():
-        logging.getLogger(log).setLevel(level.value.upper())
+    with _LOG_LEVEL_LOCK:
+        for logger_name in _APPLIED_LOGGER_NAMES:
+            if logger_name:
+                logging.getLogger(logger_name).setLevel(logging.NOTSET)
+        _APPLIED_LOGGER_NAMES.clear()
+
+        logging.getLogger().setLevel(default_level)
+
+        for log_name, level in merged_levels.items():
+            logging.getLogger(log_name).setLevel(_normalize_log_level(level))
+            if log_name:
+                _APPLIED_LOGGER_NAMES.add(log_name)
 
 
 # When a multiprocessing.Process exits, python tries to flush stdout and stderr. However, if the

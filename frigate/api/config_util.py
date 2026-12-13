@@ -51,6 +51,9 @@ def swap_runtime_config(app: FastAPI, config: FrigateConfig) -> None:
 
     if app.stats_emitter is not None:
         app.stats_emitter.config = config
+        sync_version_fn = getattr(type(app.stats_emitter), "sync_version_check", None)
+        if callable(sync_version_fn):
+            sync_version_fn(app.stats_emitter, background=True)
 
     if app.dispatcher is not None:
         app.dispatcher.config = config

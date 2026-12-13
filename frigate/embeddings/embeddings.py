@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 import time
+from contextlib import nullcontext
 from typing import Any
 
 import numpy as np
@@ -155,10 +156,12 @@ class Embeddings:
         self.db.create_embeddings_tables()
 
         # idle watcher threads to stop on shutdown
+        self._idle_lock = threading.Lock()
         self._idle_models: list[IdleUnloadingModel] = []
         # the idle unloading text model, None when it can't be unloaded, with
         # the reason kept for the status API
         self._text_idle_model: IdleUnloadingModel | None = None
+        self._text_model: JinaV1TextEmbedding | None = None
         self._text_unload_reason: str | None = TEXT_MODEL_NOT_SUPPORTED
         models = self.get_model_definitions()
 
@@ -238,6 +241,7 @@ class Embeddings:
                 device="CPU",
                 eager=idle_unload <= 0,
             )
+            self._text_model = text_model
             if idle_unload > 0:
                 idle_model = IdleUnloadingModel(text_model, idle_timeout=idle_unload)
                 self._idle_models.append(idle_model)
@@ -254,10 +258,108 @@ class Embeddings:
                 or ("GPU" if config.semantic_search.model_size == "large" else "CPU"),
             )
 
+    def _get_idle_lock(self) -> Any:
+        lock = getattr(self, "_idle_lock", None)
+        return lock if lock is not None else nullcontext()
+
     def stop(self) -> None:
         """Stop the idle unloading watcher threads of the text models."""
-        for model in self._idle_models:
+        with self._get_idle_lock():
+            models = list(getattr(self, "_idle_models", ()))
+
+        for model in models:
             model.stop(timeout=5)
+
+    def update_idle_unload(self, idle_unload: int) -> None:
+        """Update text_model_idle_unload live without restarting the process."""
+        if (
+            isinstance(idle_unload, bool)
+            or not isinstance(idle_unload, int)
+            or idle_unload < 0
+        ):
+            raise ValueError(
+                f"text_model_idle_unload must be a non-negative integer, got {idle_unload!r}"
+            )
+
+        with self._get_idle_lock():
+            semantic_cfg = getattr(
+                getattr(self, "config", None), "semantic_search", None
+            )
+            if semantic_cfg is not None:
+                semantic_cfg.text_model_idle_unload = idle_unload
+                if not getattr(semantic_cfg, "enabled", True):
+                    self._text_unload_reason = TEXT_MODEL_SEMANTIC_SEARCH_DISABLED
+                    if self._text_idle_model is not None:
+                        self._text_idle_model.set_idle_timeout(0)
+                    return
+
+            if not hasattr(self, "_idle_models"):
+                self._idle_models = []
+
+            if self._text_idle_model is not None:
+                self._text_idle_model.set_idle_timeout(idle_unload)
+                self._text_unload_reason = (
+                    TEXT_MODEL_IDLE_UNLOAD_DISABLED if idle_unload <= 0 else None
+                )
+                return
+
+            model_cfg = getattr(semantic_cfg, "model", None)
+            if not isinstance(model_cfg, SemanticSearchModelEnum):
+                return
+
+            if model_cfg == SemanticSearchModelEnum.jinav2:
+                embedding = getattr(self, "embedding", None)
+                if embedding is None or not getattr(
+                    embedding, "uses_split_models", False
+                ):
+                    self._text_unload_reason = (
+                        TEXT_MODEL_IDLE_UNLOAD_DISABLED
+                        if idle_unload <= 0
+                        else TEXT_MODEL_NOT_SUPPORTED
+                    )
+                    if idle_unload > 0:
+                        logger.info(
+                            "text_model_idle_unload only applies to jina-clip-v2 with the split text and vision models, keeping the text model loaded"
+                        )
+                    return
+
+                if idle_unload <= 0:
+                    self._text_unload_reason = TEXT_MODEL_IDLE_UNLOAD_DISABLED
+                    return
+
+                text_model = IdleUnloadingModel(
+                    embedding,
+                    idle_timeout=idle_unload,
+                    unload_attrs=("text_runner",),
+                )
+                self._idle_models.append(text_model)
+                self._text_idle_model = text_model
+                self._text_unload_reason = None
+                self.text_embedding = lambda input_data: text_model(
+                    input_data, embedding_type="text"
+                )
+                return
+
+            if idle_unload <= 0:
+                self._text_unload_reason = TEXT_MODEL_IDLE_UNLOAD_DISABLED
+                return
+
+            raw_text_model = getattr(self, "_text_model", None)
+            if raw_text_model is None:
+                candidate = getattr(self, "text_embedding", None)
+                if candidate is not None and not isinstance(
+                    candidate, IdleUnloadingModel
+                ):
+                    raw_text_model = candidate
+
+            if raw_text_model is None:
+                return
+
+            idle_model = IdleUnloadingModel(raw_text_model, idle_timeout=idle_unload)
+            self._idle_models.append(idle_model)
+            self._text_idle_model = idle_model
+            self._text_unload_reason = None
+            self.text_embedding = idle_model
 
     def get_text_model_status(self) -> dict[str, Any]:
         """Return whether the text model is loaded and how long it was idle.
@@ -265,12 +367,22 @@ class Embeddings:
         Returns:
             The status dict, see text_model_status
         """
-        model = self._text_idle_model
+        with self._get_idle_lock():
+            model = self._text_idle_model
+            reason = self._text_unload_reason
 
         if model is None:
-            return text_model_status(False, None, None, self._text_unload_reason)
+            return text_model_status(False, None, None, reason)
 
         loaded = model.is_loaded
+        if model.is_paused:
+            return text_model_status(
+                False,
+                loaded,
+                None,
+                reason or TEXT_MODEL_IDLE_UNLOAD_DISABLED,
+            )
+
         idle_seconds = max(0.0, time.monotonic() - model.last_used) if loaded else None
         return text_model_status(True, loaded, idle_seconds, None)
 
@@ -283,10 +395,19 @@ class Embeddings:
         Returns:
             The result dict, see text_model_unload_result
         """
-        model = self._text_idle_model
+        with self._get_idle_lock():
+            model = self._text_idle_model
+            reason = self._text_unload_reason
 
         if model is None:
-            return text_model_unload_result(False, None, self._text_unload_reason)
+            return text_model_unload_result(False, None, reason)
+
+        if model.is_paused:
+            return text_model_unload_result(
+                False,
+                model.is_loaded,
+                reason or TEXT_MODEL_IDLE_UNLOAD_DISABLED,
+            )
 
         unloaded = model.unload_now()
         return text_model_unload_result(unloaded, model.is_loaded, None)

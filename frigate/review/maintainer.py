@@ -18,6 +18,7 @@ import numpy as np
 
 from frigate.comms.detections_updater import DetectionSubscriber, DetectionTypeEnum
 from frigate.comms.inter_process import InterProcessRequestor
+from frigate.comms.logger_updater import LoggerConfigSubscriber
 from frigate.comms.review_updater import ReviewDataPublisher
 from frigate.config import CameraConfig, FrigateConfig
 from frigate.config.camera.updater import (
@@ -654,276 +655,292 @@ class ReviewSegmentMaintainer(threading.Thread):
                     return
 
     def run(self) -> None:
-        while not self.stop_event.is_set():
-            # check if there is an updated config
-            updated_topics = self.config_subscriber.check_for_updates()
+        logger_subscriber = LoggerConfigSubscriber()
+        try:
+            while not self.stop_event.is_set():
+                # check if there is an updated config
+                logger_subscriber.check_for_updates()
+                updated_topics = self.config_subscriber.check_for_updates()
 
-            if "record" in updated_topics:
-                for camera in updated_topics["record"]:
-                    self.forcibly_end_segment(camera)
+                if "record" in updated_topics:
+                    for camera in updated_topics["record"]:
+                        self.forcibly_end_segment(camera)
 
-            if "enabled" in updated_topics:
-                for camera in updated_topics["enabled"]:
-                    self.forcibly_end_segment(camera)
+                if "enabled" in updated_topics:
+                    for camera in updated_topics["enabled"]:
+                        self.forcibly_end_segment(camera)
 
-            result = self.detection_subscriber.check_for_update(timeout=1)
+                result = self.detection_subscriber.check_for_update(timeout=1)
 
-            if not result:
-                continue
-
-            topic, data = result
-
-            if not topic or not data:
-                continue
-
-            if topic == DetectionTypeEnum.video.value:
-                (
-                    camera,
-                    frame_name,
-                    frame_time,
-                    current_tracked_objects,
-                    _,
-                    _,
-                ) = data
-            elif topic == DetectionTypeEnum.audio.value:
-                (
-                    camera,
-                    frame_time,
-                    _,
-                    audio_detections,
-                ) = data
-            elif (
-                topic == DetectionTypeEnum.api.value
-                or topic == DetectionTypeEnum.lpr.value
-            ):
-                (
-                    camera,
-                    frame_time,
-                    manual_info,
-                ) = data
-
-                if camera not in self.indefinite_events:
-                    self.indefinite_events[camera] = {}
-
-            if camera not in self.config.cameras:
-                continue
-
-            if (
-                not self.config.cameras[camera].enabled
-                or not self.config.cameras[camera].record.enabled
-            ):
-                continue
-
-            current_segment = self.active_review_segments.get(camera)
-
-            # Check if the current segment should be processed based on enabled settings
-            if current_segment:
-                if (
-                    current_segment.severity == SeverityEnum.alert
-                    and not self.config.cameras[camera].review.alerts.enabled
-                ) or (
-                    current_segment.severity == SeverityEnum.detection
-                    and not self.config.cameras[camera].review.detections.enabled
-                ):
-                    self.forcibly_end_segment(camera)
+                if not result:
                     continue
 
-            # If we reach here, the segment can be processed (if it exists)
-            if current_segment is not None:
-                if topic == DetectionTypeEnum.video:
-                    self.update_existing_segment(
-                        current_segment,
+                topic, data = result
+
+                if not topic or not data:
+                    continue
+
+                if topic == DetectionTypeEnum.video.value:
+                    (
+                        camera,
                         frame_name,
                         frame_time,
                         current_tracked_objects,
-                    )
-                elif topic == DetectionTypeEnum.audio and len(audio_detections) > 0:
-                    camera_config = self.config.cameras[camera]
+                        _,
+                        _,
+                    ) = data
+                elif topic == DetectionTypeEnum.audio.value:
+                    (
+                        camera,
+                        frame_time,
+                        _,
+                        audio_detections,
+                    ) = data
+                elif (
+                    topic == DetectionTypeEnum.api.value
+                    or topic == DetectionTypeEnum.lpr.value
+                ):
+                    (
+                        camera,
+                        frame_time,
+                        manual_info,
+                    ) = data
 
-                    for audio in audio_detections:
-                        if (
-                            audio in camera_config.review.alerts.labels
-                            and camera_config.review.alerts.enabled
-                        ):
-                            current_segment.audio.add(audio)
-                            current_segment.severity = SeverityEnum.alert
-                            current_segment.last_alert_time = frame_time
-                        elif (
-                            camera_config.review.detections.labels is None
-                            or audio in camera_config.review.detections.labels
-                        ) and camera_config.review.detections.enabled:
-                            current_segment.audio.add(audio)
-                            current_segment.last_detection_time = frame_time
-                elif topic == DetectionTypeEnum.api or topic == DetectionTypeEnum.lpr:
-                    if manual_info["state"] == ManualEventState.complete:
-                        current_segment.detections[manual_info["event_id"]] = (
-                            manual_info["label"]
-                        )
-                        if topic == DetectionTypeEnum.api:
-                            severity = self.get_manual_event_severity(
-                                camera, manual_info["label"]
-                            )
+                    if camera not in self.indefinite_events:
+                        self.indefinite_events[camera] = {}
 
-                            if severity == SeverityEnum.alert:
-                                current_segment.severity = SeverityEnum.alert
-                                current_segment.last_alert_time = manual_info[
-                                    "end_time"
-                                ]
-                            elif severity == SeverityEnum.detection:
-                                current_segment.last_detection_time = manual_info[
-                                    "end_time"
-                                ]
-                        elif (
-                            topic == DetectionTypeEnum.lpr
-                            and self.config.cameras[camera].review.detections.enabled
-                        ):
-                            current_segment.severity = SeverityEnum.detection
-                            current_segment.last_alert_time = manual_info["end_time"]
-                    elif manual_info["state"] == ManualEventState.start:
-                        self.indefinite_events[camera][manual_info["event_id"]] = (
-                            manual_info["label"]
-                        )
-                        current_segment.detections[manual_info["event_id"]] = (
-                            manual_info["label"]
-                        )
-                        if topic == DetectionTypeEnum.api:
-                            if (
-                                self.get_manual_event_severity(
-                                    camera, manual_info["label"]
-                                )
-                                == SeverityEnum.alert
-                            ):
-                                current_segment.severity = SeverityEnum.alert
-                        elif (
-                            topic == DetectionTypeEnum.lpr
-                            and self.config.cameras[camera].review.detections.enabled
-                        ):
-                            current_segment.severity = SeverityEnum.detection
+                if camera not in self.config.cameras:
+                    continue
 
-                        # temporarily make it so this event can not end
-                        current_segment.last_alert_time = sys.maxsize
-                        current_segment.last_detection_time = sys.maxsize
-                    elif manual_info["state"] == ManualEventState.end:
-                        event_id = manual_info["event_id"]
+                if (
+                    not self.config.cameras[camera].enabled
+                    or not self.config.cameras[camera].record.enabled
+                ):
+                    continue
 
-                        if event_id in self.indefinite_events[camera]:
-                            self.indefinite_events[camera].pop(event_id)
+                current_segment = self.active_review_segments.get(camera)
 
-                            if len(self.indefinite_events[camera]) == 0:
-                                current_segment.last_alert_time = manual_info[
-                                    "end_time"
-                                ]
-                                current_segment.last_detection_time = manual_info[
-                                    "end_time"
-                                ]
-                        else:
-                            logger.error(
-                                f"Event with ID {event_id} has a set duration and can not be ended manually."
-                            )
-            else:
-                if topic == DetectionTypeEnum.video:
+                # Check if the current segment should be processed based on enabled settings
+                if current_segment:
                     if (
-                        self.config.cameras[camera].review.alerts.enabled
-                        or self.config.cameras[camera].review.detections.enabled
+                        current_segment.severity == SeverityEnum.alert
+                        and not self.config.cameras[camera].review.alerts.enabled
+                    ) or (
+                        current_segment.severity == SeverityEnum.detection
+                        and not self.config.cameras[camera].review.detections.enabled
                     ):
-                        self.check_if_new_segment(
-                            camera,
+                        self.forcibly_end_segment(camera)
+                        continue
+
+                # If we reach here, the segment can be processed (if it exists)
+                if current_segment is not None:
+                    if topic == DetectionTypeEnum.video:
+                        self.update_existing_segment(
+                            current_segment,
                             frame_name,
                             frame_time,
                             current_tracked_objects,
                         )
-                elif topic == DetectionTypeEnum.audio and len(audio_detections) > 0:
-                    severity = None
+                    elif topic == DetectionTypeEnum.audio and len(audio_detections) > 0:
+                        camera_config = self.config.cameras[camera]
 
-                    camera_config = self.config.cameras[camera]
-                    detections = set()
+                        for audio in audio_detections:
+                            if (
+                                audio in camera_config.review.alerts.labels
+                                and camera_config.review.alerts.enabled
+                            ):
+                                current_segment.audio.add(audio)
+                                current_segment.severity = SeverityEnum.alert
+                                current_segment.last_alert_time = frame_time
+                            elif (
+                                camera_config.review.detections.labels is None
+                                or audio in camera_config.review.detections.labels
+                            ) and camera_config.review.detections.enabled:
+                                current_segment.audio.add(audio)
+                                current_segment.last_detection_time = frame_time
+                    elif (
+                        topic == DetectionTypeEnum.api or topic == DetectionTypeEnum.lpr
+                    ):
+                        if manual_info["state"] == ManualEventState.complete:
+                            current_segment.detections[manual_info["event_id"]] = (
+                                manual_info["label"]
+                            )
+                            if topic == DetectionTypeEnum.api:
+                                severity = self.get_manual_event_severity(
+                                    camera, manual_info["label"]
+                                )
 
-                    for audio in audio_detections:
+                                if severity == SeverityEnum.alert:
+                                    current_segment.severity = SeverityEnum.alert
+                                    current_segment.last_alert_time = manual_info[
+                                        "end_time"
+                                    ]
+                                elif severity == SeverityEnum.detection:
+                                    current_segment.last_detection_time = manual_info[
+                                        "end_time"
+                                    ]
+                            elif (
+                                topic == DetectionTypeEnum.lpr
+                                and self.config.cameras[
+                                    camera
+                                ].review.detections.enabled
+                            ):
+                                current_segment.severity = SeverityEnum.detection
+                                current_segment.last_alert_time = manual_info[
+                                    "end_time"
+                                ]
+                        elif manual_info["state"] == ManualEventState.start:
+                            self.indefinite_events[camera][manual_info["event_id"]] = (
+                                manual_info["label"]
+                            )
+                            current_segment.detections[manual_info["event_id"]] = (
+                                manual_info["label"]
+                            )
+                            if topic == DetectionTypeEnum.api:
+                                if (
+                                    self.get_manual_event_severity(
+                                        camera, manual_info["label"]
+                                    )
+                                    == SeverityEnum.alert
+                                ):
+                                    current_segment.severity = SeverityEnum.alert
+                            elif (
+                                topic == DetectionTypeEnum.lpr
+                                and self.config.cameras[
+                                    camera
+                                ].review.detections.enabled
+                            ):
+                                current_segment.severity = SeverityEnum.detection
+
+                            # temporarily make it so this event can not end
+                            current_segment.last_alert_time = sys.maxsize
+                            current_segment.last_detection_time = sys.maxsize
+                        elif manual_info["state"] == ManualEventState.end:
+                            event_id = manual_info["event_id"]
+
+                            if event_id in self.indefinite_events[camera]:
+                                self.indefinite_events[camera].pop(event_id)
+
+                                if len(self.indefinite_events[camera]) == 0:
+                                    current_segment.last_alert_time = manual_info[
+                                        "end_time"
+                                    ]
+                                    current_segment.last_detection_time = manual_info[
+                                        "end_time"
+                                    ]
+                            else:
+                                logger.error(
+                                    f"Event with ID {event_id} has a set duration and can not be ended manually."
+                                )
+                else:
+                    if topic == DetectionTypeEnum.video:
                         if (
-                            audio in camera_config.review.alerts.labels
-                            and camera_config.review.alerts.enabled
+                            self.config.cameras[camera].review.alerts.enabled
+                            or self.config.cameras[camera].review.detections.enabled
                         ):
-                            detections.add(audio)
-                            severity = SeverityEnum.alert
-                        elif (
-                            camera_config.review.detections.labels is None
-                            or audio in camera_config.review.detections.labels
-                        ) and camera_config.review.detections.enabled:
-                            detections.add(audio)
-
-                            if not severity:
-                                severity = SeverityEnum.detection
-
-                    if severity:
-                        self.active_review_segments[camera] = PendingReviewSegment(
-                            camera,
-                            frame_time,
-                            severity,
-                            {},
-                            {},
-                            [],
-                            detections,
-                        )
-                elif topic == DetectionTypeEnum.api:
-                    severity = self.get_manual_event_severity(
-                        camera, manual_info["label"]
-                    )
-
-                    if severity:
-                        api_segment = PendingReviewSegment(
-                            camera,
-                            frame_time,
-                            severity,
-                            {manual_info["event_id"]: manual_info["label"]},
-                            {},
-                            [],
-                            set(),
-                        )
-                        self.active_review_segments[camera] = api_segment
-
-                        if manual_info["state"] == ManualEventState.start:
-                            self.indefinite_events[camera][manual_info["event_id"]] = (
-                                manual_info["label"]
+                            self.check_if_new_segment(
+                                camera,
+                                frame_name,
+                                frame_time,
+                                current_tracked_objects,
                             )
-                            # temporarily make it so this event can not end
-                            api_segment.last_alert_time = sys.maxsize
-                            api_segment.last_detection_time = sys.maxsize
-                        elif manual_info["state"] == ManualEventState.complete:
-                            api_segment.last_alert_time = manual_info["end_time"]
-                            api_segment.last_detection_time = manual_info["end_time"]
-                    else:
-                        logger.warning(
-                            f"Manual event API has been called for {camera}, but alerts and detections are disabled. This manual event will not appear as an alert or detection."
-                        )
-                elif topic == DetectionTypeEnum.lpr:
-                    if self.config.cameras[camera].review.detections.enabled:
-                        lpr_segment = PendingReviewSegment(
-                            camera,
-                            frame_time,
-                            SeverityEnum.detection,
-                            {manual_info["event_id"]: manual_info["label"]},
-                            {},
-                            [],
-                            set(),
-                        )
-                        self.active_review_segments[camera] = lpr_segment
+                    elif topic == DetectionTypeEnum.audio and len(audio_detections) > 0:
+                        severity = None
 
-                        if manual_info["state"] == ManualEventState.start:
-                            self.indefinite_events[camera][manual_info["event_id"]] = (
-                                manual_info["label"]
+                        camera_config = self.config.cameras[camera]
+                        detections = set()
+
+                        for audio in audio_detections:
+                            if (
+                                audio in camera_config.review.alerts.labels
+                                and camera_config.review.alerts.enabled
+                            ):
+                                detections.add(audio)
+                                severity = SeverityEnum.alert
+                            elif (
+                                camera_config.review.detections.labels is None
+                                or audio in camera_config.review.detections.labels
+                            ) and camera_config.review.detections.enabled:
+                                detections.add(audio)
+
+                                if not severity:
+                                    severity = SeverityEnum.detection
+
+                        if severity:
+                            self.active_review_segments[camera] = PendingReviewSegment(
+                                camera,
+                                frame_time,
+                                severity,
+                                {},
+                                {},
+                                [],
+                                detections,
                             )
-                            # temporarily make it so this event can not end
-                            lpr_segment.last_alert_time = sys.maxsize
-                            lpr_segment.last_detection_time = sys.maxsize
-                        elif manual_info["state"] == ManualEventState.complete:
-                            lpr_segment.last_alert_time = manual_info["end_time"]
-                            lpr_segment.last_detection_time = manual_info["end_time"]
-                    else:
-                        logger.warning(
-                            f"Dedicated LPR camera API has been called for {camera}, but detections are disabled. LPR events will not appear as a detection."
+                    elif topic == DetectionTypeEnum.api:
+                        severity = self.get_manual_event_severity(
+                            camera, manual_info["label"]
                         )
 
-        self.config_subscriber.stop()
-        self.requestor.stop()
-        self.detection_subscriber.stop()
+                        if severity:
+                            api_segment = PendingReviewSegment(
+                                camera,
+                                frame_time,
+                                severity,
+                                {manual_info["event_id"]: manual_info["label"]},
+                                {},
+                                [],
+                                set(),
+                            )
+                            self.active_review_segments[camera] = api_segment
+
+                            if manual_info["state"] == ManualEventState.start:
+                                self.indefinite_events[camera][
+                                    manual_info["event_id"]
+                                ] = manual_info["label"]
+                                # temporarily make it so this event can not end
+                                api_segment.last_alert_time = sys.maxsize
+                                api_segment.last_detection_time = sys.maxsize
+                            elif manual_info["state"] == ManualEventState.complete:
+                                api_segment.last_alert_time = manual_info["end_time"]
+                                api_segment.last_detection_time = manual_info[
+                                    "end_time"
+                                ]
+                        else:
+                            logger.warning(
+                                f"Manual event API has been called for {camera}, but alerts and detections are disabled. This manual event will not appear as an alert or detection."
+                            )
+                    elif topic == DetectionTypeEnum.lpr:
+                        if self.config.cameras[camera].review.detections.enabled:
+                            lpr_segment = PendingReviewSegment(
+                                camera,
+                                frame_time,
+                                SeverityEnum.detection,
+                                {manual_info["event_id"]: manual_info["label"]},
+                                {},
+                                [],
+                                set(),
+                            )
+                            self.active_review_segments[camera] = lpr_segment
+
+                            if manual_info["state"] == ManualEventState.start:
+                                self.indefinite_events[camera][
+                                    manual_info["event_id"]
+                                ] = manual_info["label"]
+                                # temporarily make it so this event can not end
+                                lpr_segment.last_alert_time = sys.maxsize
+                                lpr_segment.last_detection_time = sys.maxsize
+                            elif manual_info["state"] == ManualEventState.complete:
+                                lpr_segment.last_alert_time = manual_info["end_time"]
+                                lpr_segment.last_detection_time = manual_info[
+                                    "end_time"
+                                ]
+                        else:
+                            logger.warning(
+                                f"Dedicated LPR camera API has been called for {camera}, but detections are disabled. LPR events will not appear as a detection."
+                            )
+        finally:
+            logger_subscriber.stop()
+            self.config_subscriber.stop()
+            self.requestor.stop()
+            self.detection_subscriber.stop()
         logger.info("Exiting review maintainer...")

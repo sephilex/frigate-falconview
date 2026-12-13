@@ -4,6 +4,7 @@ import logging
 import math
 import os
 from collections import defaultdict
+from collections.abc import Callable
 from statistics import median
 from typing import Any, cast
 
@@ -15,6 +16,7 @@ from frigate.config import (
     FilterConfig,
     UIConfig,
 )
+from frigate.config.holder import ConfigHolder
 from frigate.const import CLIPS_DIR, REPLAY_CAMERA_PREFIX, THUMB_DIR
 from frigate.detectors.detector_config import ModelConfig
 from frigate.review.types import SeverityEnum
@@ -46,6 +48,8 @@ class TrackedObject:
         ui_config: UIConfig,
         frame_cache: dict[float, dict[str, Any]],
         obj_data: dict[str, Any],
+        ui_config_getter: Callable[[], UIConfig] | None = None,
+        config_holder: ConfigHolder | None = None,
     ) -> None:
         # set the score history then remove as it is not part of object state
         self.score_history: list[float] = obj_data["score_history"]
@@ -60,7 +64,9 @@ class TrackedObject:
             if attr in model_config.non_logo_attributes
         ]
         self.camera_config = camera_config
-        self.ui_config = ui_config
+        self._ui_config = ui_config
+        self._ui_config_getter = ui_config_getter
+        self._config_holder = config_holder
         self.frame_cache = frame_cache
         self.zone_presence: dict[str, int] = {}
         self.zone_loitering: dict[str, int] = {}
@@ -84,6 +90,21 @@ class TrackedObject:
         self.velocity_angle = 0
         self.path_data: list[tuple[Any, float]] = []
         self.previous = self.to_dict()
+
+    @property
+    def ui_config(self) -> UIConfig:
+        """Return the active UI config, reflecting live updates when wired."""
+        if self._config_holder is not None:
+            return self._config_holder.config.ui
+        if self._ui_config_getter is not None:
+            return self._ui_config_getter()
+        return self._ui_config
+
+    @ui_config.setter
+    def ui_config(self, value: UIConfig) -> None:
+        self._ui_config = value
+        self._ui_config_getter = None
+        self._config_holder = None
 
     @property
     def max_severity(self) -> str | None:

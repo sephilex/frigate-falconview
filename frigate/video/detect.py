@@ -12,6 +12,7 @@ import cv2
 
 from frigate.camera import CameraMetrics, PTZMetrics
 from frigate.comms.inter_process import InterProcessRequestor
+from frigate.comms.logger_updater import LoggerConfigSubscriber
 from frigate.config import CameraConfig, DetectConfig, LoggerConfig, ModelConfig
 from frigate.config.camera.camera import CameraTypeEnum
 from frigate.config.camera.updater import (
@@ -201,6 +202,7 @@ def process_frames(
             CameraConfigUpdateEnum.objects,
         ],
     )
+    logger_subscriber = LoggerConfigSubscriber()
 
     fps_tracker = EventsPerSecond()
     fps_tracker.start()
@@ -224,333 +226,342 @@ def process_frames(
             attr for attr in model_config.all_attributes if attr != "license_plate"
         ]
 
-    while not stop_event.is_set():
-        updated_configs = config_subscriber.check_for_updates()
+    try:
+        while not stop_event.is_set():
+            logger_subscriber.check_for_updates()
+            updated_configs = config_subscriber.check_for_updates()
 
-        if "enabled" in updated_configs:
-            prev_enabled = camera_enabled
-            camera_enabled = camera_config.enabled
+            if "enabled" in updated_configs:
+                prev_enabled = camera_enabled
+                camera_enabled = camera_config.enabled
 
-        if "motion" in updated_configs:
-            motion_detector.config = camera_config.motion
-            motion_detector.update_mask()
+            if "motion" in updated_configs:
+                motion_detector.config = camera_config.motion
+                motion_detector.update_mask()
 
-        if (
-            not camera_enabled
-            and prev_enabled != camera_enabled
-            and camera_metrics.frame_queue.empty()
-        ):
-            logger.debug(
-                f"Camera {camera_config.name} disabled, clearing tracked objects"
-            )
-            prev_enabled = camera_enabled
+            if (
+                not camera_enabled
+                and prev_enabled != camera_enabled
+                and camera_metrics.frame_queue.empty()
+            ):
+                logger.debug(
+                    f"Camera {camera_config.name} disabled, clearing tracked objects"
+                )
+                prev_enabled = camera_enabled
 
-            # Clear norfair's dictionaries
-            object_tracker.tracked_objects.clear()
-            object_tracker.disappeared.clear()
-            object_tracker.stationary_box_history.clear()
-            object_tracker.positions.clear()
-            object_tracker.track_id_map.clear()
+                # Clear norfair's dictionaries
+                object_tracker.tracked_objects.clear()
+                object_tracker.disappeared.clear()
+                object_tracker.stationary_box_history.clear()
+                object_tracker.positions.clear()
+                object_tracker.track_id_map.clear()
 
-            # Clear internal norfair states
-            for trackers_by_type in object_tracker.trackers.values():
-                for tracker in trackers_by_type.values():
+                # Clear internal norfair states
+                for trackers_by_type in object_tracker.trackers.values():
+                    for tracker in trackers_by_type.values():
+                        tracker.tracked_objects = []
+                for tracker in object_tracker.default_tracker.values():
                     tracker.tracked_objects = []
-            for tracker in object_tracker.default_tracker.values():
-                tracker.tracked_objects = []
 
-        if not camera_enabled:
-            time.sleep(0.1)
-            continue
+            if not camera_enabled:
+                time.sleep(0.1)
+                continue
 
-        if datetime.now().astimezone(UTC) > next_region_update:
-            region_grid = requestor.send_data(REQUEST_REGION_GRID, camera_config.name)
-            next_region_update = get_tomorrow_at_time(2)
+            if datetime.now().astimezone(UTC) > next_region_update:
+                region_grid = requestor.send_data(
+                    REQUEST_REGION_GRID, camera_config.name
+                )
+                next_region_update = get_tomorrow_at_time(2)
 
-        try:
-            if exit_on_empty:
-                frame_name, frame_time = frame_queue.get(False)
-            else:
-                frame_name, frame_time = frame_queue.get(True, 1)
-        except queue.Empty:
-            if exit_on_empty:
-                logger.info("Exiting track_objects...")
-                break
-            continue
+            try:
+                if exit_on_empty:
+                    frame_name, frame_time = frame_queue.get(False)
+                else:
+                    frame_name, frame_time = frame_queue.get(True, 1)
+            except queue.Empty:
+                if exit_on_empty:
+                    logger.info("Exiting track_objects...")
+                    break
+                continue
 
-        camera_metrics.detection_frame.value = frame_time
-        ptz_metrics.frame_time.value = frame_time
+            camera_metrics.detection_frame.value = frame_time
+            ptz_metrics.frame_time.value = frame_time
 
-        frame = frame_manager.get(frame_name, (frame_shape[0] * 3 // 2, frame_shape[1]))
-
-        if frame is None:
-            logger.debug(
-                f"{camera_config.name}: frame {frame_time} is not in memory store."
+            frame = frame_manager.get(
+                frame_name, (frame_shape[0] * 3 // 2, frame_shape[1])
             )
-            continue
 
-        # look for motion if enabled
-        motion_boxes = motion_detector.detect(frame)
+            if frame is None:
+                logger.debug(
+                    f"{camera_config.name}: frame {frame_time} is not in memory store."
+                )
+                continue
 
-        regions = []
-        consolidated_detections = []
+            # look for motion if enabled
+            motion_boxes = motion_detector.detect(frame)
 
-        # if detection is disabled
-        if not camera_config.detect.enabled:
-            object_tracker.match_and_update(frame_name, frame_time, [])
-        else:
-            # get stationary object ids
-            # check every Nth frame for stationary objects
-            # disappeared objects are not stationary
-            # also check for overlapping motion boxes
-            if stationary_frame_counter == camera_config.detect.stationary.interval:
-                stationary_frame_counter = 0
-                stationary_object_ids = []
+            regions = []
+            consolidated_detections = []
+
+            # if detection is disabled
+            if not camera_config.detect.enabled:
+                object_tracker.match_and_update(frame_name, frame_time, [])
             else:
-                stationary_frame_counter += 1
-                stationary_object_ids = [
-                    obj["id"]
+                # get stationary object ids
+                # check every Nth frame for stationary objects
+                # disappeared objects are not stationary
+                # also check for overlapping motion boxes
+                if stationary_frame_counter == camera_config.detect.stationary.interval:
+                    stationary_frame_counter = 0
+                    stationary_object_ids = []
+                else:
+                    stationary_frame_counter += 1
+                    stationary_object_ids = [
+                        obj["id"]
+                        for obj in object_tracker.tracked_objects.values()
+                        # if it has exceeded the stationary threshold
+                        if obj["motionless_count"]
+                        >= camera_config.detect.stationary.threshold
+                        # and it hasn't disappeared
+                        and object_tracker.disappeared[obj["id"]] == 0
+                        # and it doesn't overlap with any current motion boxes when not calibrating
+                        and not intersects_any(
+                            obj["box"],
+                            [] if motion_detector.is_calibrating() else motion_boxes,
+                        )
+                    ]
+
+                # get tracked object boxes that aren't stationary
+                tracked_object_boxes = [
+                    (
+                        # use existing object box for stationary objects
+                        obj["estimate"]
+                        if obj["motionless_count"]
+                        < camera_config.detect.stationary.threshold
+                        else obj["box"]
+                    )
                     for obj in object_tracker.tracked_objects.values()
-                    # if it has exceeded the stationary threshold
-                    if obj["motionless_count"]
-                    >= camera_config.detect.stationary.threshold
-                    # and it hasn't disappeared
-                    and object_tracker.disappeared[obj["id"]] == 0
-                    # and it doesn't overlap with any current motion boxes when not calibrating
-                    and not intersects_any(
-                        obj["box"],
-                        [] if motion_detector.is_calibrating() else motion_boxes,
+                    if obj["id"] not in stationary_object_ids
+                ]
+                object_boxes = (
+                    tracked_object_boxes + object_tracker.untracked_object_boxes
+                )
+
+                # get consolidated regions for tracked objects
+                regions = [
+                    get_cluster_region(
+                        frame_shape, region_min_size, candidate, object_boxes
+                    )
+                    for candidate in get_cluster_candidates(
+                        frame_shape, region_min_size, object_boxes
                     )
                 ]
 
-            # get tracked object boxes that aren't stationary
-            tracked_object_boxes = [
-                (
-                    # use existing object box for stationary objects
-                    obj["estimate"]
-                    if obj["motionless_count"]
-                    < camera_config.detect.stationary.threshold
-                    else obj["box"]
-                )
-                for obj in object_tracker.tracked_objects.values()
-                if obj["id"] not in stationary_object_ids
-            ]
-            object_boxes = tracked_object_boxes + object_tracker.untracked_object_boxes
-
-            # get consolidated regions for tracked objects
-            regions = [
-                get_cluster_region(
-                    frame_shape, region_min_size, candidate, object_boxes
-                )
-                for candidate in get_cluster_candidates(
-                    frame_shape, region_min_size, object_boxes
-                )
-            ]
-
-            # only add in the motion boxes when not calibrating and a ptz is not moving via autotracking
-            # the ptz timestamps are only maintained while autotracking is on, so gate
-            # on the metric rather than trusting them to be reset otherwise
-            ptz_moving = ptz_metrics.autotracker_enabled.value and (
-                ptz_moving_at_frame_time(
-                    frame_time,
-                    ptz_metrics.start_time.value,
-                    ptz_metrics.stop_time.value,
-                )
-            )
-
-            if not motion_detector.is_calibrating() and not ptz_moving:
-                # find motion boxes that are not inside tracked object regions
-                standalone_motion_boxes = [
-                    b for b in motion_boxes if not inside_any(b, regions)
-                ]
-
-                if standalone_motion_boxes:
-                    motion_clusters = get_cluster_candidates(
-                        frame_shape,
-                        region_min_size,
-                        standalone_motion_boxes,
+                # only add in the motion boxes when not calibrating and a ptz is not moving via autotracking
+                # the ptz timestamps are only maintained while autotracking is on, so gate
+                # on the metric rather than trusting them to be reset otherwise
+                ptz_moving = ptz_metrics.autotracker_enabled.value and (
+                    ptz_moving_at_frame_time(
+                        frame_time,
+                        ptz_metrics.start_time.value,
+                        ptz_metrics.stop_time.value,
                     )
-                    motion_regions = [
-                        get_cluster_region_from_grid(
+                )
+
+                if not motion_detector.is_calibrating() and not ptz_moving:
+                    # find motion boxes that are not inside tracked object regions
+                    standalone_motion_boxes = [
+                        b for b in motion_boxes if not inside_any(b, regions)
+                    ]
+
+                    if standalone_motion_boxes:
+                        motion_clusters = get_cluster_candidates(
                             frame_shape,
                             region_min_size,
-                            candidate,
                             standalone_motion_boxes,
-                            region_grid,
                         )
-                        for candidate in motion_clusters
+                        motion_regions = [
+                            get_cluster_region_from_grid(
+                                frame_shape,
+                                region_min_size,
+                                candidate,
+                                standalone_motion_boxes,
+                                region_grid,
+                            )
+                            for candidate in motion_clusters
+                        ]
+                        regions += motion_regions
+
+                # if starting up, get the next startup scan region
+                if startup_scan:
+                    for region in get_startup_regions(
+                        frame_shape, region_min_size, region_grid
+                    ):
+                        regions.append(region)
+                    startup_scan = False
+
+                # resize regions and detect
+                # seed with stationary objects
+                detections = [
+                    (
+                        obj["label"],
+                        obj["score"],
+                        obj["box"],
+                        obj["area"],
+                        obj["ratio"],
+                        obj["region"],
+                    )
+                    for obj in object_tracker.tracked_objects.values()
+                    if obj["id"] in stationary_object_ids
+                ]
+
+                for region in regions:
+                    detections.extend(
+                        detect(
+                            camera_config.detect,
+                            object_detector,
+                            frame,
+                            model_config,
+                            region,
+                            camera_config.objects.track,
+                            camera_config.objects.filters,
+                        )
+                    )
+
+                consolidated_detections = reduce_detections(frame_shape, detections)
+
+                # if detection was run on this frame, consolidate
+                if len(regions) > 0:
+                    tracked_detections = [
+                        d for d in consolidated_detections if d[0] not in all_attributes
                     ]
-                    regions += motion_regions
+                    # now that we have refined our detections, we need to track objects
+                    object_tracker.match_and_update(
+                        frame_name, frame_time, tracked_detections
+                    )
+                # else, just update the frame times for the stationary objects
+                else:
+                    object_tracker.update_frame_times(frame_name, frame_time)
 
-            # if starting up, get the next startup scan region
-            if startup_scan:
-                for region in get_startup_regions(
-                    frame_shape, region_min_size, region_grid
-                ):
-                    regions.append(region)
-                startup_scan = False
+            # build detections
+            detections = {}
+            for obj in object_tracker.tracked_objects.values():
+                detections[obj["id"]] = {**obj, "attributes": []}
 
-            # resize regions and detect
-            # seed with stationary objects
-            detections = [
-                (
-                    obj["label"],
-                    obj["score"],
-                    obj["box"],
-                    obj["area"],
-                    obj["ratio"],
-                    obj["region"],
-                )
-                for obj in object_tracker.tracked_objects.values()
-                if obj["id"] in stationary_object_ids
+            # assign each detected attribute to the best matching object.
+            # iterate consolidated_detections once so attributes that appear under
+            # multiple parent labels in attributes_map (e.g. license_plate is in
+            # both "car" and "motorcycle") are not appended more than once
+            all_objects: list[dict[str, Any]] = object_tracker.tracked_objects.values()
+            detected_attributes = [
+                TrackedObjectAttribute(d)
+                for d in consolidated_detections
+                if d[0] in all_attributes
             ]
+            for attribute in detected_attributes:
+                filtered_objects = filter(
+                    lambda o: attribute.label in attributes_map.get(o["label"], []),
+                    all_objects,
+                )
+                selected_object_id = attribute.find_best_object(filtered_objects)
 
-            for region in regions:
-                detections.extend(
-                    detect(
-                        camera_config.detect,
-                        object_detector,
-                        frame,
-                        model_config,
-                        region,
-                        camera_config.objects.track,
-                        camera_config.objects.filters,
+                if selected_object_id is not None:
+                    detections[selected_object_id]["attributes"].append(
+                        attribute.get_tracking_data()
+                    )
+
+            # debug object tracking
+            if False:
+                bgr_frame = cv2.cvtColor(
+                    frame,
+                    cv2.COLOR_YUV2BGR_I420,
+                )
+                object_tracker.debug_draw(bgr_frame, frame_time)
+                cv2.imwrite(
+                    f"debug/frames/track-{'{:.6f}'.format(frame_time)}.jpg", bgr_frame
+                )
+            # debug
+            if False:
+                bgr_frame = cv2.cvtColor(
+                    frame,
+                    cv2.COLOR_YUV2BGR_I420,
+                )
+
+                for m_box in motion_boxes:
+                    cv2.rectangle(
+                        bgr_frame,
+                        (m_box[0], m_box[1]),
+                        (m_box[2], m_box[3]),
+                        (0, 0, 255),
+                        2,
+                    )
+
+                for b in tracked_object_boxes:
+                    cv2.rectangle(
+                        bgr_frame,
+                        (b[0], b[1]),
+                        (b[2], b[3]),
+                        (255, 0, 0),
+                        2,
+                    )
+
+                for obj in object_tracker.tracked_objects.values():
+                    if obj["frame_time"] == frame_time:
+                        thickness = 2
+                        color = model_config.colormap.get(obj["label"], (255, 255, 255))
+                    else:
+                        thickness = 1
+                        color = (255, 0, 0)
+
+                    # draw the bounding boxes on the frame
+                    box = obj["box"]
+
+                    draw_box_with_label(
+                        bgr_frame,
+                        box[0],
+                        box[1],
+                        box[2],
+                        box[3],
+                        obj["label"],
+                        obj["id"],
+                        thickness=thickness,
+                        color=color,
+                    )
+
+                for region in regions:
+                    cv2.rectangle(
+                        bgr_frame,
+                        (region[0], region[1]),
+                        (region[2], region[3]),
+                        (0, 255, 0),
+                        2,
+                    )
+
+                cv2.imwrite(
+                    f"debug/frames/{camera_config.name}-{'{:.6f}'.format(frame_time)}.jpg",
+                    bgr_frame,
+                )
+            # add to the queue if not full
+            if detected_objects_queue.full():
+                frame_manager.close(frame_name)
+                continue
+            else:
+                fps_tracker.update()
+                camera_metrics.process_fps.value = fps_tracker.eps()
+                detected_objects_queue.put(
+                    (
+                        camera_config.name,
+                        frame_name,
+                        frame_time,
+                        detections,
+                        motion_boxes,
+                        regions,
                     )
                 )
-
-            consolidated_detections = reduce_detections(frame_shape, detections)
-
-            # if detection was run on this frame, consolidate
-            if len(regions) > 0:
-                tracked_detections = [
-                    d for d in consolidated_detections if d[0] not in all_attributes
-                ]
-                # now that we have refined our detections, we need to track objects
-                object_tracker.match_and_update(
-                    frame_name, frame_time, tracked_detections
-                )
-            # else, just update the frame times for the stationary objects
-            else:
-                object_tracker.update_frame_times(frame_name, frame_time)
-
-        # build detections
-        detections = {}
-        for obj in object_tracker.tracked_objects.values():
-            detections[obj["id"]] = {**obj, "attributes": []}
-
-        # assign each detected attribute to the best matching object.
-        # iterate consolidated_detections once so attributes that appear under
-        # multiple parent labels in attributes_map (e.g. license_plate is in
-        # both "car" and "motorcycle") are not appended more than once
-        all_objects: list[dict[str, Any]] = object_tracker.tracked_objects.values()
-        detected_attributes = [
-            TrackedObjectAttribute(d)
-            for d in consolidated_detections
-            if d[0] in all_attributes
-        ]
-        for attribute in detected_attributes:
-            filtered_objects = filter(
-                lambda o: attribute.label in attributes_map.get(o["label"], []),
-                all_objects,
-            )
-            selected_object_id = attribute.find_best_object(filtered_objects)
-
-            if selected_object_id is not None:
-                detections[selected_object_id]["attributes"].append(
-                    attribute.get_tracking_data()
-                )
-
-        # debug object tracking
-        if False:
-            bgr_frame = cv2.cvtColor(
-                frame,
-                cv2.COLOR_YUV2BGR_I420,
-            )
-            object_tracker.debug_draw(bgr_frame, frame_time)
-            cv2.imwrite(
-                f"debug/frames/track-{'{:.6f}'.format(frame_time)}.jpg", bgr_frame
-            )
-        # debug
-        if False:
-            bgr_frame = cv2.cvtColor(
-                frame,
-                cv2.COLOR_YUV2BGR_I420,
-            )
-
-            for m_box in motion_boxes:
-                cv2.rectangle(
-                    bgr_frame,
-                    (m_box[0], m_box[1]),
-                    (m_box[2], m_box[3]),
-                    (0, 0, 255),
-                    2,
-                )
-
-            for b in tracked_object_boxes:
-                cv2.rectangle(
-                    bgr_frame,
-                    (b[0], b[1]),
-                    (b[2], b[3]),
-                    (255, 0, 0),
-                    2,
-                )
-
-            for obj in object_tracker.tracked_objects.values():
-                if obj["frame_time"] == frame_time:
-                    thickness = 2
-                    color = model_config.colormap.get(obj["label"], (255, 255, 255))
-                else:
-                    thickness = 1
-                    color = (255, 0, 0)
-
-                # draw the bounding boxes on the frame
-                box = obj["box"]
-
-                draw_box_with_label(
-                    bgr_frame,
-                    box[0],
-                    box[1],
-                    box[2],
-                    box[3],
-                    obj["label"],
-                    obj["id"],
-                    thickness=thickness,
-                    color=color,
-                )
-
-            for region in regions:
-                cv2.rectangle(
-                    bgr_frame,
-                    (region[0], region[1]),
-                    (region[2], region[3]),
-                    (0, 255, 0),
-                    2,
-                )
-
-            cv2.imwrite(
-                f"debug/frames/{camera_config.name}-{'{:.6f}'.format(frame_time)}.jpg",
-                bgr_frame,
-            )
-        # add to the queue if not full
-        if detected_objects_queue.full():
-            frame_manager.close(frame_name)
-            continue
-        else:
-            fps_tracker.update()
-            camera_metrics.process_fps.value = fps_tracker.eps()
-            detected_objects_queue.put(
-                (
-                    camera_config.name,
-                    frame_name,
-                    frame_time,
-                    detections,
-                    motion_boxes,
-                    regions,
-                )
-            )
-            camera_metrics.detection_fps.value = object_detector.fps.eps()
-            frame_manager.close(frame_name)
-
-    motion_detector.stop()
-    requestor.stop()
-    config_subscriber.stop()
+                camera_metrics.detection_fps.value = object_detector.fps.eps()
+                frame_manager.close(frame_name)
+    finally:
+        motion_detector.stop()
+        requestor.stop()
+        config_subscriber.stop()
+        logger_subscriber.stop()

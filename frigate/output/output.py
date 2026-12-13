@@ -17,6 +17,7 @@ from ws4py.server.wsgiutils import WebSocketWSGIApplication
 
 from frigate.comms.config_updater import ConfigSubscriber
 from frigate.comms.detections_updater import DetectionSubscriber, DetectionTypeEnum
+from frigate.comms.logger_updater import LoggerConfigSubscriber
 from frigate.comms.ws import WebSocket
 from frigate.config import FrigateConfig
 from frigate.config.camera.updater import (
@@ -144,6 +145,7 @@ class OutputProcess(FrigateProcess):
             ],
         )
         birdseye_config_subscriber = ConfigSubscriber("config/birdseye", exact=True)
+        logger_subscriber = LoggerConfigSubscriber()
 
         jsmpeg_cameras: dict[str, JsmpegCamera] = {}
         birdseye: Birdseye | None = None
@@ -173,6 +175,7 @@ class OutputProcess(FrigateProcess):
         websocket_thread.start()
 
         while not self.stop_event.is_set():
+            logger_subscriber.check_for_updates()
             update_topic, birdseye_config = (
                 birdseye_config_subscriber.check_for_update()
             )
@@ -327,6 +330,7 @@ class OutputProcess(FrigateProcess):
 
         config_subscriber.stop()
         birdseye_config_subscriber.stop()
+        logger_subscriber.stop()
         websocket_server.manager.close_all()
         websocket_server.manager.stop()
         websocket_server.manager.join()

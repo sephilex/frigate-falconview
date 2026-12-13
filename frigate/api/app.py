@@ -16,6 +16,7 @@ from typing import Any
 
 import aiofiles
 import ruamel.yaml
+import zmq
 from fastapi import APIRouter, Body, Path, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.params import Depends
@@ -61,6 +62,7 @@ from frigate.jobs.media_sync import (
     get_media_sync_job_by_id,
     start_media_sync_job,
 )
+from frigate.log import apply_log_levels
 from frigate.models import Event, Timeline
 from frigate.stats.prometheus import get_metrics, update_metrics
 from frigate.types import JobStatusTypesEnum
@@ -1009,6 +1011,61 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
         )
 
 
+def _apply_zero_restart_hot_reload(
+    request: Request,
+    config: FrigateConfig,
+    update_keys: Any,
+    update_topic: str | None,
+    requires_restart: int,
+    published_topics: set[str],
+) -> None:
+    """Apply and broadcast Tier-2 zero-restart settings after config swap."""
+    config_publisher = getattr(request.app, "config_publisher", None)
+    publisher = getattr(config_publisher, "publisher", None)
+
+    def _touches_prefix(prefix: str) -> bool:
+        return any(key == prefix or key.startswith(f"{prefix}.") for key in update_keys)
+
+    def _publish_once(topic: str, settings: Any) -> None:
+        if topic in published_topics:
+            return
+        if publisher is not None:
+            publisher.publish(topic, settings)
+        published_topics.add(topic)
+
+    if update_topic == "config/logger" or (
+        requires_restart == 0 and _touches_prefix("logger")
+    ):
+        apply_log_levels(
+            config.logger.default.value,
+            {name: level.value for name, level in config.logger.logs.items()},
+        )
+        _publish_once("config/logger", config.logger)
+
+    if update_topic in ("config/database", "config/database/pool") or (
+        requires_restart == 0 and _touches_prefix("database.pool.hnsw_ef_search")
+    ):
+        database = getattr(request.app, "frigate_database", None)
+        set_ef_search = getattr(database, "set_hnsw_ef_search", None)
+        if callable(set_ef_search):
+            set_ef_search(config.database.pool.hnsw_ef_search)
+        _publish_once("config/database/pool", config.database.pool)
+
+    if update_topic == "config/semantic_search" or (
+        requires_restart == 0
+        and _touches_prefix("semantic_search.text_model_idle_unload")
+    ):
+        _publish_once("config/semantic_search", config.semantic_search)
+
+    if update_topic == "config/telemetry" or (
+        requires_restart == 0 and _touches_prefix("telemetry")
+    ):
+        _publish_once("config/telemetry", config.telemetry)
+
+    if update_topic == "config/ui" or (requires_restart == 0 and _touches_prefix("ui")):
+        _publish_once("config/ui", config.ui)
+
+
 @router.put("/config/set", dependencies=[Depends(require_role(["admin"]))])
 def config_set(request: Request, body: AppConfigSetBody):
     config_file = find_config_file()
@@ -1183,6 +1240,9 @@ def config_set(request: Request, body: AppConfigSetBody):
             if body.requires_restart == 0 or body.update_topic:
                 old_config: FrigateConfig = request.app.frigate_config
                 swap_runtime_config(request.app, config)
+                config_publisher = getattr(request.app, "config_publisher", None)
+                publisher = getattr(config_publisher, "publisher", None)
+                published_topics: set[str] = set()
 
                 if body.update_topic:
                     if body.update_topic.startswith("config/cameras/"):
@@ -1195,10 +1255,13 @@ def config_set(request: Request, body: AppConfigSetBody):
                                 settings = config.get_nested_object(
                                     f"config/cameras/{camera_name}/{field}"
                                 )
-                                request.app.config_publisher.publish_update(
-                                    CameraConfigUpdateTopic(enum_value, camera_name),
-                                    settings,
-                                )
+                                if config_publisher is not None:
+                                    config_publisher.publish_update(
+                                        CameraConfigUpdateTopic(
+                                            enum_value, camera_name
+                                        ),
+                                        settings,
+                                    )
                         else:
                             if field == "add":
                                 settings = config.cameras[camera]
@@ -1207,20 +1270,21 @@ def config_set(request: Request, body: AppConfigSetBody):
                             else:
                                 settings = config.get_nested_object(body.update_topic)
 
-                            request.app.config_publisher.publish_update(
-                                CameraConfigUpdateTopic(
-                                    CameraConfigUpdateEnum[field], camera
-                                ),
-                                settings,
-                            )
+                            if config_publisher is not None:
+                                config_publisher.publish_update(
+                                    CameraConfigUpdateTopic(
+                                        CameraConfigUpdateEnum[field], camera
+                                    ),
+                                    settings,
+                                )
                     else:
                         # Generic handling for global config updates
                         settings = config.get_nested_object(body.update_topic)
 
                         # Publish None for removal, actual config for add/update
-                        request.app.config_publisher.publisher.publish(
-                            body.update_topic, settings
-                        )
+                        if publisher is not None:
+                            publisher.publish(body.update_topic, settings)
+                        published_topics.add(body.update_topic)
 
                         # a config/cameras/* topic publishes camera copies, a
                         # global topic the global object. FrigateConfig.parse
@@ -1228,10 +1292,25 @@ def config_set(request: Request, body: AppConfigSetBody):
                         # and workers read both objects, so any such section
                         # needs its camera copies sent alongside the global
                         # publish above.
-                        if body.update_topic == "config/birdseye":
+                        if (
+                            body.update_topic == "config/birdseye"
+                            and config_publisher is not None
+                        ):
                             publish_camera_section_updates(
                                 request.app, config, CameraConfigUpdateEnum.birdseye
                             )
+
+                try:
+                    _apply_zero_restart_hot_reload(
+                        request,
+                        config,
+                        updates.keys(),
+                        body.update_topic,
+                        body.requires_restart,
+                        published_topics,
+                    )
+                except (zmq.ZMQError, ValueError):
+                    logger.exception("Failed to apply zero-restart hot reload updates")
 
             return JSONResponse(
                 content=(

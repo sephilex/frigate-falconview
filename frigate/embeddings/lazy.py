@@ -2,6 +2,7 @@
 
 import gc
 import logging
+import math
 import threading
 import time
 from typing import Any
@@ -54,12 +55,15 @@ class IdleUnloadingModel:
             raise ValueError("unload_attrs must not be empty")
 
         self._model = model
+        self._base_check_interval = float(check_interval)
         self._idle_timeout = float(idle_timeout)
+        self._last_positive_timeout = self._idle_timeout
         # checking less often than the timeout would keep the model loaded
         # for up to twice as long as configured
-        self._check_interval = min(float(check_interval), self._idle_timeout)
+        self._check_interval = min(self._base_check_interval, self._idle_timeout)
         self._unload_attrs = tuple(unload_attrs)
         self._lock = threading.Lock()
+        self._config_lock = threading.Lock()
         self._last_used = time.monotonic()
         self._stop_event = threading.Event()
         # set after every call and on stop, wakes the watcher while unloaded
@@ -74,11 +78,13 @@ class IdleUnloadingModel:
     def __call__(self, inputs: Any, **kwargs: Any) -> list[Any]:
         """Run inference on the wrapped model, loading it first if needed."""
         with self._lock:
+            was_loaded = self.is_loaded
             try:
                 return self._model(inputs, **kwargs)  # type: ignore[call-arg]
             finally:
                 self._last_used = time.monotonic()
-                self._wake_event.set()
+                if not was_loaded:
+                    self._wake_event.set()
 
     def __getattr__(self, name: str) -> Any:
         # Only reached when normal lookup fails. Guard against recursion while
@@ -103,6 +109,63 @@ class IdleUnloadingModel:
         """Return the monotonic timestamp of the last inference call."""
         return self._last_used
 
+    @property
+    def idle_timeout(self) -> float:
+        """Return the active idle unload timeout in seconds (0 means paused)."""
+        with self._config_lock:
+            return self._idle_timeout
+
+    @property
+    def is_paused(self) -> bool:
+        """Return True when idle unloading is temporarily paused."""
+        with self._config_lock:
+            return self._idle_timeout <= 0
+
+    def set_idle_timeout(self, idle_timeout: float) -> None:
+        """Update the idle timeout live, pausing if set to 0, and wake watcher."""
+        if (
+            isinstance(idle_timeout, bool)
+            or not isinstance(idle_timeout, (int, float))
+            or math.isnan(idle_timeout)
+            or math.isinf(idle_timeout)
+            or idle_timeout < 0
+        ):
+            raise ValueError("idle_timeout must be a non-negative finite number")
+
+        timeout = float(idle_timeout)
+        with self._config_lock:
+            was_paused = self._idle_timeout <= 0
+            self._idle_timeout = timeout
+            if timeout > 0:
+                self._last_positive_timeout = timeout
+                self._check_interval = min(self._base_check_interval, timeout)
+                if was_paused:
+                    self._last_used = time.monotonic()
+
+        self._wake_event.set()
+
+    def pause(self) -> None:
+        """Pause automatic idle unloading without stopping the watcher thread."""
+        self.set_idle_timeout(0)
+
+    def resume(self, idle_timeout: float | None = None) -> None:
+        """Resume automatic idle unloading with a new or previously active timeout."""
+        if idle_timeout is None:
+            with self._config_lock:
+                target = self._last_positive_timeout
+        else:
+            if (
+                isinstance(idle_timeout, bool)
+                or not isinstance(idle_timeout, (int, float))
+                or math.isnan(idle_timeout)
+                or math.isinf(idle_timeout)
+                or idle_timeout <= 0
+            ):
+                raise ValueError("idle_timeout must be greater than 0")
+            target = float(idle_timeout)
+
+        self.set_idle_timeout(target)
+
     def unload_now(self) -> bool:
         """Unload the wrapped model immediately, waiting for running inference.
 
@@ -126,14 +189,25 @@ class IdleUnloadingModel:
 
     def _watch_idle(self) -> None:
         while not self._stop_event.is_set():
-            if not self.is_loaded:
-                # nothing to unload, sleep until the next call or stop
+            with self._config_lock:
+                idle_timeout = self._idle_timeout
+                check_interval = self._check_interval
+
+            if not self.is_loaded or idle_timeout <= 0:
+                # Nothing to unload or idle unloading paused: sleep until next
+                # call, config update, or stop.
                 self._wake_event.wait()
                 self._wake_event.clear()
                 continue
 
-            if self._stop_event.wait(self._check_interval):
-                break
+            if self._wake_event.wait(check_interval):
+                self._wake_event.clear()
+                if self._stop_event.is_set():
+                    break
+                with self._config_lock:
+                    idle_timeout = self._idle_timeout
+                if idle_timeout <= 0:
+                    continue
 
             try:
                 self._maybe_unload()
@@ -159,8 +233,13 @@ class IdleUnloadingModel:
             self._lock.release()
 
     def _is_idle(self) -> bool:
+        with self._config_lock:
+            idle_timeout = self._idle_timeout
+
         return (
-            self.is_loaded and time.monotonic() - self._last_used >= self._idle_timeout
+            idle_timeout > 0
+            and self.is_loaded
+            and time.monotonic() - self._last_used >= idle_timeout
         )
 
     def _unload_locked(self) -> bool:

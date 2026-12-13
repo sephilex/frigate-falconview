@@ -489,6 +489,11 @@ def stats_snapshot(
 
     get_processing_stats(config, stats, hwaccel_errors)
 
+    if not config.telemetry.version_check:
+        stats_tracking["latest_frigate_version"] = "disabled"
+    elif stats_tracking.get("latest_frigate_version") == "disabled":
+        stats_tracking["latest_frigate_version"] = get_latest_version(config)
+
     stats["service"] = {
         "uptime": (int(time.time()) - stats_tracking["started"]),
         "version": VERSION,
