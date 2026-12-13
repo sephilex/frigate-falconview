@@ -1,0 +1,203 @@
+/*
+  Floating sidebar: glass, 12px from every edge, panel radius 20px (05
+  section 5.2). Unselected items use --text-primary because secondary text is
+  not allowed on --glass (DESIGN.md section 2.7). Group titles therefore use
+  the primary color at a smaller size rather than --text-secondary.
+*/
+
+.sidebar {
+  --w: 208px;
+  position: sticky;
+  inset-block-start: var(--space-3);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  inline-size: var(--w);
+  block-size: calc(100dvh - 2 * var(--space-3));
+  margin: var(--space-3) 0 var(--space-3) var(--space-3);
+  padding: var(--space-3) var(--space-2);
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-radius: var(--radius-lg);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-edge);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: var(--ctl-h-lg);
+  padding-inline: 10px;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.logo {
+  flex: none;
+  border-radius: 7px;
+}
+
+.group {
+  display: grid;
+  gap: 2px;
+}
+
+.groupTitle {
+  padding: var(--space-1) var(--space-3);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.list {
+  display: grid;
+  gap: 2px;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  inline-size: 100%;
+  min-block-size: var(--ctl-h-lg);
+  padding-inline: 12px;
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+  text-decoration: none;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.item > svg {
+  flex: none;
+}
+
+@media (hover: hover) {
+  .item:hover {
+    background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+  }
+}
+
+.item:active {
+  transform: scale(0.98);
+}
+
+.active,
+.active:hover {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.end {
+  margin-block-start: auto;
+}
+
+/* Collapsed: a 64px icon rail; labels stay for assistive tech. */
+.sidebar[data-collapsed="true"] {
+  --w: 64px;
+}
+
+.sidebar[data-collapsed="true"] .label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.sidebar[data-collapsed="true"] .groupTitle {
+  block-size: 1px;
+  margin: var(--space-1) var(--space-2);
+  padding: 0;
+  background: var(--border-hairline);
+}
+
+/* 1024 to 1199px (and narrower windows): always the icon rail. */
+@media (max-width: 1199.98px) {
+  .sidebar {
+    --w: 64px;
+  }
+
+  .label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .groupTitle {
+    block-size: 1px;
+    margin: var(--space-1) var(--space-2);
+    padding: 0;
+    background: var(--border-hairline);
+  }
+
+  .toggle {
+    display: none;
+  }
+}
+
+/* Below 640px (also 400% zoom): a scrolling top bar that never overflows. */
+@media (max-width: 639.98px) {
+  .sidebar,
+  .sidebar[data-collapsed="true"] {
+    position: sticky;
+    inset-block-start: 0;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-1);
+    inline-size: auto;
+    block-size: auto;
+    margin: var(--space-2);
+    padding: var(--space-1);
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-radius: var(--radius-full);
+  }
+
+  .brand {
+    padding-inline: var(--space-2);
+  }
+
+  .group,
+  .list {
+    display: flex;
+    gap: 2px;
+  }
+
+  .groupTitle,
+  .sidebar[data-collapsed="true"] .groupTitle {
+    inline-size: 1px;
+    block-size: var(--space-5);
+    margin: 0 var(--space-1);
+    align-self: center;
+  }
+
+  .item {
+    inline-size: auto;
+  }
+
+  .end {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .sidebar {
+    border: 1px solid CanvasText;
+  }
+
+  .active {
+    outline: 2px solid Highlight;
+  }
+}

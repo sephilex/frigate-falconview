@@ -2,11 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { reconnectDelay } from "./reconnect";
 import {
   applyTopicUpdate,
+  getWsConnectionStatus,
   getWsTopicValue,
   invalidateCameraActivityCache,
   processWsMessage,
+  reconnectWsNow,
+  registerWsReconnect,
   requestCameraActivityResync,
   resetWsStore,
+  setWsConnectionStatus,
+  subscribeWsConnection,
   subscribeWsMessages,
   subscribeWsTopic,
 } from "./store";
@@ -152,5 +157,38 @@ describe("ws store", () => {
     expect([0, 1, 2, 3, 4, 5, 6].map(reconnectDelay)).toEqual([
       1000, 2000, 4000, 8000, 16000, 30000, 30000,
     ]);
+  });
+});
+
+describe("ws connection state", () => {
+  afterEach(() => resetWsStore());
+
+  it("notifies only on changes and resets to connecting", () => {
+    const listener = vi.fn();
+    const stop = subscribeWsConnection(listener);
+    expect(getWsConnectionStatus()).toBe("connecting");
+    setWsConnectionStatus("open");
+    setWsConnectionStatus("open");
+    setWsConnectionStatus("disconnected");
+    expect(listener).toHaveBeenCalledTimes(2);
+    resetWsStore();
+    expect(getWsConnectionStatus()).toBe("connecting");
+    stop();
+    setWsConnectionStatus("open");
+    expect(listener).toHaveBeenCalledTimes(3);
+  });
+
+  it("forwards reconnectWsNow to the registered provider only", () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const stopFirst = registerWsReconnect(first);
+    const stopSecond = registerWsReconnect(second);
+    stopFirst(); // a stale unregister must not remove the newer handler
+    reconnectWsNow();
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    stopSecond();
+    reconnectWsNow();
+    expect(second).toHaveBeenCalledTimes(1);
   });
 });

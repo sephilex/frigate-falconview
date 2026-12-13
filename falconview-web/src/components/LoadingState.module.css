@@ -1,0 +1,49 @@
+/* A thin indeterminate bar instead of a generic spinner (DESIGN.md 12).
+   Only transform and opacity animate (DESIGN.md section 9). */
+
+.loading {
+  display: grid;
+  place-items: center;
+  min-block-size: 50dvh;
+  padding: var(--space-8);
+  animation: appear var(--dur-fast) var(--ease-out) 200ms both;
+}
+
+.bar {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  inline-size: min(240px, 60%);
+  block-size: 4px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+}
+
+.bar::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 40%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: sweep 1.2s var(--ease-out) infinite;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}

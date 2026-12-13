@@ -1,0 +1,83 @@
+/* Banners are opaque status surfaces above the page (DESIGN.md 6.11). */
+
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: var(--space-3) var(--space-5) 0 var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+}
+
+.banner[data-kind="danger"] {
+  background: var(--status-danger-soft);
+  color: var(--status-danger-text);
+}
+
+.banner[data-kind="attention"] {
+  background: var(--status-attention-soft);
+  color: var(--status-attention-text);
+}
+
+.banner > svg {
+  flex: none;
+}
+
+.text {
+  flex: 1 1 280px;
+  min-inline-size: 0;
+}
+
+.text strong {
+  font-weight: 600;
+}
+
+.action {
+  min-block-size: var(--ctl-h-sm);
+  padding-inline: var(--space-3);
+}
+
+.dialogLead {
+  color: var(--text-secondary);
+}
+
+.changes {
+  display: grid;
+  margin-block-start: var(--space-3);
+  border-block-start: 1px solid var(--border-hairline);
+}
+
+.change {
+  display: grid;
+  gap: 2px;
+  padding-block: var(--space-2);
+  border-block-end: 1px solid var(--border-hairline);
+}
+
+.changeMeta {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.note {
+  margin-block-start: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--status-attention-soft);
+  color: var(--status-attention-text);
+}
+
+@media (max-width: 639.98px) {
+  .banner {
+    margin-inline: var(--space-2);
+  }
+}
+
+@media (forced-colors: active) {
+  .banner {
+    border-color: CanvasText;
+  }
+}

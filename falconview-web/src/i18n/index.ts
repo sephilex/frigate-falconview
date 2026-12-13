@@ -37,8 +37,52 @@ export function pickLanguage(candidates: readonly string[]): string {
   return "en";
 }
 
+/** A manual language choice; without one the browser language applies. */
+export const LANGUAGE_STORAGE_KEY = "fv-lang";
+
+export type FvLanguage = (typeof FV_LANGUAGES)[number];
+
+export function isFvLanguage(value: unknown): value is FvLanguage {
+  return (FV_LANGUAGES as readonly unknown[]).includes(value);
+}
+
+export function readStoredLanguage(storage: Storage | null): FvLanguage | null {
+  try {
+    const value = storage?.getItem(LANGUAGE_STORAGE_KEY);
+    return isFvLanguage(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeStorage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Switches and persists the interface language. */
+export async function setLanguage(lng: FvLanguage): Promise<void> {
+  try {
+    safeStorage()?.setItem(LANGUAGE_STORAGE_KEY, lng);
+  } catch {
+    // applies to this page view only
+  }
+  document.documentElement.lang = lng;
+  await i18n.changeLanguage(lng);
+}
+
+/** The language the dictionaries currently resolve to. */
+export function currentLanguage(lng: string | undefined): FvLanguage {
+  return pickLanguage(lng ? [lng] : []) as FvLanguage;
+}
+
 export function initI18n() {
-  const lng = pickLanguage(navigator.languages ?? [navigator.language]);
+  const lng =
+    readStoredLanguage(safeStorage()) ??
+    pickLanguage(navigator.languages ?? [navigator.language]);
   document.documentElement.lang = lng;
 
   return i18n

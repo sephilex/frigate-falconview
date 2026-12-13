@@ -38,6 +38,8 @@ export function resetWsStore(): void {
   wsMessageSubscribers.clear();
   wsMessageIdCounter = 0;
   resyncScheduled = false;
+  // listeners unsubscribe themselves; only the value is reset
+  setWsConnectionStatus("connecting");
 }
 
 /** Parses and applies one raw WS message synchronously. */
@@ -200,4 +202,46 @@ function applyCameraActivity(payload: string): void {
       onOff(cameraConfig.review_descriptions),
     );
   }
+}
+
+/*
+ * Connection state (FalconView addition, not in upstream). Drives the global
+ * disconnect banner. "connecting" is only the first attempt after mount;
+ * once a socket closed the state stays "disconnected" through the backoff
+ * retries until one opens, so the banner does not flicker.
+ */
+export type WsConnectionStatus = "connecting" | "open" | "disconnected";
+
+let connectionStatus: WsConnectionStatus = "connecting";
+const connectionListeners = new Set<Listener>();
+let reconnectHandler: (() => void) | null = null;
+
+export function getWsConnectionStatus(): WsConnectionStatus {
+  return connectionStatus;
+}
+
+export function setWsConnectionStatus(status: WsConnectionStatus): void {
+  if (status === connectionStatus) return;
+  connectionStatus = status;
+  for (const l of Array.from(connectionListeners)) l();
+}
+
+export function subscribeWsConnection(listener: Listener): () => void {
+  connectionListeners.add(listener);
+  return () => {
+    connectionListeners.delete(listener);
+  };
+}
+
+/** Registers the provider's reconnect routine; returns the unregister. */
+export function registerWsReconnect(handler: () => void): () => void {
+  reconnectHandler = handler;
+  return () => {
+    if (reconnectHandler === handler) reconnectHandler = null;
+  };
+}
+
+/** Skips the remaining backoff and connects right away. */
+export function reconnectWsNow(): void {
+  reconnectHandler?.();
 }

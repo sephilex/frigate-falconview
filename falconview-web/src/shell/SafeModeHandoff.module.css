@@ -1,0 +1,55 @@
+/* Single column, complete at 390px (DESIGN.md section 7.7). */
+
+.page {
+  display: grid;
+  gap: var(--space-5);
+  align-content: start;
+  inline-size: min(560px, 100%);
+  min-block-size: 100dvh;
+  margin-inline: auto;
+  padding: var(--space-8) var(--space-4);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.logo {
+  border-radius: 8px;
+}
+
+.note {
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--status-danger-soft);
+  color: var(--status-danger-text);
+  border: 1px solid var(--border-hairline);
+}
+
+.note > svg {
+  flex: none;
+  margin-block-start: 2px;
+}
+
+.note p + p {
+  margin-block-start: var(--space-2);
+}
+
+.strong {
+  font-weight: 600;
+}
+
+.action {
+  justify-self: start;
+  min-block-size: var(--ctl-h-lg);
+}
+
+@media (max-width: 479.98px) {
+  .action {
+    justify-self: stretch;
+  }
+}

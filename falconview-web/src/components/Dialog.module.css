@@ -1,0 +1,104 @@
+/* Dialogs: confirm 420px, form 560px, max height 100dvh minus 48px, 16px
+   margin on narrow windows (DESIGN.md section 6.10). Long content stays
+   opaque (05 section 5.1); the palette is a floating layer on thick glass. */
+
+.dialog {
+  inline-size: min(560px, calc(100% - 2 * var(--space-4)));
+  max-inline-size: none;
+  max-block-size: calc(100dvh - 48px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface-overlay);
+  color: var(--text-primary);
+  box-shadow:
+    inset 0 0 0 1px var(--border-hairline),
+    var(--shadow-2);
+  animation: enter var(--dur-slow) var(--ease-out);
+}
+
+.dialog[data-size="confirm"] {
+  inline-size: min(420px, calc(100% - 2 * var(--space-4)));
+}
+
+.dialog[data-size="palette"] {
+  inline-size: min(640px, calc(100% - 2 * var(--space-4)));
+  margin-block-start: 12dvh;
+  background: var(--glass-thick);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-edge), var(--shadow-2);
+}
+
+.dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.inner {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-block-size: calc(100dvh - 48px);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-3) var(--space-2) var(--space-5);
+}
+
+.title {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.header:has(> .sr) {
+  justify-content: flex-end;
+  padding-block-end: 0;
+}
+
+.close {
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--ctl-h);
+  block-size: var(--ctl-h);
+  border-radius: var(--radius-full);
+  flex: none;
+}
+
+@media (hover: hover) {
+  .close:hover {
+    background: var(--surface-2);
+  }
+}
+
+.body {
+  overflow: auto;
+  padding: var(--space-2) var(--space-5) var(--space-4);
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5) var(--space-5);
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .dialog {
+    border: 1px solid CanvasText;
+  }
+}

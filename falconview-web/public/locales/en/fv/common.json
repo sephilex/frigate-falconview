@@ -1,23 +1,81 @@
 {
   "brand": "FalconView",
+  "loading": "Loading",
+  "list": {
+    "separator": ", "
+  },
   "nav": {
     "label": "Main navigation",
-    "home": "Home",
-    "probe": "Live probe"
+    "collapse": "Collapse navigation",
+    "expand": "Expand navigation",
+    "groups": {
+      "view": "View",
+      "manage": "Manage"
+    },
+    "items": {
+      "live": "Live",
+      "review": "Review",
+      "search": "Search",
+      "exports": "Exports",
+      "alerts": "Notifications",
+      "library": "Library",
+      "system": "System",
+      "settings": "Settings"
+    }
+  },
+  "sections": {
+    "label": "{{area}} sections",
+    "alerts": {
+      "channels": "Channels",
+      "rules": "Rules",
+      "history": "Delivery history"
+    },
+    "library": {
+      "faces": "Faces",
+      "plates": "License plates",
+      "classify": "Classification models",
+      "chat": "Assistant"
+    },
+    "system": {
+      "overview": "Overview",
+      "database": "Database",
+      "storage": "Storage",
+      "memory": "Memory",
+      "detectors": "Detectors",
+      "cameras": "Cameras",
+      "logs": "Logs",
+      "debug": "Debug replay"
+    },
+    "settings": {
+      "cameras": "Camera management",
+      "canvas": "Visual canvas",
+      "record": "Recording, snapshots and review",
+      "ai": "AI and enrichments",
+      "profiles": "Scene modes",
+      "users": "Users, roles and security",
+      "network": "Integrations and network",
+      "advanced": "Maintenance and advanced",
+      "yaml": "Raw YAML editor"
+    }
+  },
+  "shell": {
+    "skipToContent": "Skip to content"
   },
   "actions": {
     "switchToClassic": "Switch to classic UI",
     "openProbe": "Open the 9-stream probe",
     "openInClassic": "Open in classic UI",
-    "backHome": "Back to home"
+    "backHome": "Back to Live",
+    "backToLive": "Back to Live",
+    "retry": "Try again",
+    "close": "Close",
+    "cancel": "Cancel",
+    "dismiss": "Dismiss",
+    "restart": "Restart"
   },
-  "home": {
-    "title": "FalconView preview",
-    "intro": "This is the F0 scaffold of the new interface. The classic UI stays available at any time.",
-    "probeTitle": "Liquid Glass performance probe",
-    "probeBody": "Plays 9 live streams in a 3x3 wall and measures dropped frames, long tasks and frame times while glass blur sits on top of the video.",
-    "classicTitle": "Classic UI",
-    "classicBody": "Switching back stores your choice in a cookie, so the entry pages keep opening the classic UI."
+  "auth": {
+    "errorTitle": "Can't reach the server",
+    "errorBody": "Your account and the configuration could not be loaded. Check the connection to FalconView and try again."
   },
   "theme": {
     "legend": "Appearance",
@@ -30,9 +88,159 @@
       "dark": "dark"
     }
   },
-  "notFound": {
-    "title": "Page not available yet",
-    "body": "{{path}} is not part of FalconView yet. It will arrive in a later milestone."
+  "language": {
+    "legend": "Language",
+    "en": "English",
+    "zh-CN": "简体中文"
   },
-  "loading": "Loading"
+  "account": {
+    "label": "Account",
+    "role": "Role: {{role}}",
+    "noAuth": "Sign in not required",
+    "noAuthHint": "This server does not require sign in",
+    "ingress": "Signed in through Home Assistant",
+    "logout": "Sign out"
+  },
+  "webpush": {
+    "label": "Push notifications on this device",
+    "state": {
+      "checking": "Checking this device",
+      "busy": "Updating",
+      "subscribed": "This device receives push notifications",
+      "unsubscribed": "This device receives no push notifications",
+      "unsupported": "Not available in this browser"
+    },
+    "unsupported": {
+      "insecure": "Needs HTTPS. Open FalconView over a secure connection to enable push.",
+      "no-notification": "This browser does not support notifications.",
+      "no-service-worker": "This browser does not support service workers.",
+      "no-push": "This browser does not support push messages."
+    },
+    "enabled": "Push notifications are on for this device",
+    "disabled": "Push notifications are off for this device",
+    "denied": "The browser blocked notifications. Allow them in the site settings, then try again.",
+    "serverDisabled": "Notifications are turned off on the server. An admin can turn them on in Settings.",
+    "disableFailed": "Push notifications could not be turned off. Try again.",
+    "failed": {
+      "pubkey": "The server key for push notifications could not be loaded. Try again.",
+      "worker": "The notification service worker could not start. Reload the page and try again.",
+      "subscribe": "The browser refused the push subscription. Try again.",
+      "register": "The server did not save this device. Nothing was changed, try again."
+    }
+  },
+  "profile": {
+    "label": "Scene mode: {{name}}",
+    "menu": "Scene modes",
+    "menuHint": "Switching applies immediately",
+    "none": "No scene mode",
+    "switched": "Switched to {{name}}, applied immediately",
+    "cleared": "Scene mode turned off, applied immediately",
+    "failed": "The scene mode could not be switched. Try again."
+  },
+  "database": {
+    "label": "Database engine: {{engine}}",
+    "engine": "Engine",
+    "unavailable": "This version does not provide this data.",
+    "postgresql": {
+      "short": "PG16",
+      "title": "PostgreSQL 16 + pgvector"
+    },
+    "sqlite": {
+      "short": "SQLite",
+      "title": "SQLite"
+    }
+  },
+  "palette": {
+    "open": "Search cameras, pages and actions (Ctrl or Cmd + K)",
+    "title": "Search",
+    "inputLabel": "Search cameras, pages and actions",
+    "placeholder": "For example: front door, logs, dark",
+    "results": "Results",
+    "empty": "No matches. Try another word.",
+    "theme": "Theme: {{theme}}",
+    "language": "Language: {{language}}",
+    "kind": {
+      "camera": "Camera",
+      "page": "Page",
+      "action": "Action"
+    }
+  },
+  "banners": {
+    "offline": {
+      "title": "Disconnected from the server.",
+      "body": "Live states stop updating. Reconnecting automatically.",
+      "reconnect": "Reconnect now"
+    },
+    "restart": {
+      "count_one": "{{count}} change waits for a restart:",
+      "count_other": "{{count}} changes wait for a restart:",
+      "more": " and more",
+      "alsoExternal": "The config file was also edited outside FalconView.",
+      "external": "The config file was edited outside FalconView. Restart to apply it.",
+      "view": "View changes",
+      "restartNow": "Restart now",
+      "dialogTitle": "Changes waiting for a restart",
+      "dialogBody": "These changes are saved to the config and apply after a restart.",
+      "by": "by {{user}}",
+      "externalDetail": "The config file changed outside FalconView since startup. The running configuration does not include that edit yet.",
+      "confirmTitle": "Restart FalconView now?",
+      "confirmBody_one": "Live view, recording and detection of {{count}} camera stop during the restart and reconnect by themselves afterwards.",
+      "confirmBody_other": "Live view, recording and detection of all {{count}} cameras stop during the restart and reconnect by themselves afterwards.",
+      "restarting": "Restarting",
+      "started": "Restarting. The page reconnects by itself.",
+      "failed": "The restart could not be started. Try again."
+    },
+    "phone": {
+      "body": "This interface is designed for desktops. Pinch to zoom in.",
+      "dismiss": "Don't show again"
+    }
+  },
+  "safeMode": {
+    "title": "Safe mode",
+    "lead": "The config file has errors, so FalconView started in safe mode.",
+    "body": "Live view, recording and detection are stopped. Opening the classic config repair view.",
+    "open": "Open the config repair view"
+  },
+  "live": {
+    "intro_one": "{{count}} camera. The full live wall arrives in a later milestone.",
+    "intro_other": "{{count}} cameras. The full live wall arrives in a later milestone.",
+    "listLabel": "Cameras",
+    "empty": {
+      "title": "No cameras yet",
+      "bodyAdmin": "Add a camera to see its live view here.",
+      "bodyViewer": "No camera is shared with your account yet. Ask an admin to grant access.",
+      "add": "Add camera"
+    }
+  },
+  "camera": {
+    "detail": "Camera detail",
+    "snapshotAlt": "Latest snapshot of {{camera}}"
+  },
+  "placeholder": {
+    "comingIn": "{{page}} arrives in milestone {{milestone}}. Until then the classic UI shows it.",
+    "review": {
+      "title": "Alerts and detections"
+    },
+    "search": {
+      "title": "Search and cross camera tracking"
+    },
+    "exports": {
+      "title": "Exports and cases"
+    },
+    "params": {
+      "id": "Review item",
+      "event": "Tracked object",
+      "query": "Query"
+    }
+  },
+  "unauthorized": {
+    "title": "No access",
+    "heading": "You don't have access to this page",
+    "body": "This page is open to admins or to roles granted access. Ask an admin to change your role if you need it.",
+    "back": "Back to Live"
+  },
+  "notFound": {
+    "title": "Page not available",
+    "body": "{{path}} is not part of FalconView yet."
+  }
 }

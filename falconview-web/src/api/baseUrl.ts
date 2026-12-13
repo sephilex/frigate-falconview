@@ -46,3 +46,16 @@ export function getRouterBasename(): string {
 export function getWsBaseUrl(): string {
   return getBaseUrl().replace(/^http/, "ws");
 }
+
+// Home Assistant serves add-ons below /api/hassio_ingress/<token>/; some
+// proxies strip the leading /api, so both forms are recognized.
+const HA_INGRESS_RE = /(^|\/)(api\/)?hassio_ingress\//;
+
+/**
+ * True when the page is served through Home Assistant Ingress. Home
+ * Assistant then owns sign in and sign out, so the shell hides its own
+ * logout entry (DESIGN.md section 7.8).
+ */
+export function isHaIngress(basePath: string = getBasePath()): boolean {
+  return HA_INGRESS_RE.test(basePath);
+}

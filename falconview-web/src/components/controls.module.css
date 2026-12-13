@@ -41,6 +41,24 @@
   background: var(--accent-active);
 }
 
+/* Danger: only for the final action inside a confirm dialog (DESIGN 6.2). */
+.danger {
+  background: var(--danger-fill);
+  color: #ffffff;
+}
+
+@media (hover: hover) {
+  .danger:hover {
+    background: color-mix(in srgb, var(--danger-fill), #000000 8%);
+  }
+}
+
+.button[aria-disabled="true"] {
+  background: var(--surface-2);
+  color: var(--text-disabled);
+  cursor: default;
+}
+
 .segmentedField {
   display: grid;
   gap: var(--space-1);

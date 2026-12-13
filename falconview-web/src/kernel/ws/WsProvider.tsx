@@ -6,6 +6,9 @@
  * (1 s doubling to 30 s), the per-topic send queue that is flushed on open,
  * the onConnect snapshot request and the camera_activity cache invalidation
  * after a reconnect. The URL is built from window.baseUrl.
+ *
+ * FalconView addition: the connection state is published to the store
+ * (connecting, open, disconnected) and reconnectWsNow() skips the backoff.
  */
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { getWsBaseUrl } from "@/api/baseUrl";
@@ -15,7 +18,9 @@ import { reconnectDelay } from "./reconnect";
 import {
   invalidateCameraActivityCache,
   processWsMessage,
+  registerWsReconnect,
   resetWsStore,
+  setWsConnectionStatus,
 } from "./store";
 
 type WsProviderProps = {
@@ -54,6 +59,7 @@ export function WsProvider({ children, url }: WsProviderProps) {
 
       ws.onopen = () => {
         reconnectAttempt.current = 0;
+        setWsConnectionStatus("open");
         // Events may have been missed while disconnected, so the snapshot
         // requested below must fully apply even if byte identical
         invalidateCameraActivityCache();
@@ -72,6 +78,7 @@ export function WsProvider({ children, url }: WsProviderProps) {
 
       ws.onclose = () => {
         if (unmounted.current) return;
+        setWsConnectionStatus("disconnected");
         const delay = reconnectDelay(reconnectAttempt.current);
         reconnectAttempt.current++;
         reconnectTimer.current = setTimeout(connect, delay);
@@ -82,10 +89,31 @@ export function WsProvider({ children, url }: WsProviderProps) {
       };
     }
 
+    function reconnectNow() {
+      if (unmounted.current) return;
+      if (reconnectTimer.current) {
+        clearTimeout(reconnectTimer.current);
+        reconnectTimer.current = null;
+      }
+      const current = wsRef.current;
+      if (
+        current &&
+        (current.readyState === WebSocket.OPEN ||
+          current.readyState === WebSocket.CONNECTING)
+      ) {
+        return;
+      }
+      reconnectAttempt.current = 0;
+      connect();
+    }
+
+    setWsConnectionStatus("connecting");
+    const unregisterReconnect = registerWsReconnect(reconnectNow);
     connect();
 
     return () => {
       unmounted.current = true;
+      unregisterReconnect();
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current);
       }

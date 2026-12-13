@@ -1,4 +1,4 @@
-/** UI state: theme preference and the live probe configuration. */
+/** UI state: theme, sidebar width and the live probe configuration. */
 import { create } from "zustand";
 import {
   applyTheme,
@@ -21,12 +21,34 @@ export type ProbeConfig = {
   blurBlocks: ProbeBlurBlocks;
 };
 
+/** Sidebar preference; 1024 to 1199px always shows the icon rail. */
+export const NAV_COLLAPSED_STORAGE_KEY = "fv-nav-collapsed";
+
+export function readNavCollapsed(storage: Storage | null): boolean {
+  try {
+    return storage?.getItem(NAV_COLLAPSED_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeNavCollapsed(storage: Storage | null, collapsed: boolean) {
+  try {
+    if (collapsed) storage?.setItem(NAV_COLLAPSED_STORAGE_KEY, "1");
+    else storage?.removeItem(NAV_COLLAPSED_STORAGE_KEY);
+  } catch {
+    // blocked storage keeps the choice for this page view only
+  }
+}
+
 type UiState = {
   theme: ThemePreference;
   systemDark: boolean;
   resolvedScheme: ResolvedScheme;
   probe: ProbeConfig;
+  navCollapsed: boolean;
   setTheme: (theme: ThemePreference) => void;
+  setNavCollapsed: (collapsed: boolean) => void;
   setSystemDark: (dark: boolean) => void;
   setProbe: (patch: Partial<ProbeConfig>) => void;
 };
@@ -57,6 +79,11 @@ export function createUiStore() {
     systemDark: initialDark,
     resolvedScheme: resolveScheme(initialTheme, initialDark),
     probe: { ...DEFAULT_PROBE_CONFIG },
+    navCollapsed: readNavCollapsed(safeLocalStorage()),
+    setNavCollapsed: (collapsed) => {
+      writeNavCollapsed(safeLocalStorage(), collapsed);
+      set({ navCollapsed: collapsed });
+    },
     setTheme: (theme) => {
       applyTheme(theme, document, safeLocalStorage());
       set({ theme, resolvedScheme: resolveScheme(theme, get().systemDark) });

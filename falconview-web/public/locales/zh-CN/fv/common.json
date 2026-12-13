@@ -1,23 +1,81 @@
 {
   "brand": "FalconView",
+  "loading": "加载中",
+  "list": {
+    "separator": "、"
+  },
   "nav": {
     "label": "主导航",
-    "home": "首页",
-    "probe": "真流探针"
+    "collapse": "收起导航",
+    "expand": "展开导航",
+    "groups": {
+      "view": "查看",
+      "manage": "管理"
+    },
+    "items": {
+      "live": "实时",
+      "review": "回放",
+      "search": "搜索",
+      "exports": "导出",
+      "alerts": "通知",
+      "library": "资料库",
+      "system": "系统",
+      "settings": "设置"
+    }
+  },
+  "sections": {
+    "label": "{{area}}分区",
+    "alerts": {
+      "channels": "渠道",
+      "rules": "规则",
+      "history": "投递历史"
+    },
+    "library": {
+      "faces": "人脸库",
+      "plates": "车牌",
+      "classify": "分类模型",
+      "chat": "对话助手"
+    },
+    "system": {
+      "overview": "总览",
+      "database": "数据库",
+      "storage": "存储",
+      "memory": "内存",
+      "detectors": "检测器",
+      "cameras": "摄像头",
+      "logs": "日志",
+      "debug": "调试回放"
+    },
+    "settings": {
+      "cameras": "摄像头管理",
+      "canvas": "视觉画布工作台",
+      "record": "录像、快照与审核",
+      "ai": "AI 与智能增强",
+      "profiles": "场景模式",
+      "users": "用户、角色与安全",
+      "network": "集成与网络",
+      "advanced": "维护与高级",
+      "yaml": "原始 YAML 编辑器"
+    }
+  },
+  "shell": {
+    "skipToContent": "跳到内容"
   },
   "actions": {
     "switchToClassic": "切回经典版 UI",
     "openProbe": "打开 9 路真流探针",
     "openInClassic": "在经典版中打开",
-    "backHome": "返回首页"
+    "backHome": "返回实时",
+    "backToLive": "返回实时",
+    "retry": "重试",
+    "close": "关闭",
+    "cancel": "取消",
+    "dismiss": "关闭提示",
+    "restart": "重启"
   },
-  "home": {
-    "title": "FalconView 预览",
-    "intro": "这是新界面的 F0 脚手架。经典版界面随时可用。",
-    "probeTitle": "Liquid Glass 性能探针",
-    "probeBody": "以 3x3 播放 9 路直播，在画面上叠加玻璃模糊，测量丢帧率、长任务与帧耗时。",
-    "classicTitle": "经典版界面",
-    "classicBody": "切回后会把选择写入 Cookie，之后的入口页面都会打开经典版。"
+  "auth": {
+    "errorTitle": "无法连接到服务器",
+    "errorBody": "账户与配置没有加载成功。请检查与 FalconView 的连接后重试。"
   },
   "theme": {
     "legend": "外观",
@@ -30,9 +88,156 @@
       "dark": "深色"
     }
   },
+  "language": {
+    "legend": "语言",
+    "en": "English",
+    "zh-CN": "简体中文"
+  },
+  "account": {
+    "label": "账户",
+    "role": "角色：{{role}}",
+    "noAuth": "未启用登录",
+    "noAuthHint": "这台服务器不需要登录",
+    "ingress": "已通过 Home Assistant 登录",
+    "logout": "退出登录"
+  },
+  "webpush": {
+    "label": "本机推送通知",
+    "state": {
+      "checking": "正在检查这台设备",
+      "busy": "正在更新",
+      "subscribed": "这台设备会收到推送通知",
+      "unsubscribed": "这台设备不会收到推送通知",
+      "unsupported": "此浏览器不可用"
+    },
+    "unsupported": {
+      "insecure": "需要 HTTPS。通过安全连接打开 FalconView 后才能开启推送。",
+      "no-notification": "此浏览器不支持通知。",
+      "no-service-worker": "此浏览器不支持 Service Worker。",
+      "no-push": "此浏览器不支持推送消息。"
+    },
+    "enabled": "已为这台设备开启推送通知",
+    "disabled": "已为这台设备关闭推送通知",
+    "denied": "浏览器拦截了通知。请在网站设置中允许通知后重试。",
+    "serverDisabled": "服务器未开启通知。管理员可以在设置中开启。",
+    "disableFailed": "没有关闭推送通知，请重试。",
+    "failed": {
+      "pubkey": "没有取到推送通知的服务器密钥，请重试。",
+      "worker": "通知 Service Worker 没有启动。请刷新页面后重试。",
+      "subscribe": "浏览器拒绝了推送订阅，请重试。",
+      "register": "服务器没有保存这台设备，订阅未改变，请重试。"
+    }
+  },
+  "profile": {
+    "label": "场景模式：{{name}}",
+    "menu": "场景模式",
+    "menuHint": "切换后即时生效",
+    "none": "不使用场景模式",
+    "switched": "已切换到「{{name}}」，已即时生效",
+    "cleared": "已停用场景模式，已即时生效",
+    "failed": "没有切换场景模式，请重试。"
+  },
+  "database": {
+    "label": "数据库引擎：{{engine}}",
+    "engine": "引擎",
+    "unavailable": "当前版本未提供此数据。",
+    "postgresql": {
+      "short": "PG16",
+      "title": "PostgreSQL 16 + pgvector"
+    },
+    "sqlite": {
+      "short": "SQLite",
+      "title": "SQLite"
+    }
+  },
+  "palette": {
+    "open": "搜索摄像头、页面与操作（Ctrl 或 Cmd + K）",
+    "title": "搜索",
+    "inputLabel": "搜索摄像头、页面与操作",
+    "placeholder": "例如：前门、日志、深色",
+    "results": "搜索结果",
+    "empty": "没有匹配的结果，换个关键词试试。",
+    "theme": "主题：{{theme}}",
+    "language": "语言：{{language}}",
+    "kind": {
+      "camera": "摄像头",
+      "page": "页面",
+      "action": "操作"
+    }
+  },
+  "banners": {
+    "offline": {
+      "title": "与服务器的连接已断开。",
+      "body": "实时状态停止更新，正在自动重连。",
+      "reconnect": "立即重连"
+    },
+    "restart": {
+      "count_other": "{{count}} 项修改等待重启：",
+      "more": " 等",
+      "alsoExternal": "配置文件也在 FalconView 之外被修改过。",
+      "external": "配置文件在 FalconView 之外被修改，重启后生效。",
+      "view": "查看修改",
+      "restartNow": "立即重启",
+      "dialogTitle": "等待重启的修改",
+      "dialogBody": "这些修改已写入配置，重启后才会生效。",
+      "by": "{{user}} 修改",
+      "externalDetail": "启动后配置文件在 FalconView 之外被修改，当前运行的配置还没有包含这次修改。",
+      "confirmTitle": "现在重启 FalconView？",
+      "confirmBody_other": "重启期间，全部 {{count}} 路摄像头的直播、录像与检测都会中断，恢复后自动重新连接。",
+      "restarting": "重启中",
+      "started": "正在重启，页面会自动重新连接。",
+      "failed": "没有发起重启，请重试。"
+    },
+    "phone": {
+      "body": "此界面为桌面设计，可以双指放大查看。",
+      "dismiss": "不再提示"
+    }
+  },
+  "safeMode": {
+    "title": "安全模式",
+    "lead": "配置文件有错误，FalconView 以安全模式启动。",
+    "body": "直播、录像与检测已停止。正在转接至经典版配置修复界面。",
+    "open": "进入配置修复界面"
+  },
+  "live": {
+    "intro_other": "共 {{count}} 路摄像头。完整监看墙将在后续里程碑提供。",
+    "listLabel": "摄像头",
+    "empty": {
+      "title": "还没有摄像头",
+      "bodyAdmin": "添加后即可在这里查看实时画面。",
+      "bodyViewer": "还没有向你的账户开放摄像头。如需查看，请联系管理员授权。",
+      "add": "添加摄像头"
+    }
+  },
+  "camera": {
+    "detail": "单路详情",
+    "snapshotAlt": "{{camera}} 的最新快照"
+  },
+  "placeholder": {
+    "comingIn": "{{page}}将在里程碑 {{milestone}} 提供，在此之前可在经典版中查看。",
+    "review": {
+      "title": "告警与检测"
+    },
+    "search": {
+      "title": "搜索与跨镜追踪"
+    },
+    "exports": {
+      "title": "导出与合集"
+    },
+    "params": {
+      "id": "审核条目",
+      "event": "追踪对象",
+      "query": "查询"
+    }
+  },
+  "unauthorized": {
+    "title": "没有权限",
+    "heading": "你没有权限查看这个页面",
+    "body": "这个页面只对管理员或获得授权的角色开放。如果需要访问，请联系管理员调整你的角色。",
+    "back": "返回实时"
+  },
   "notFound": {
     "title": "页面尚未提供",
-    "body": "{{path}} 还不属于 FalconView，将在后续里程碑提供。"
-  },
-  "loading": "加载中"
+    "body": "{{path}} 还不属于 FalconView。"
+  }
 }

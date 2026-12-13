@@ -22,11 +22,14 @@ import type {
 } from "../types/ws";
 import { WsSendContext } from "./context";
 import {
+  getWsConnectionStatus,
   getWsTopicValue,
   requestCameraActivityResync,
+  subscribeWsConnection,
   subscribeWsMessages,
   subscribeWsTopic,
   type Listener,
+  type WsConnectionStatus,
 } from "./store";
 
 export function useWsUpdate(): WsSend {
@@ -125,4 +128,9 @@ export function useWsMessageSubscribe(
   }, [callback]);
 
   useEffect(() => subscribeWsMessages((msg) => callbackRef.current(msg)), []);
+}
+
+/** Connection state of the shared socket (FalconView addition). */
+export function useWsConnectionStatus(): WsConnectionStatus {
+  return useSyncExternalStore(subscribeWsConnection, getWsConnectionStatus);
 }
