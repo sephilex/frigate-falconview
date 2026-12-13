@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "BASELINE_MIGRATIONS",
+    "FALCONVIEW_MIGRATIONS",
     "FRIGATE_TABLES",
     "IMPORT_SENTINEL",
     "LZ4_COLUMNS",
@@ -86,7 +87,15 @@ FRIGATE_TABLES: tuple[str, ...] = (
     "user",
     "userreviewstatus",
     "trigger",
+    "fv_notify_channel",
+    "fv_notify_rule",
+    "fv_notify_delivery",
 )
+
+# FalconView migrations after the baseline, in the 500+ range so they never
+# collide with upstream numbers. Each exists in migrations/ and, with the same
+# name, in migrations_pg/, and the SQLite import tool knows their tables.
+FALCONVIEW_MIGRATIONS: tuple[str, ...] = ("500_fv_create_notify_tables",)
 
 MIGRATIONS_PG_DIR = Path(frigate.db.migrations_pg.__file__).parent
 

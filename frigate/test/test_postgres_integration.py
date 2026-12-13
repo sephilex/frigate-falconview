@@ -51,6 +51,9 @@ from frigate.models import (
     Event,
     Export,
     ExportCase,
+    FvNotifyChannel,
+    FvNotifyDelivery,
+    FvNotifyRule,
     Previews,
     Recordings,
     RecordingsToDelete,
@@ -78,12 +81,16 @@ TEST_DB_URL = os.environ.get("FRIGATE_TEST_DB_URL")
 PG_MIGRATIONS = (
     "001_relax_varchar_and_defaults",
     "002_recordings_summary_covering",
+    "500_fv_create_notify_tables",
 )
 
 MODELS = [
     Event,
     Export,
     ExportCase,
+    FvNotifyChannel,
+    FvNotifyDelivery,
+    FvNotifyRule,
     Previews,
     Recordings,
     RecordingsToDelete,
@@ -228,6 +235,9 @@ class PostgresTestCase(unittest.TestCase):
             User,
             Trigger,
             Regions,
+            FvNotifyChannel,
+            FvNotifyRule,
+            FvNotifyDelivery,
         ):
             model.delete().execute()
 

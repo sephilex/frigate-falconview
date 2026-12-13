@@ -63,6 +63,9 @@ from frigate.models import (
     Event,
     Export,
     ExportCase,
+    FvNotifyChannel,
+    FvNotifyDelivery,
+    FvNotifyRule,
     Previews,
     Recordings,
     Regions,
@@ -79,6 +82,9 @@ ALL_MODELS = [
     Event,
     Export,
     ExportCase,
+    FvNotifyChannel,
+    FvNotifyDelivery,
+    FvNotifyRule,
     Previews,
     Recordings,
     Regions,
@@ -475,6 +481,58 @@ class TestMigrationSqliteSource(unittest.TestCase):
     def test_missing_source_raises(self) -> None:
         with self.assertRaises(MigrationError):
             _open_sqlite_readonly(os.path.join(self.tmpdir.name, "missing.db"))
+
+
+class TestFalconViewNotifySpecs(unittest.TestCase):
+    """The fv_notify_* table specs match the models and the SQLite migration."""
+
+    KINDS = {
+        "CharField": "text",
+        "TextField": "text",
+        "BooleanField": "bool",
+        "IntegerField": "int",
+        "FloatField": "float",
+        "JSONField": "json",
+    }
+
+    def test_specs_match_models(self) -> None:
+        for model in (FvNotifyChannel, FvNotifyRule, FvNotifyDelivery):
+            spec = next(s for s in TABLE_SPECS if s.name == model._meta.table_name)
+            fields = {f.column_name: f for f in model._meta.sorted_fields}
+
+            self.assertEqual([c.name for c in spec.columns], list(fields), spec.name)
+            self.assertEqual(spec.pk_column, "id")
+
+            for column in spec.columns:
+                field = fields[column.name]
+                self.assertEqual(
+                    column.kind,
+                    self.KINDS[type(field).__name__],
+                    (spec.name, column.name),
+                )
+                self.assertEqual(column.nullable, field.null, (spec.name, column.name))
+
+    def test_migrated_sqlite_source_passes_preflight(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "frigate.db")
+            run_migrations(DatabaseConfig(path=path))
+            conn = _open_sqlite_readonly(path)
+
+            try:
+                applied = {
+                    row[0] for row in conn.execute("SELECT name FROM migratehistory")
+                }
+                self.assertIn("500_fv_create_notify_tables", applied)
+                self.assertEqual(_check_sqlite_migrations(conn), [])
+                _check_sqlite_schema(conn)
+            finally:
+                conn.close()
+
+    def test_ciphertext_column_is_redacted_in_reports(self) -> None:
+        self.assertIn("secrets_encrypted", migrate_tool.REDACTED_COLUMNS)
+        self.assertNotIn(
+            "gAAAA-token", _format_mismatch_value("secrets_encrypted", "gAAAA-token")
+        )
 
 
 class TestMigrationCli(unittest.TestCase):
@@ -1444,6 +1502,186 @@ class TestMigrationEndToEnd(unittest.TestCase):
             self.sqlite_path, PG_TEST_URL, verify_only=True
         )
         self.assertTrue(report.verified_ok, report.verifications)
+
+    def test_fv_notify_tables_round_trip_with_json_and_ciphertext(self) -> None:
+        from cryptography.fernet import Fernet
+
+        from frigate.util.secrets import decrypt_secrets, encrypt_secrets
+
+        cfg = DatabaseConfig(path=self.sqlite_path)
+        run_migrations(cfg)
+        key = Fernet.generate_key().decode()
+        secrets = {"bot_token": "123456:ABC-\u5bc6\u94a5", "password": 'p@ss "q"'}
+        config = {
+            "chat_id": "-1001234567890",
+            "headers": {"X-Name": "\u95e8\u53e3", "A": "1"},
+            "nested": {"list": [1, 2.5, None, True]},
+        }
+
+        with mock.patch.dict(os.environ, {"FALCONVIEW_SECRET_KEY": key}):
+            token = encrypt_secrets(secrets)
+
+        db = create_database(cfg, DbRole.TOOL)
+        db.bind([FvNotifyChannel, FvNotifyRule, FvNotifyDelivery])
+        try:
+            FvNotifyChannel.create(
+                id="ch-1",
+                name="Telegram \u503c\u73ed\u7fa4",
+                channel_type="telegram",
+                enabled=False,
+                config=config,
+                secrets_encrypted=token,
+                created_at=1_735_689_600.123456,
+                updated_at=1_735_689_601.5,
+            )
+            FvNotifyChannel.create(
+                id="ch-2",
+                name="Push",
+                channel_type="webpush",
+                enabled=True,
+                config={"target_users": []},
+                secrets_encrypted="",
+                created_at=1_735_689_602.0,
+                updated_at=1_735_689_602.0,
+            )
+            FvNotifyRule.create(
+                id="rule-1",
+                name="\u95e8\u53e3\u6709\u4eba",
+                enabled=True,
+                cameras=["front_door", "driveway"],
+                zones=["\u95e8\u5eca"],
+                labels=["person"],
+                severity="alert",
+                days=[1, 2, 3, 4, 5, 6, 0],
+                time_from="00:00",
+                time_to="24:00",
+                quiet_enabled=True,
+                quiet_from="23:00",
+                quiet_to="06:30",
+                profiles=["away"],
+                channel_ids=["ch-1", "ch-2"],
+                cooldown_seconds=60,
+                media_mode="snapshot",
+                created_at=1_735_689_603.25,
+                updated_at=1_735_689_603.25,
+            )
+            FvNotifyDelivery.create(
+                id="d-1",
+                channel_id="ch-1",
+                channel_name="Telegram",
+                rule_id="rule-1",
+                rule_name="Door",
+                event_id="1735689600.0-abc",
+                camera="front_door",
+                summary="front_door, person",
+                status="failed",
+                http_status=401,
+                duration_ms=412,
+                error_message="Unauthorized",
+                is_test=False,
+                created_at=1_735_689_604.75,
+            )
+            FvNotifyDelivery.create(
+                id="d-2",
+                channel_id="ch-2",
+                status="success",
+                is_test=True,
+                created_at=1_735_689_605.0,
+            )
+        finally:
+            db.stop()
+
+        report = migrate_sqlite_to_postgres(
+            self.sqlite_path, PG_TEST_URL, batch_size=1, verify=True
+        )
+        self.assertTrue(report.verified_ok, report.verifications)
+        copied = {t.table: t.rows_copied for t in report.tables}
+        self.assertEqual(copied["fv_notify_channel"], 2)
+        self.assertEqual(copied["fv_notify_rule"], 1)
+        self.assertEqual(copied["fv_notify_delivery"], 2)
+
+        pg_db = self._pg()
+        channel = pg_db.execute_sql(
+            'SELECT "name", "enabled", "config", "secrets_encrypted", '
+            '"created_at", "updated_at" FROM "fv_notify_channel" WHERE "id" = %s',
+            ("ch-1",),
+        ).fetchone()
+        self.assertEqual(channel[0], "Telegram \u503c\u73ed\u7fa4")
+        self.assertIs(channel[1], False)
+        # the Frigate connection returns jsonb as text, parse it to compare
+        self.assertEqual(json.loads(channel[2]), config)
+        # the ciphertext is copied byte for byte and still decrypts
+        self.assertEqual(channel[3], token)
+        self.assertEqual(channel[4], 1_735_689_600.123456)
+        self.assertEqual(channel[5], 1_735_689_601.5)
+
+        with mock.patch.dict(os.environ, {"FALCONVIEW_SECRET_KEY": key}):
+            self.assertEqual(decrypt_secrets(channel[3]), secrets)
+
+        empty = pg_db.execute_sql(
+            'SELECT "secrets_encrypted" FROM "fv_notify_channel" WHERE "id" = %s',
+            ("ch-2",),
+        ).fetchone()[0]
+        self.assertEqual(empty, "")
+
+        rule = pg_db.execute_sql(
+            'SELECT "cameras", "zones", "days", "channel_ids", "quiet_enabled", '
+            '"cooldown_seconds" FROM "fv_notify_rule" WHERE "id" = %s',
+            ("rule-1",),
+        ).fetchone()
+        self.assertEqual(
+            (*[json.loads(value) for value in rule[:4]], *rule[4:]),
+            (
+                ["front_door", "driveway"],
+                ["\u95e8\u5eca"],
+                [1, 2, 3, 4, 5, 6, 0],
+                ["ch-1", "ch-2"],
+                True,
+                60,
+            ),
+        )
+
+        deliveries = pg_db.execute_sql(
+            'SELECT "id", "rule_id", "event_id", "camera", "summary", "status", '
+            '"http_status", "duration_ms", "error_message", "is_test", '
+            '"rule_name", "channel_name" FROM "fv_notify_delivery" ORDER BY "id"'
+        ).fetchall()
+        self.assertEqual(
+            deliveries,
+            [
+                (
+                    "d-1",
+                    "rule-1",
+                    "1735689600.0-abc",
+                    "front_door",
+                    "front_door, person",
+                    "failed",
+                    401,
+                    412,
+                    "Unauthorized",
+                    False,
+                    "Door",
+                    "Telegram",
+                ),
+                (
+                    "d-2",
+                    None,
+                    None,
+                    None,
+                    "",
+                    "success",
+                    None,
+                    None,
+                    None,
+                    True,
+                    "",
+                    "",
+                ),
+            ],
+        )
+
+        # the ciphertext never appears in the report
+        self.assertNotIn(token, json.dumps(report.to_dict()))
 
 
 if __name__ == "__main__":

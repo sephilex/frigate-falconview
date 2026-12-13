@@ -178,3 +178,69 @@ class Trigger(Model):
 
     class Meta:
         primary_key = CompositeKey("camera", "name")
+
+
+class FvNotifyChannel(Model):
+    """A FalconView notification channel, secrets are stored Fernet encrypted."""
+
+    id = CharField(null=False, primary_key=True, max_length=36)
+    name = CharField(null=False, max_length=100)
+    channel_type = CharField(null=False, max_length=32, index=True)
+    enabled = BooleanField(default=True)
+    config = JSONField()  # settings that are not secret
+    # Fernet token of the JSON encoded secrets, empty when there are none
+    secrets_encrypted = TextField(null=False, default="")
+    created_at = FloatField(null=False)
+    updated_at = FloatField(null=False)
+
+    class Meta:
+        table_name = "fv_notify_channel"
+
+
+class FvNotifyRule(Model):
+    """A FalconView notification rule that fans out to channels."""
+
+    id = CharField(null=False, primary_key=True, max_length=36)
+    name = CharField(null=False, max_length=100)
+    enabled = BooleanField(default=True)
+    cameras = JSONField()  # empty means every camera
+    zones = JSONField()  # empty means any zone
+    labels = JSONField()  # empty means every label
+    severity = CharField(null=False, max_length=16, default="alert")
+    days = JSONField()  # weekdays 0..6
+    time_from = CharField(null=False, max_length=5, default="00:00")
+    time_to = CharField(null=False, max_length=5, default="24:00")
+    quiet_enabled = BooleanField(default=False)
+    quiet_from = CharField(null=False, max_length=5, default="23:00")
+    quiet_to = CharField(null=False, max_length=5, default="06:30")
+    profiles = JSONField()  # empty means any profile
+    channel_ids = JSONField()  # FvNotifyChannel ids
+    cooldown_seconds = IntegerField(default=60)
+    media_mode = CharField(null=False, max_length=16, default="snapshot")
+    created_at = FloatField(null=False)
+    updated_at = FloatField(null=False)
+
+    class Meta:
+        table_name = "fv_notify_rule"
+
+
+class FvNotifyDelivery(Model):
+    """One FalconView notification delivery attempt."""
+
+    id = CharField(null=False, primary_key=True, max_length=36)
+    channel_id = CharField(null=False, max_length=36, index=True)
+    channel_name = CharField(null=False, max_length=100, default="")
+    rule_id = CharField(null=True, max_length=36, index=True)
+    rule_name = CharField(null=False, max_length=100, default="")
+    event_id = CharField(null=True, max_length=64, index=True)
+    camera = CharField(null=True, max_length=64)
+    summary = TextField(null=False, default="")
+    status = CharField(null=False, max_length=16, index=True)
+    http_status = IntegerField(null=True)
+    duration_ms = IntegerField(null=True)
+    error_message = TextField(null=True)
+    is_test = BooleanField(default=False)
+    created_at = FloatField(null=False, index=True)
+
+    class Meta:
+        table_name = "fv_notify_delivery"

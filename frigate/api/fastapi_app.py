@@ -29,6 +29,7 @@ from frigate.api import (
     event,
     export,
     falconview,
+    falconview_notify,
     media,
     motion_search,
     notification,
@@ -263,6 +264,7 @@ def create_fastapi_app(
     app.include_router(record.router)
     app.include_router(debug_replay.router)
     app.include_router(falconview.router)
+    app.include_router(falconview_notify.router)
 
     if isinstance(database, PooledDatabase):
         install_connection_release(app, database)

@@ -57,6 +57,9 @@ from frigate.log import _stop_logging
 from frigate.models import (
     Event,
     Export,
+    FvNotifyChannel,
+    FvNotifyDelivery,
+    FvNotifyRule,
     Previews,
     Recordings,
     RecordingsToDelete,
@@ -233,6 +236,11 @@ class FrigateApp:
             Timeline,
             User,
             Trigger,
+            # FalconView tables have no foreign keys, so bind_refs never
+            # reaches them and they are listed explicitly
+            FvNotifyChannel,
+            FvNotifyRule,
+            FvNotifyDelivery,
         ]
         self.db.bind(models)
 

@@ -34,6 +34,7 @@ import psycopg2
 from frigate.config.database import DatabaseConfig, PostgresPoolConfig
 from frigate.db.pg_schema.schema import (
     BASELINE_MIGRATIONS,
+    FALCONVIEW_MIGRATIONS,
     IMPORT_SENTINEL,
     apply_functions,
     check_collation,
@@ -95,7 +96,7 @@ INT_RANGES: dict[int, tuple[int, int]] = {
 EPOCH_TIMESTAMP_TEXT = "1970-01-01 00:00:00"
 
 # columns never written in clear text to logs or reports
-REDACTED_COLUMNS = frozenset({"password_hash"})
+REDACTED_COLUMNS = frozenset({"password_hash", "secrets_encrypted"})
 MISMATCH_VALUE_MAX_CHARS = 120
 
 # PostgreSQL enforces this foreign key while SQLite never did, so status rows
@@ -388,6 +389,73 @@ TABLE_SPECS: tuple[TableSpec, ...] = (
             ColumnSpec("embedding", "bytea"),
             ColumnSpec("triggering_event_id", "text"),
             ColumnSpec("last_triggered", "timestamp"),
+        ),
+    ),
+    # FalconView tables from migration 500_fv_create_notify_tables. They have
+    # no foreign keys, rule channel_ids and delivery ids are plain references.
+    TableSpec(
+        name="fv_notify_channel",
+        pk_column="id",
+        time_column="created_at",
+        columns=(
+            ColumnSpec("id", "text", nullable=False),
+            ColumnSpec("name", "text", nullable=False),
+            ColumnSpec("channel_type", "text", nullable=False),
+            ColumnSpec("enabled", "bool", nullable=False),
+            ColumnSpec("config", "json", nullable=False, json_default="{}"),
+            # Fernet token, copied verbatim so the same key still decrypts it
+            ColumnSpec("secrets_encrypted", "text", nullable=False),
+            ColumnSpec("created_at", "float", nullable=False),
+            ColumnSpec("updated_at", "float", nullable=False),
+        ),
+    ),
+    TableSpec(
+        name="fv_notify_rule",
+        pk_column="id",
+        time_column="created_at",
+        columns=(
+            ColumnSpec("id", "text", nullable=False),
+            ColumnSpec("name", "text", nullable=False),
+            ColumnSpec("enabled", "bool", nullable=False),
+            ColumnSpec("cameras", "json", nullable=False, json_default="[]"),
+            ColumnSpec("zones", "json", nullable=False, json_default="[]"),
+            ColumnSpec("labels", "json", nullable=False, json_default="[]"),
+            ColumnSpec("severity", "text", nullable=False),
+            ColumnSpec(
+                "days", "json", nullable=False, json_default="[0, 1, 2, 3, 4, 5, 6]"
+            ),
+            ColumnSpec("time_from", "text", nullable=False),
+            ColumnSpec("time_to", "text", nullable=False),
+            ColumnSpec("quiet_enabled", "bool", nullable=False),
+            ColumnSpec("quiet_from", "text", nullable=False),
+            ColumnSpec("quiet_to", "text", nullable=False),
+            ColumnSpec("profiles", "json", nullable=False, json_default="[]"),
+            ColumnSpec("channel_ids", "json", nullable=False, json_default="[]"),
+            ColumnSpec("cooldown_seconds", "int", nullable=False),
+            ColumnSpec("media_mode", "text", nullable=False),
+            ColumnSpec("created_at", "float", nullable=False),
+            ColumnSpec("updated_at", "float", nullable=False),
+        ),
+    ),
+    TableSpec(
+        name="fv_notify_delivery",
+        pk_column="id",
+        time_column="created_at",
+        columns=(
+            ColumnSpec("id", "text", nullable=False),
+            ColumnSpec("channel_id", "text", nullable=False),
+            ColumnSpec("channel_name", "text", nullable=False),
+            ColumnSpec("rule_id", "text"),
+            ColumnSpec("rule_name", "text", nullable=False),
+            ColumnSpec("event_id", "text"),
+            ColumnSpec("camera", "text"),
+            ColumnSpec("summary", "text", nullable=False),
+            ColumnSpec("status", "text", nullable=False),
+            ColumnSpec("http_status", "int"),
+            ColumnSpec("duration_ms", "int"),
+            ColumnSpec("error_message", "text"),
+            ColumnSpec("is_test", "bool", nullable=False),
+            ColumnSpec("created_at", "float", nullable=False),
         ),
     ),
 )
@@ -811,7 +879,9 @@ def _check_sqlite_migrations(conn: sqlite3.Connection) -> list[str]:
     """Verify the SQLite source is exactly at the baseline migration head.
 
     Migrations newer than BASELINE_MIGRATIONS may add columns this tool does
-    not know, which would otherwise be silently dropped.
+    not know, which would otherwise be silently dropped. The FalconView
+    migrations are known, their tables are in TABLE_SPECS and the target gets
+    them from the PostgreSQL migration of the same name.
     """
     warnings: list[str] = []
     if not _sqlite_table_exists(conn, "migratehistory"):
@@ -832,7 +902,7 @@ def _check_sqlite_migrations(conn: sqlite3.Connection) -> list[str]:
             "to finish schema migrations before running this tool"
         )
 
-    unknown = sorted(applied - set(BASELINE_MIGRATIONS))
+    unknown = sorted(applied - set(BASELINE_MIGRATIONS) - set(FALCONVIEW_MIGRATIONS))
     if unknown:
         raise MigrationError(
             "Source SQLite database has migrations this tool does not support: "

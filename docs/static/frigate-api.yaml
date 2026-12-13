@@ -7283,6 +7283,376 @@ paths:
       security:
         - frigateAdminAuth: []
       x-required-role: admin
+  /falconview/notifications/channels:
+    get:
+      tags:
+        - FalconView
+      summary: List notification channels
+      description: |-
+        **Access:** Admin role required.
+
+        Every notification channel, oldest first. Secret fields that are set are returned as the saved credential sentinel, unset ones as null.
+      operationId: list_channels_falconview_notifications_channels_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+    post:
+      tags:
+        - FalconView
+      summary: Create a notification channel
+      description: |-
+        **Access:** Admin role required.
+
+        Validates the config of the channel type, encrypts the secret fields and stores the channel. Unknown config fields are rejected.
+      operationId: create_channel_falconview_notifications_channels_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChannelCreateBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+  /falconview/notifications/channels/{channel_id}:
+    get:
+      tags:
+        - FalconView
+      summary: Get a notification channel
+      description: |-
+        **Access:** Admin role required.
+
+        One notification channel with masked secrets.
+      operationId: 
+        get_channel_falconview_notifications_channels__channel_id__get
+      parameters:
+        - name: channel_id
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Channel Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+    put:
+      tags:
+        - FalconView
+      summary: Update a notification channel
+      description: |-
+        **Access:** Admin role required.
+
+        Updates the name, enabled state or config. Config fields that are left out keep their value, a secret field sent as the saved credential sentinel is kept, and null or an empty string clears it. The channel type can't change.
+      operationId: 
+        update_channel_falconview_notifications_channels__channel_id__put
+      parameters:
+        - name: channel_id
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Channel Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChannelUpdateBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+    delete:
+      tags:
+        - FalconView
+      summary: Delete a notification channel
+      description: |-
+        **Access:** Admin role required.
+
+        Deletes the channel and removes it from every rule that fans out to it. updated_rules is the number of rules changed.
+      operationId: 
+        delete_channel_falconview_notifications_channels__channel_id__delete
+      parameters:
+        - name: channel_id
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Channel Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+  /falconview/notifications/rules:
+    get:
+      tags:
+        - FalconView
+      summary: List notification rules
+      description: |-
+        **Access:** Admin role required.
+
+        Every notification rule, oldest first.
+      operationId: list_rules_falconview_notifications_rules_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+    post:
+      tags:
+        - FalconView
+      summary: Create a notification rule
+      description: |-
+        **Access:** Admin role required.
+
+        Empty cameras, zones, labels and profiles lists match everything. Every channel id must belong to an existing channel.
+      operationId: create_rule_falconview_notifications_rules_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+  /falconview/notifications/rules/{rule_id}:
+    get:
+      tags:
+        - FalconView
+      summary: Get a notification rule
+      description: |-
+        **Access:** Admin role required.
+
+        One notification rule.
+      operationId: get_rule_falconview_notifications_rules__rule_id__get
+      parameters:
+        - name: rule_id
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Rule Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+    put:
+      tags:
+        - FalconView
+      summary: Update a notification rule
+      description: |-
+        **Access:** Admin role required.
+
+        Fields that are left out keep their value.
+      operationId: update_rule_falconview_notifications_rules__rule_id__put
+      parameters:
+        - name: rule_id
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Rule Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleUpdateBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+    delete:
+      tags:
+        - FalconView
+      summary: Delete a notification rule
+      description: |-
+        **Access:** Admin role required.
+
+        Deletes the rule, the delivery history keeps its name.
+      operationId: delete_rule_falconview_notifications_rules__rule_id__delete
+      parameters:
+        - name: rule_id
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Rule Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+  /falconview/notifications/history:
+    get:
+      tags:
+        - FalconView
+      summary: Notification delivery history
+      description: |-
+        **Access:** Admin role required.
+
+        Delivery attempts, newest first, optionally filtered by channel, rule or status. total counts every matching attempt.
+      operationId: list_history_falconview_notifications_history_get
+      parameters:
+        - name: channel_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                maxLength: 36
+              - type: 'null'
+            title: Channel Id
+        - name: rule_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                maxLength: 36
+              - type: 'null'
+            title: Rule Id
+        - name: status
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/FvNotifyDeliveryStatus'
+              - type: 'null'
+            title: Status
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            maximum: 200
+            minimum: 1
+            default: 50
+            title: Limit
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+            title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
 components:
   schemas:
     AppConfigSetBody:
@@ -7551,6 +7921,52 @@ components:
       required:
         - value
       title: CameraSetBody
+    ChannelCreateBody:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          title: Name
+        channel_type:
+          $ref: '#/components/schemas/FvNotifyChannelType'
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
+        config:
+          type: object
+          title: Config
+      additionalProperties: false
+      type: object
+      required:
+        - name
+        - channel_type
+      title: ChannelCreateBody
+    ChannelUpdateBody:
+      properties:
+        name:
+          anyOf:
+            - type: string
+              maxLength: 100
+            - type: 'null'
+          title: Name
+        channel_type:
+          anyOf:
+            - $ref: '#/components/schemas/FvNotifyChannelType'
+            - type: 'null'
+        enabled:
+          anyOf:
+            - type: boolean
+            - type: 'null'
+          title: Enabled
+        config:
+          anyOf:
+            - type: object
+            - type: 'null'
+          title: Config
+      additionalProperties: false
+      type: object
+      title: ChannelUpdateBody
     ChaptersEnum:
       type: string
       enum:
@@ -8398,6 +8814,24 @@ components:
                 "john_doe": ["face1.webp", "face2.jpg"],
                 "jane_smith": ["face3.png"]
             }
+    FvNotifyChannelType:
+      type: string
+      enum:
+        - webhook
+        - feishu
+        - wecom
+        - telegram
+        - bark
+        - email
+        - webpush
+      title: FvNotifyChannelType
+    FvNotifyDeliveryStatus:
+      type: string
+      enum:
+        - success
+        - failed
+        - skipped
+      title: FvNotifyDeliveryStatus
     GenAIProbeBody:
       properties:
         provider:
@@ -8855,6 +9289,229 @@ components:
         - last24Hours
         - root
       title: ReviewSummaryResponse
+    RuleBody:
+      properties:
+        name:
+          type: string
+          maxLength: 100
+          title: Name
+        enabled:
+          type: boolean
+          title: Enabled
+          default: true
+        cameras:
+          items:
+            type: string
+            maxLength: 100
+          type: array
+          maxItems: 500
+          title: Cameras
+        zones:
+          items:
+            type: string
+            maxLength: 100
+          type: array
+          maxItems: 500
+          title: Zones
+        labels:
+          items:
+            type: string
+            maxLength: 100
+          type: array
+          maxItems: 500
+          title: Labels
+        severity:
+          type: string
+          enum:
+            - alert
+            - detection
+            - all
+          title: Severity
+          default: alert
+        days:
+          items:
+            type: integer
+            maximum: 6.0
+            minimum: 0.0
+          type: array
+          maxItems: 500
+          minItems: 1
+          title: Days
+        time_from:
+          type: string
+          title: Time From
+          default: 00:00
+        time_to:
+          type: string
+          title: Time To
+          default: 24:00
+        quiet_enabled:
+          type: boolean
+          title: Quiet Enabled
+          default: false
+        quiet_from:
+          type: string
+          title: Quiet From
+          default: 23:00
+        quiet_to:
+          type: string
+          title: Quiet To
+          default: 06:30
+        profiles:
+          items:
+            type: string
+            maxLength: 100
+          type: array
+          maxItems: 500
+          title: Profiles
+        channel_ids:
+          items:
+            type: string
+            maxLength: 36
+          type: array
+          maxItems: 500
+          title: Channel Ids
+        cooldown_seconds:
+          type: integer
+          maximum: 2147483647.0
+          minimum: 0.0
+          title: Cooldown Seconds
+          default: 60
+        media_mode:
+          type: string
+          enum:
+            - none
+            - snapshot
+            - clip
+          title: Media Mode
+          default: snapshot
+      additionalProperties: false
+      type: object
+      required:
+        - name
+      title: RuleBody
+    RuleUpdateBody:
+      properties:
+        name:
+          anyOf:
+            - type: string
+              maxLength: 100
+            - type: 'null'
+          title: Name
+        enabled:
+          anyOf:
+            - type: boolean
+            - type: 'null'
+          title: Enabled
+        cameras:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 100
+              type: array
+              maxItems: 500
+            - type: 'null'
+          title: Cameras
+        zones:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 100
+              type: array
+              maxItems: 500
+            - type: 'null'
+          title: Zones
+        labels:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 100
+              type: array
+              maxItems: 500
+            - type: 'null'
+          title: Labels
+        severity:
+          anyOf:
+            - type: string
+              enum:
+                - alert
+                - detection
+                - all
+            - type: 'null'
+          title: Severity
+        days:
+          anyOf:
+            - items:
+                type: integer
+                maximum: 6.0
+                minimum: 0.0
+              type: array
+              maxItems: 500
+              minItems: 1
+            - type: 'null'
+          title: Days
+        time_from:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Time From
+        time_to:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Time To
+        quiet_enabled:
+          anyOf:
+            - type: boolean
+            - type: 'null'
+          title: Quiet Enabled
+        quiet_from:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Quiet From
+        quiet_to:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Quiet To
+        profiles:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 100
+              type: array
+              maxItems: 500
+            - type: 'null'
+          title: Profiles
+        channel_ids:
+          anyOf:
+            - items:
+                type: string
+                maxLength: 36
+              type: array
+              maxItems: 500
+            - type: 'null'
+          title: Channel Ids
+        cooldown_seconds:
+          anyOf:
+            - type: integer
+              maximum: 2147483647.0
+              minimum: 0.0
+            - type: 'null'
+          title: Cooldown Seconds
+        media_mode:
+          anyOf:
+            - type: string
+              enum:
+                - none
+                - snapshot
+                - clip
+            - type: 'null'
+          title: Media Mode
+      additionalProperties: false
+      type: object
+      title: RuleUpdateBody
     SeverityEnum:
       type: string
       enum:
