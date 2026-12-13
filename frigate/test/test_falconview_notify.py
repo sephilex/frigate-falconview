@@ -1237,16 +1237,28 @@ class TestNotifyRbac(NotifyHttpTestCase):
             created_at=1.0,
             updated_at=1.0,
         )
+        delivery = FvNotifyDelivery.create(
+            id="deliv-rbac",
+            channel_id=channel.id,
+            channel_name=channel.name,
+            status="failed",
+            created_at=1.0,
+        )
         return [
             ("get", CHANNELS_URL, None),
             ("post", CHANNELS_URL, {"name": "n", "channel_type": "webpush"}),
             ("get", f"{CHANNELS_URL}/{channel.id}", None),
             ("put", f"{CHANNELS_URL}/{channel.id}", {"name": "x"}),
+            ("post", f"{CHANNELS_URL}/{channel.id}/test", None),
             ("get", RULES_URL, None),
             ("post", RULES_URL, {"name": "n"}),
             ("get", f"{RULES_URL}/{rule.id}", None),
             ("put", f"{RULES_URL}/{rule.id}", {"name": "x"}),
             ("get", HISTORY_URL, None),
+            ("post", f"{HISTORY_URL}/{delivery.id}/retry", None),
+            ("get", "/falconview/notifications/mute", None),
+            ("post", "/falconview/notifications/mute", {"duration_minutes": 5}),
+            ("delete", "/falconview/notifications/mute", None),
             ("delete", f"{RULES_URL}/{rule.id}", None),
             ("delete", f"{CHANNELS_URL}/{channel.id}", None),
         ]
@@ -1300,7 +1312,7 @@ class TestNotifyRbac(NotifyHttpTestCase):
 
     def test_routes_declare_admin_dependency(self) -> None:
         routes = falconview_notify.router.routes
-        self.assertEqual(len(routes), 11)
+        self.assertEqual(len(routes), 16)
 
         for route in routes:
             calls = [dep.call for dep in route.dependant.dependencies]

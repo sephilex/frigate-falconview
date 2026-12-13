@@ -8,11 +8,13 @@ config/fv_notify on the config bus, so the notification dispatcher reloads
 channels and rules without a restart.
 """
 
+import asyncio
 import logging
 import re
 import time
 import uuid
 from collections.abc import Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from enum import Enum
 from typing import Annotated, Any, ClassVar, Literal
@@ -39,6 +41,14 @@ from frigate.api.auth import require_role
 from frigate.api.defs.tags import Tags
 from frigate.const import REDACTED_CREDENTIAL_SENTINEL
 from frigate.models import FvNotifyChannel, FvNotifyDelivery, FvNotifyRule
+from frigate.notifications.client import FalconNotifyClient
+from frigate.notifications.engine import MuteTracker
+from frigate.notifications.senders import (
+    NotificationMessage,
+    SendResult,
+    send_channel_notification,
+)
+from frigate.notifications.ssrf import create_ssrf_session, get_blocked_ports
 from frigate.util.secrets import (
     SecretKeyError,
     decrypt_secrets,
@@ -210,6 +220,13 @@ EndTime = Annotated[StrictStr, AfterValidator(_end_time)]
 Cooldown = Annotated[StrictInt, Field(ge=0, le=INT32_MAX)]
 Severity = Literal["alert", "detection", "all"]
 MediaMode = Literal["none", "snapshot", "clip"]
+MuteMinutes = Annotated[StrictInt, Field(ge=1, le=10080)]
+MuteCamera = Annotated[
+    StrictStr,
+    Field(max_length=NAME_MAX_LENGTH),
+    AfterValidator(_stripped_non_empty),
+    AfterValidator(_no_control_chars),
+]
 
 
 # channel type configs, validated after secrets are merged in
@@ -366,6 +383,13 @@ class RuleUpdateBody(_RejectNullFields):
 RULE_FIELDS: tuple[str, ...] = tuple(RuleBody.model_fields)
 
 
+class MuteBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    camera: MuteCamera | None = None
+    duration_minutes: MuteMinutes
+
+
 # responses and helpers
 
 
@@ -411,6 +435,10 @@ def _secret_field_error(name: str) -> JSONResponse:
 
 def _publish_update(request: Request) -> None:
     """Tell the notification dispatcher to reload channels and rules."""
+    client = _get_notify_client(request)
+    if client is not None:
+        client.request_reload()
+
     publisher = getattr(
         getattr(request.app, "config_publisher", None), "publisher", None
     )
@@ -423,6 +451,117 @@ def _publish_update(request: Request) -> None:
     except zmq.ZMQError:
         # the change is saved, the dispatcher picks it up on its next reload
         logger.warning("Unable to publish the notification config update")
+
+
+def _get_notify_client(request: Request) -> FalconNotifyClient | None:
+    dispatcher = getattr(request.app, "dispatcher", None)
+    client = getattr(dispatcher, "falcon_notify_client", None)
+    if isinstance(getattr(client, "mute_tracker", None), MuteTracker):
+        return client
+    direct = getattr(request.app, "falcon_notify_client", None)
+    if isinstance(getattr(direct, "mute_tracker", None), MuteTracker):
+        return direct
+    return None
+
+
+def _get_mute_tracker(request: Request) -> MuteTracker:
+    client = _get_notify_client(request)
+    if client is not None:
+        return client.mute_tracker
+    tracker = getattr(request.app, "_fv_notify_mute_tracker", None)
+    if not isinstance(tracker, MuteTracker):
+        tracker = MuteTracker()
+        request.app._fv_notify_mute_tracker = tracker
+    return tracker
+
+
+async def _execute_immediate_send(
+    *,
+    channel_type: str,
+    config: Mapping[str, Any],
+    secrets: Mapping[str, str],
+    message: NotificationMessage,
+    blocked_ports: AbstractSet[int],
+    web_push_client: Any | None,
+) -> SendResult:
+    async with create_ssrf_session(
+        blocked_ports=blocked_ports,
+        force_close=True,
+    ) as session:
+        return await send_channel_notification(
+            session=session,
+            channel_type=channel_type,
+            config=config,
+            secrets=secrets,
+            message=message,
+            blocked_ports=blocked_ports,
+            web_push_client=web_push_client,
+        )
+
+
+def _send_immediate(
+    request: Request,
+    *,
+    channel_type: str,
+    config: Mapping[str, Any],
+    secrets: Mapping[str, str],
+    message: NotificationMessage,
+) -> SendResult:
+    dispatcher = getattr(request.app, "dispatcher", None)
+    web_push_client = getattr(dispatcher, "web_push_client", None)
+    blocked_ports = get_blocked_ports(getattr(request.app, "frigate_config", None))
+    return asyncio.run(
+        _execute_immediate_send(
+            channel_type=channel_type,
+            config=config,
+            secrets=secrets,
+            message=message,
+            blocked_ports=blocked_ports,
+            web_push_client=web_push_client,
+        )
+    )
+
+
+def _load_runtime_channel(
+    channel: FvNotifyChannel,
+) -> tuple[dict[str, Any], dict[str, str]] | JSONResponse:
+    model = _config_model(channel.channel_type)
+    if model is None:
+        return _error(400, "The channel type of this notification channel is unknown")
+
+    try:
+        stored_secrets = decrypt_secrets(channel.secrets_encrypted)
+    except SecretKeyError:
+        logger.warning(
+            "Unable to decrypt the secrets of notification channel %s", channel.id
+        )
+        return _error(
+            409,
+            "The saved secrets of this channel can't be decrypted, "
+            "submit every secret field again",
+        )
+
+    stored_config = channel.config if isinstance(channel.config, dict) else {}
+    try:
+        validated = model.model_validate(
+            {**stored_config, **stored_secrets}
+        ).model_dump()
+    except ValidationError:
+        return _error(
+            400, "The stored configuration of this notification channel is invalid"
+        )
+
+    runtime_config = {
+        name: value
+        for name, value in validated.items()
+        if name not in model.SECRET_FIELDS
+    }
+    runtime_secrets = {
+        name: str(validated[name])
+        for name in model.SECRET_FIELDS
+        if isinstance(validated.get(name), str) and validated.get(name)
+    }
+    return runtime_config, runtime_secrets
 
 
 @contextmanager
@@ -642,6 +781,7 @@ def _encrypt_or_error(secrets: dict[str, str]) -> str | JSONResponse:
 
 CHANNEL_NOT_FOUND = "Notification channel not found"
 RULE_NOT_FOUND = "Notification rule not found"
+DELIVERY_NOT_FOUND = "Notification delivery not found"
 
 
 # channels
@@ -1024,5 +1164,246 @@ def list_history(
             "total": total,
             "limit": limit,
             "offset": offset,
+        }
+    )
+
+
+@router.post(
+    "/falconview/notifications/channels/{channel_id}/test",
+    dependencies=[Depends(require_role(["admin"]))],
+    summary="Send a test notification",
+    description="Immediately sends a test message through the channel sender "
+    "with SSRF protection enforced, records a test delivery row, and returns "
+    "the attempt result.",
+)
+def test_channel(request: Request, channel_id: str) -> JSONResponse:
+    """Send an immediate test notification through a channel."""
+    channel = FvNotifyChannel.get_or_none(FvNotifyChannel.id == channel_id)
+
+    if channel is None:
+        return _error(404, CHANNEL_NOT_FOUND)
+
+    loaded = _load_runtime_channel(channel)
+    if isinstance(loaded, JSONResponse):
+        return loaded
+
+    runtime_config, runtime_secrets = loaded
+    now = time.time()
+    message = NotificationMessage(
+        title="FalconView Test Notification",
+        summary=f"Test notification for {channel.name}",
+        severity="info",
+        source_type="test",
+        timestamp=now,
+        direct_url="/",
+        is_test=True,
+    )
+    result = _send_immediate(
+        request,
+        channel_type=channel.channel_type,
+        config=runtime_config,
+        secrets=runtime_secrets,
+        message=message,
+    )
+
+    delivery_id = str(uuid.uuid4())
+    FvNotifyDelivery.create(
+        id=delivery_id,
+        channel_id=channel.id,
+        channel_name=channel.name,
+        rule_id=None,
+        rule_name="",
+        event_id=None,
+        camera=None,
+        summary=message.summary,
+        status=result.status,
+        http_status=result.http_status,
+        duration_ms=result.duration_ms,
+        error_message=result.error_message,
+        is_test=True,
+        created_at=time.time(),
+    )
+
+    return JSONResponse(
+        content={
+            "success": result.success,
+            "delivery_id": delivery_id,
+            "status": result.status,
+            "http_status": result.http_status,
+            "duration_ms": result.duration_ms,
+            "error_message": result.error_message,
+        }
+    )
+
+
+@router.post(
+    "/falconview/notifications/history/{delivery_id}/retry",
+    dependencies=[Depends(require_role(["admin"]))],
+    summary="Retry a failed notification delivery",
+    description="Retries a failed delivery against its channel, records a new "
+    "delivery row, and returns the attempt result.",
+)
+def retry_delivery(request: Request, delivery_id: str) -> JSONResponse:
+    """Retry a failed notification delivery."""
+    delivery = FvNotifyDelivery.get_or_none(FvNotifyDelivery.id == delivery_id)
+
+    if delivery is None:
+        return _error(404, DELIVERY_NOT_FOUND)
+
+    if delivery.status != FvNotifyDeliveryStatus.failed.value:
+        return _error(400, "Only failed notification deliveries can be retried")
+
+    channel = FvNotifyChannel.get_or_none(FvNotifyChannel.id == delivery.channel_id)
+
+    if channel is None:
+        return _error(404, CHANNEL_NOT_FOUND)
+
+    loaded = _load_runtime_channel(channel)
+    if isinstance(loaded, JSONResponse):
+        return loaded
+
+    runtime_config, runtime_secrets = loaded
+    is_test = bool(delivery.is_test)
+    summary = delivery.summary or f"Retry notification for {channel.name}"
+    if is_test:
+        title = "FalconView Test Notification"
+    elif delivery.camera:
+        title = f"FalconView Alert ({delivery.camera})"
+    else:
+        title = "FalconView Notification"
+
+    now = time.time()
+    message = NotificationMessage(
+        title=title,
+        summary=summary,
+        camera=delivery.camera,
+        camera_name=delivery.camera,
+        event_id=delivery.event_id,
+        severity="info" if is_test else "alert",
+        source_type="test" if is_test else "retry",
+        timestamp=now,
+        direct_url=f"/review?id={delivery.event_id}" if delivery.event_id else "/",
+        is_test=is_test,
+    )
+    result = _send_immediate(
+        request,
+        channel_type=channel.channel_type,
+        config=runtime_config,
+        secrets=runtime_secrets,
+        message=message,
+    )
+
+    new_delivery_id = str(uuid.uuid4())
+    FvNotifyDelivery.create(
+        id=new_delivery_id,
+        channel_id=channel.id,
+        channel_name=channel.name,
+        rule_id=delivery.rule_id,
+        rule_name=delivery.rule_name,
+        event_id=delivery.event_id,
+        camera=delivery.camera,
+        summary=delivery.summary,
+        status=result.status,
+        http_status=result.http_status,
+        duration_ms=result.duration_ms,
+        error_message=result.error_message,
+        is_test=is_test,
+        created_at=time.time(),
+    )
+
+    return JSONResponse(
+        content={
+            "success": result.success,
+            "delivery_id": new_delivery_id,
+            "status": result.status,
+            "http_status": result.http_status,
+            "duration_ms": result.duration_ms,
+            "error_message": result.error_message,
+        }
+    )
+
+
+# quick mute
+
+
+@router.get(
+    "/falconview/notifications/mute",
+    dependencies=[Depends(require_role(["admin"]))],
+    summary="List active notification mutes",
+    description="Returns the active global mute and per-camera quick mutes.",
+)
+def get_mutes(request: Request) -> JSONResponse:
+    """Return active global and per-camera notification mutes."""
+    tracker = _get_mute_tracker(request)
+    return JSONResponse(content=tracker.snapshot(now=time.time()))
+
+
+@router.post(
+    "/falconview/notifications/mute",
+    dependencies=[Depends(require_role(["admin"]))],
+    summary="Mute notifications temporarily",
+    description="Mutes all cameras (when camera is omitted or null) or a single "
+    "camera for duration_minutes (1 to 10080) in memory without restart.",
+)
+def create_mute(request: Request, body: MuteBody) -> JSONResponse:
+    """Activate a temporary global or per-camera notification mute."""
+    tracker = _get_mute_tracker(request)
+    now = time.time()
+    muted_until = tracker.mute(
+        camera=body.camera,
+        duration_minutes=body.duration_minutes,
+        now=now,
+    )
+    snapshot = tracker.snapshot(now=now)
+    return JSONResponse(
+        content={
+            "success": True,
+            "camera": body.camera,
+            "duration_minutes": body.duration_minutes,
+            "muted_until": muted_until,
+            **snapshot,
+        }
+    )
+
+
+@router.delete(
+    "/falconview/notifications/mute",
+    dependencies=[Depends(require_role(["admin"]))],
+    summary="Clear notification mutes",
+    description="Clears the quick mute for one camera when camera is provided, "
+    "or clears all active mutes when omitted.",
+)
+def delete_mute(
+    request: Request,
+    camera: str | None = Query(None, min_length=1, max_length=NAME_MAX_LENGTH),
+) -> JSONResponse:
+    """Clear one camera's mute or all active notification mutes."""
+    target_camera: str | None = None
+    if camera is not None:
+        target_camera = camera.strip()
+        if not target_camera or any(ch in target_camera for ch in _CONTROL_CHARS):
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": [
+                        {
+                            "type": "value_error",
+                            "loc": ["query", "camera"],
+                            "msg": "must be a non-empty camera name",
+                        }
+                    ]
+                },
+            )
+
+    tracker = _get_mute_tracker(request)
+    now = time.time()
+    cleared = tracker.unmute(camera=target_camera, now=now)
+    snapshot = tracker.snapshot(now=now)
+    return JSONResponse(
+        content={
+            "success": True,
+            "camera": target_camera,
+            "cleared": cleared,
+            **snapshot,
         }
     )

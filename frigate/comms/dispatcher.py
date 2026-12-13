@@ -38,6 +38,7 @@ from frigate.const import (
     UPSERT_REVIEW_SEGMENT,
 )
 from frigate.models import Event, Previews, Recordings, ReviewSegment
+from frigate.notifications.client import FalconNotifyClient
 from frigate.ptz.onvif import OnvifCommandEnum, OnvifController
 from frigate.types import ModelStatusTypesEnum, TrackedObjectUpdateTypesEnum
 from frigate.util.object import get_camera_regions_grid
@@ -107,6 +108,10 @@ class Dispatcher:
         )
         if self.web_push_client is not None:
             self.web_push_client.set_suspension_broadcaster(self.publish)
+        self.falcon_notify_client = next(
+            (comm for comm in communicators if isinstance(comm, FalconNotifyClient)),
+            None,
+        )
 
     def _receive(self, topic: str, payload: Any) -> Any | None:
         """Handle receiving of payload from communicators."""

@@ -69,6 +69,7 @@ from frigate.models import (
     Trigger,
     User,
 )
+from frigate.notifications.client import FalconNotifyClient
 from frigate.object_detection.base import ObjectDetectProcess
 from frigate.output.output import OutputProcess
 from frigate.ptz.autotrack import PtzAutoTrackerThread
@@ -281,8 +282,17 @@ class FrigateApp:
             if c.enabled and c.notifications.enabled_in_config
         ]
 
+        web_push_client: WebPushClient | None = None
         if notification_cameras:
-            comms.append(WebPushClient(self.config, self.stop_event))
+            web_push_client = WebPushClient(self.config, self.stop_event)
+            comms.append(web_push_client)
+
+        self.falcon_notify_client = FalconNotifyClient(
+            self.config,
+            self.stop_event,
+            web_push_client=web_push_client,
+        )
+        comms.append(self.falcon_notify_client)
 
         comms.append(WebSocketClient(self.config))
         comms.append(self.inter_process_communicator)

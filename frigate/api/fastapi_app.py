@@ -50,6 +50,7 @@ from frigate.db.factory import FrigateDatabase
 from frigate.debug_replay import DebugReplayManager, debug_replay_auto_stop_watchdog
 from frigate.embeddings import EmbeddingsContext
 from frigate.genai import GenAIClientManager
+from frigate.notifications.client import FalconNotifyClient
 from frigate.ptz.onvif import OnvifController
 from frigate.stats.emitter import StatsEmitter
 from frigate.storage import StorageMaintainer
@@ -283,6 +284,12 @@ def create_fastapi_app(
     app.config_publisher = config_publisher
     app.replay_manager = replay_manager
     app.dispatcher = dispatcher
+    falcon_notify_client = getattr(dispatcher, "falcon_notify_client", None)
+    app.falcon_notify_client = (
+        falcon_notify_client
+        if isinstance(falcon_notify_client, FalconNotifyClient)
+        else None
+    )
     app.profile_manager = profile_manager
     app.config_holder = config_holder
     app.frigate_database = database

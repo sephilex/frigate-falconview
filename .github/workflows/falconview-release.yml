@@ -283,6 +283,7 @@ jobs:
                 frigate/util/restart_state.py \
                 frigate/api/falconview.py \
                 frigate/api/falconview_notify.py \
+                frigate/notifications \
                 frigate/util/secrets.py \
                 frigate/object_detection/base.py
             '
@@ -314,6 +315,7 @@ jobs:
             frigate.test.test_falconview_telemetry \
             frigate.test.test_falconview_hot_reload \
             frigate.test.test_falconview_notify \
+            frigate.test.test_falconview_notify_engine \
             frigate.test.test_nginx_fv_settings
 
   test_container_arm64:
@@ -355,6 +357,7 @@ jobs:
             frigate.test.test_falconview_telemetry \
             frigate.test.test_falconview_hot_reload \
             frigate.test.test_falconview_notify \
+            frigate.test.test_falconview_notify_engine \
             frigate.test.test_nginx_fv_settings
 
   publish:

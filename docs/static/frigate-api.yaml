@@ -7653,6 +7653,156 @@ paths:
       security:
         - frigateAdminAuth: []
       x-required-role: admin
+  /falconview/notifications/channels/{channel_id}/test:
+    post:
+      tags:
+        - FalconView
+      summary: Send a test notification
+      description: |-
+        **Access:** Admin role required.
+
+        Immediately sends a test message through the channel sender with SSRF protection enforced, records a test delivery row, and returns the attempt result.
+      operationId: 
+        test_channel_falconview_notifications_channels__channel_id__test_post
+      parameters:
+        - name: channel_id
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Channel Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+  /falconview/notifications/history/{delivery_id}/retry:
+    post:
+      tags:
+        - FalconView
+      summary: Retry a failed notification delivery
+      description: |-
+        **Access:** Admin role required.
+
+        Retries a failed delivery against its channel, records a new delivery row, and returns the attempt result.
+      operationId: 
+        retry_delivery_falconview_notifications_history__delivery_id__retry_post
+      parameters:
+        - name: delivery_id
+          in: path
+          required: true
+          schema:
+            type: string
+            title: Delivery Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+  /falconview/notifications/mute:
+    get:
+      tags:
+        - FalconView
+      summary: List active notification mutes
+      description: |-
+        **Access:** Admin role required.
+
+        Returns the active global mute and per-camera quick mutes.
+      operationId: get_mutes_falconview_notifications_mute_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+    post:
+      tags:
+        - FalconView
+      summary: Mute notifications temporarily
+      description: |-
+        **Access:** Admin role required.
+
+        Mutes all cameras (when camera is omitted or null) or a single camera for duration_minutes (1 to 10080) in memory without restart.
+      operationId: create_mute_falconview_notifications_mute_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MuteBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
+    delete:
+      tags:
+        - FalconView
+      summary: Clear notification mutes
+      description: |-
+        **Access:** Admin role required.
+
+        Clears the quick mute for one camera when camera is provided, or clears all active mutes when omitted.
+      operationId: delete_mute_falconview_notifications_mute_delete
+      parameters:
+        - name: camera
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+                minLength: 1
+                maxLength: 100
+              - type: 'null'
+            title: Camera
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
 components:
   schemas:
     AppConfigSetBody:
@@ -9151,6 +9301,24 @@ components:
         - status
       title: MotionSearchStatusResponse
       description: Response containing job status and results.
+    MuteBody:
+      properties:
+        camera:
+          anyOf:
+            - type: string
+              maxLength: 100
+            - type: 'null'
+          title: Camera
+        duration_minutes:
+          type: integer
+          maximum: 10080.0
+          minimum: 1.0
+          title: Duration Minutes
+      additionalProperties: false
+      type: object
+      required:
+        - duration_minutes
+      title: MuteBody
     PlaybackSourceEnum:
       type: string
       enum:
