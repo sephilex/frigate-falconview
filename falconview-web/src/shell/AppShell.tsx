@@ -12,12 +12,14 @@ import { GlobalBanners } from "./GlobalBanners";
 import { usePaletteShortcut } from "./palette";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
+import { TopbarSlotContext } from "./topbarSlot";
 
 export const MAIN_ID = "fv-main";
 
 export function AppShell() {
   const { t } = useTranslation();
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [toolsEl, setToolsEl] = useState<HTMLDivElement | null>(null);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   usePaletteShortcut(openPalette);
 
@@ -37,9 +39,11 @@ export function AppShell() {
       <Sidebar />
       <div className={styles.column}>
         <GlobalBanners />
-        <Topbar onOpenPalette={openPalette} />
+        <Topbar onOpenPalette={openPalette} toolsRef={setToolsEl} />
         <main id={MAIN_ID} className={styles.main} tabIndex={-1}>
-          <Outlet />
+          <TopbarSlotContext.Provider value={toolsEl}>
+            <Outlet />
+          </TopbarSlotContext.Provider>
         </main>
       </div>
       <CommandPalette

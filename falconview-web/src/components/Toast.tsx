@@ -1,8 +1,8 @@
 /**
  * Toast region: at most 3 toasts, bottom right. Success and info close after
- * 4 seconds, errors stay until dismissed, and timers pause while the region
- * is hovered or focused. Errors are announced through role="alert", the rest
- * through role="status".
+ * 4 seconds (10 seconds when carrying an action), errors stay until dismissed,
+ * and timers pause while the region is hovered or focused. Errors are announced
+ * through role="alert", the rest through role="status".
  */
 import { CircleAlert, CircleCheck, Info, X } from "lucide-react";
 import {
@@ -13,14 +13,28 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { ToastContext, type ToastApi, type ToastKind } from "./toastContext";
+import controls from "./controls.module.css";
+import {
+  ToastContext,
+  type ToastAction,
+  type ToastApi,
+  type ToastKind,
+  type ToastOptions,
+} from "./toastContext";
 import styles from "./Toast.module.css";
 
-type Toast = { id: number; kind: ToastKind; message: string };
+type Toast = {
+  id: number;
+  kind: ToastKind;
+  message: string;
+  action?: ToastAction;
+};
 
 export const TOAST_LIMIT = 3;
 export const TOAST_DURATION_MS = 4000;
+export const TOAST_ACTION_DURATION_MS = 10000;
 
 const ICONS = { success: CircleCheck, info: Info, error: CircleAlert };
 
@@ -34,17 +48,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts((list) => list.filter((toast) => toast.id !== id));
   }, []);
 
-  const show = useCallback((kind: ToastKind, message: string) => {
-    const id = nextId.current++;
-    setToasts((list) => [...list, { id, kind, message }].slice(-TOAST_LIMIT));
-  }, []);
+  const show = useCallback(
+    (kind: ToastKind, message: string, options?: ToastOptions) => {
+      const id = nextId.current++;
+      setToasts((list) =>
+        [...list, { id, kind, message, action: options?.action }].slice(
+          -TOAST_LIMIT,
+        ),
+      );
+    },
+    [],
+  );
 
   const api = useMemo<ToastApi>(
     () => ({
       show,
-      success: (message) => show("success", message),
-      info: (message) => show("info", message),
-      error: (message) => show("error", message),
+      success: (message, options) => show("success", message, options),
+      info: (message, options) => show("info", message, options),
+      error: (message, options) => show("error", message, options),
     }),
     [show],
   );
@@ -53,10 +74,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const oldestTransient = toasts.find((toast) => toast.kind !== "error");
   useEffect(() => {
     if (!oldestTransient || paused) return;
-    const timer = setTimeout(
-      () => dismiss(oldestTransient.id),
-      TOAST_DURATION_MS,
-    );
+    const delay = oldestTransient.action
+      ? TOAST_ACTION_DURATION_MS
+      : TOAST_DURATION_MS;
+    const timer = setTimeout(() => dismiss(oldestTransient.id), delay);
     return () => clearTimeout(timer);
   }, [oldestTransient, paused, dismiss]);
 
@@ -69,6 +90,31 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div key={toast.id} className={styles.toast} data-kind={toast.kind}>
             <Icon size={16} strokeWidth={1.75} aria-hidden />
             <span className={styles.message}>{toast.message}</span>
+            {toast.action ? (
+              toast.action.to ? (
+                <Link
+                  to={toast.action.to}
+                  className={`${controls.button} ${styles.action}`}
+                  onClick={() => {
+                    toast.action?.onClick?.();
+                    dismiss(toast.id);
+                  }}
+                >
+                  {toast.action.label}
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  className={`${controls.button} ${styles.action}`}
+                  onClick={() => {
+                    toast.action?.onClick?.();
+                    dismiss(toast.id);
+                  }}
+                >
+                  {toast.action.label}
+                </button>
+              )
+            ) : null}
             <button
               type="button"
               className={styles.close}

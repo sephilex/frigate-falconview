@@ -47,6 +47,13 @@
   min-inline-size: 0;
 }
 
+.action {
+  min-block-size: var(--ctl-h-sm);
+  padding-inline: var(--space-3);
+  font-size: 13px;
+  line-height: 18px;
+}
+
 .close {
   display: inline-grid;
   place-items: center;

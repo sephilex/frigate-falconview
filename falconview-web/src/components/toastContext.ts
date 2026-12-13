@@ -3,12 +3,22 @@ import { createContext, useContext } from "react";
 
 export type ToastKind = "success" | "info" | "error";
 
+export type ToastAction = {
+  label: string;
+  to?: string;
+  onClick?: () => void;
+};
+
+export type ToastOptions = {
+  action?: ToastAction;
+};
+
 export type ToastApi = {
-  show: (kind: ToastKind, message: string) => void;
-  success: (message: string) => void;
-  info: (message: string) => void;
+  show: (kind: ToastKind, message: string, options?: ToastOptions) => void;
+  success: (message: string, options?: ToastOptions) => void;
+  info: (message: string, options?: ToastOptions) => void;
   /** errors stay until dismissed */
-  error: (message: string) => void;
+  error: (message: string, options?: ToastOptions) => void;
 };
 
 export const ToastContext = createContext<ToastApi | null>(null);

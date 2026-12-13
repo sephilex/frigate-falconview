@@ -2,8 +2,10 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import enCommon from "../../public/locales/en/fv/common.json";
+import enLive from "../../public/locales/en/fv/live.json";
 import enProbe from "../../public/locales/en/fv/probe.json";
 import zhCommon from "../../public/locales/zh-CN/fv/common.json";
+import zhLive from "../../public/locales/zh-CN/fv/live.json";
 import zhProbe from "../../public/locales/zh-CN/fv/probe.json";
 
 export async function initTestI18n(lng = "en") {
@@ -11,13 +13,17 @@ export async function initTestI18n(lng = "en") {
     await i18n.use(initReactI18next).init({
       lng,
       fallbackLng: "en",
-      ns: ["fv/common", "fv/probe"],
+      ns: ["fv/common", "fv/probe", "fv/live"],
       defaultNS: "fv/common",
       nsSeparator: ":",
       interpolation: { escapeValue: false },
       resources: {
-        en: { "fv/common": enCommon, "fv/probe": enProbe },
-        "zh-CN": { "fv/common": zhCommon, "fv/probe": zhProbe },
+        en: { "fv/common": enCommon, "fv/probe": enProbe, "fv/live": enLive },
+        "zh-CN": {
+          "fv/common": zhCommon,
+          "fv/probe": zhProbe,
+          "fv/live": zhLive,
+        },
       },
       react: { useSuspense: false },
     });

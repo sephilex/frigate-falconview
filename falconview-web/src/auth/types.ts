@@ -7,18 +7,87 @@ export type Profile = {
   allowed_cameras?: string[] | null;
 };
 
-/** The parts of GET /api/config the shell needs. */
+/** The parts of GET /api/config the shell and live/playback views need. */
+export type ShellCameraGroupConfig = {
+  cameras: string[];
+  icon?: string;
+  order?: number;
+};
+
 export type ShellCameraConfig = {
   name?: string;
   friendly_name?: string | null;
   enabled?: boolean;
   enabled_in_config?: boolean;
-  ui?: { order?: number; dashboard?: boolean } | null;
+  ui?: {
+    order?: number;
+    dashboard?: boolean;
+    review?: boolean;
+    timezone?: string;
+    time_format?: "browser" | "12hour" | "24hour";
+    unit_system?: "metric" | "imperial";
+  } | null;
+  detect?: {
+    enabled?: boolean;
+    width?: number;
+    height?: number;
+    fps?: number;
+    annotation_offset?: number;
+  } | null;
+  record?: {
+    enabled?: boolean;
+    enabled_in_config?: boolean;
+  } | null;
+  snapshots?: {
+    enabled?: boolean;
+  } | null;
+  notifications?: {
+    enabled?: boolean;
+    enabled_in_config?: boolean;
+  } | null;
+  audio?: {
+    enabled?: boolean;
+    enabled_in_config?: boolean;
+  } | null;
+  live?: {
+    height?: number;
+    quality?: number;
+    streams?: Record<string, string>;
+  } | null;
+  onvif?: {
+    host?: string;
+    port?: number;
+    autotracking?: {
+      enabled?: boolean;
+      enabled_in_config?: boolean;
+    } | null;
+  } | null;
+  birdseye?: {
+    enabled?: boolean;
+    mode?: string;
+    order?: number;
+  } | null;
 };
 
 export type ShellConfig = {
   safe_mode?: boolean;
   cameras?: Record<string, ShellCameraConfig>;
+  camera_groups?: Record<string, ShellCameraGroupConfig>;
+  go2rtc?: {
+    streams?: Record<string, string | string[]> | null;
+  } | null;
+  birdseye?: {
+    enabled?: boolean;
+    restream?: boolean;
+    width?: number;
+    height?: number;
+    mode?: string;
+  } | null;
+  ui?: {
+    timezone?: string;
+    time_format?: "browser" | "12hour" | "24hour";
+    unit_system?: "metric" | "imperial";
+  } | null;
   auth?: { enabled?: boolean; roles?: Record<string, string[]> } | null;
 };
 

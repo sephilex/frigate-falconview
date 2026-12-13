@@ -1,0 +1,772 @@
+/* Playback dock, 3-track timeline, calendar heatmap, event inspector, and motion search.
+   The timeline dock stays opaque (--surface-1) so track contrast >= 3:1 (DESIGN 2.7). */
+
+.dockLive {
+  display: flex;
+  justify-content: center;
+}
+
+.timeCapsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--radius-full);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-edge);
+}
+
+.timeCapsule[data-reduced-blur="true"] {
+  background: var(--surface-overlay);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.capsuleIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: var(--ctl-h);
+  min-block-size: var(--ctl-h);
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+}
+
+@media (hover: hover) {
+  .capsuleIconBtn:hover {
+    background: var(--surface-2);
+  }
+}
+
+.capsuleButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: var(--ctl-h);
+  padding-inline: 14px 18px;
+  border-radius: var(--radius-full);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  color: var(--text-primary);
+}
+
+@media (hover: hover) {
+  .capsuleButton:hover {
+    background: var(--surface-2);
+  }
+}
+
+.capsuleDot {
+  flex: none;
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: var(--radius-full);
+  background: var(--status-live);
+}
+
+.capsuleTime {
+  font-size: 15px;
+}
+
+.capsuleHint {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+/* Opaque timeline dock */
+.dock {
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  border: 1px solid var(--border-hairline);
+  overflow: visible;
+}
+
+.dockBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 12px;
+  border-block-end: 1px solid var(--border-hairline);
+}
+
+.transportGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+}
+
+.transportBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: var(--ctl-h-sm);
+  min-block-size: var(--ctl-h-sm);
+  padding-inline: 8px;
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+}
+
+.transportBtnPrimary {
+  background: var(--accent);
+  color: var(--on-accent);
+  inline-size: var(--ctl-h-sm);
+  padding-inline: 0;
+}
+
+@media (hover: hover) {
+  .transportBtn:not(.transportBtnPrimary):hover {
+    background: var(--surface-3);
+  }
+
+  .transportBtnPrimary:hover {
+    background: var(--accent-hover);
+  }
+}
+
+.rateButton {
+  min-inline-size: 48px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.clockReadout {
+  font-size: 17px;
+  line-height: 24px;
+  min-inline-size: 82px;
+}
+
+.dateNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ghostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-inline-size: var(--ctl-h-sm);
+  min-block-size: var(--ctl-h-sm);
+  padding-inline: 10px;
+  border-radius: var(--radius-full);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ghostIconBtn {
+  padding-inline: 0;
+  inline-size: var(--ctl-h-sm);
+}
+
+.ghostBtn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.ghostBtn:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .ghostBtn:not(:disabled):not([aria-pressed="true"]):hover {
+    background: var(--surface-2);
+  }
+}
+
+.dockSpacer {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.zoomRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.zoomLabel {
+  min-inline-size: 62px;
+  text-align: center;
+  font-size: 12px;
+}
+
+.menuHost {
+  position: relative;
+  display: inline-flex;
+}
+
+.menuPanel {
+  position: absolute;
+  inset-block-end: calc(100% + 6px);
+  inset-inline-end: 0;
+  z-index: 40;
+  display: grid;
+  gap: 2px;
+  min-inline-size: 220px;
+  max-block-size: min(320px, 60dvh);
+  overflow: auto;
+  padding: var(--space-2);
+  border-radius: var(--radius-lg);
+  background: var(--glass-thick);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-edge), var(--shadow-2);
+}
+
+.menuHead {
+  padding: var(--space-1) var(--space-3);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.menuDivider {
+  border-block-start: 1px solid var(--border-hairline);
+  margin-block: var(--space-1);
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  inline-size: 100%;
+  min-block-size: var(--ctl-h);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  text-align: start;
+  font-size: 13px;
+}
+
+.menuItem[aria-checked="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+@media (hover: hover) {
+  .menuItem:hover {
+    background: var(--surface-2);
+  }
+}
+
+.menuLabel {
+  flex: 1;
+}
+
+.menuHint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* Timeline canvas container */
+.tlScroll {
+  max-block-size: 220px;
+  overflow-y: auto;
+}
+
+.tlWrap {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.tlWrapSelecting {
+  cursor: crosshair;
+}
+
+.tlWrapPanning {
+  cursor: grabbing;
+}
+
+.tlCanvas {
+  display: block;
+  inline-size: 100%;
+}
+
+.tlPlayhead {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 44px;
+  margin-inline-start: -22px;
+  z-index: 3;
+  cursor: inherit;
+  touch-action: none;
+}
+
+.tlPlayhead::before {
+  content: "";
+  position: absolute;
+  inset-block: 20px 0;
+  inset-inline-start: 20px;
+  inline-size: 4px;
+  background: var(--tl-playhead);
+  border-inline: 1px solid var(--surface-1);
+}
+
+.tlPlayheadBadge {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  padding-inline: 8px;
+  border-radius: var(--radius-full);
+  background: var(--tl-playhead);
+  color: var(--on-accent);
+  font: 500 12px/20px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tlPlayhead:focus-visible {
+  outline: none;
+}
+
+.tlPlayhead:focus-visible .tlPlayheadBadge {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tlHandle {
+  position: absolute;
+  inset-block: 24px 0;
+  inset-inline-start: 0;
+  inline-size: 44px;
+  margin-inline-start: -22px;
+  z-index: 2;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.tlHandle::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 19px;
+  inset-block-start: calc(50% - 14px);
+  inline-size: 6px;
+  block-size: 28px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.tlRetry {
+  position: absolute;
+  inset-inline-start: 68px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  border: 1px solid var(--status-danger);
+  color: var(--status-danger-text);
+  font-size: 12px;
+}
+
+.tlPreviewPop {
+  position: fixed;
+  z-index: 60;
+  inline-size: 208px;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-overlay);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-2);
+  pointer-events: none;
+}
+
+.tlPreviewThumb {
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: var(--radius-xs);
+  background: var(--media-letterbox);
+  margin-block-end: 4px;
+}
+
+.tlPreviewMeta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.dockFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-block-start: 1px solid var(--border-hairline);
+  font-size: 13px;
+}
+
+.presetChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chipBtn {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 28px;
+  padding-inline: 10px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+@media (hover: hover) {
+  .chipBtn:hover {
+    background: var(--surface-3);
+  }
+}
+
+.meter {
+  flex: 1 1 160px;
+  block-size: 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.meterFill {
+  display: block;
+  block-size: 100%;
+  background: var(--accent);
+}
+
+/* Calendar heatmap */
+.calendar {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.calHeader {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.calTitle {
+  flex: 1;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.calMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.calNote {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.calGrid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.calWeekday {
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 24px;
+}
+
+.calDay {
+  position: relative;
+  display: grid;
+  place-content: center;
+  min-block-size: 44px;
+  border-radius: var(--radius-sm);
+  border: 2px solid transparent;
+  font: 500 13px/18px var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.calDay[aria-disabled="true"] {
+  color: var(--text-secondary);
+  cursor: not-allowed;
+}
+
+.calDayHasDot::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(50% - 3px);
+  inset-block-end: 5px;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: var(--radius-full);
+  background: var(--tl-recorded);
+}
+
+.calDayToday {
+  border-color: var(--border-control);
+}
+
+.calDaySelected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 2px var(--surface-overlay);
+  font-weight: 600;
+}
+
+.calCheck {
+  position: absolute;
+  inset-inline-end: 3px;
+  inset-block-start: 3px;
+}
+
+.calError {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--status-danger-soft);
+  color: var(--status-danger-text);
+  font-size: 13px;
+}
+
+.calLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.calLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.calSwatch {
+  inline-size: 14px;
+  block-size: 14px;
+  border-radius: 4px;
+  flex: none;
+}
+
+.calDotSwatch {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: var(--radius-full);
+  background: var(--tl-recorded);
+}
+
+/* Event Inspector */
+.insp {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  border: 1px solid var(--border-hairline);
+  overflow: hidden;
+}
+
+.inspHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 10px 10px 6px 14px;
+}
+
+.inspTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.inspFilters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 10px;
+}
+
+.filterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 30px;
+  padding-inline: 10px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.filterChip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.inspCount {
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.inspList {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  padding: 0 8px 8px;
+  display: grid;
+  gap: 2px;
+  align-content: start;
+}
+
+.inspRow {
+  display: flex;
+  gap: 10px;
+  inline-size: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  text-align: start;
+}
+
+.inspRow[aria-current="true"] {
+  background: var(--accent-soft);
+}
+
+@media (hover: hover) {
+  .inspRow:not([aria-current="true"]):hover {
+    background: var(--surface-2);
+  }
+}
+
+.inspThumbWrap {
+  position: relative;
+  flex: none;
+  inline-size: 96px;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+  background: var(--media-letterbox);
+}
+
+.inspThumb {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.inspBody {
+  display: grid;
+  align-content: center;
+  min-inline-size: 0;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.inspRowTitle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+
+.inspAlertIcon {
+  color: var(--status-alert-text);
+}
+
+.inspDetectionIcon {
+  color: var(--status-info-text);
+}
+
+.inspSub {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspEmpty {
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--text-secondary);
+  display: grid;
+  gap: var(--space-2);
+  justify-items: center;
+}
+
+/* Motion search ROI overlay */
+.msOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.msSvg {
+  inline-size: 100%;
+  block-size: 100%;
+  display: block;
+}
+
+.msPolygon {
+  fill: #5e9beb38;
+  stroke: #ffffff;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.msPoint {
+  fill: #ffffff;
+  stroke: #0b0d10;
+  stroke-width: 1.5;
+}
+
+/* Export dialog */
+.exportCamList {
+  display: grid;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+
+.exportCamRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 32px;
+}
+
+.exportCamRow[data-disabled="true"] {
+  color: var(--text-disabled);
+}

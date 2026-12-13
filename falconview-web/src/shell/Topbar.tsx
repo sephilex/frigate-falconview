@@ -16,9 +16,10 @@ import styles from "./Topbar.module.css";
 
 type TopbarProps = {
   onOpenPalette: () => void;
+  toolsRef?: (el: HTMLDivElement | null) => void;
 };
 
-export function Topbar({ onOpenPalette }: TopbarProps) {
+export function Topbar({ onOpenPalette, toolsRef }: TopbarProps) {
   const { t } = useTranslation();
   const { pathname } = useLocation();
   const auth = useAuth();
@@ -45,7 +46,7 @@ export function Topbar({ onOpenPalette }: TopbarProps) {
         {title ? <h1 className={styles.title}>{title}</h1> : null}
       </div>
 
-      <div className={styles.tools}>
+      <div className={styles.tools} ref={toolsRef}>
         {meta.sectionArea ? (
           <SectionTabs area={meta.sectionArea} current={meta.section} />
         ) : null}
