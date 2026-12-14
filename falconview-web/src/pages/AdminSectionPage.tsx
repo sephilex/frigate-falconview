@@ -11,6 +11,7 @@ import {
   type AdminArea,
 } from "@/shell/navigation";
 import { databaseEngineKey, useTelemetry } from "@/shell/adminData";
+import AlertsPage from "./AlertsPage";
 import { ClassicLink } from "./ClassicLink";
 import LibraryPage from "./LibraryPage";
 import styles from "./pages.module.css";
@@ -24,9 +25,8 @@ export default function AdminSectionPage({ area }: { area: AdminArea }) {
     return <Navigate to={`/${area}/${sections[0]}`} replace />;
   }
 
-  if (area === "library") {
-    return <LibraryPage section={section} />;
-  }
+  if (area === "alerts") return <AlertsPage section={section} />;
+  if (area === "library") return <LibraryPage section={section} />;
 
   return (
     <div className={styles.page}>
