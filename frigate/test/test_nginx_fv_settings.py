@@ -8,21 +8,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-NGINX_ROOT = REPO_ROOT / "docker" / "main" / "rootfs" / "usr" / "local" / "nginx"
+_CHECKOUT_ROOTFS = REPO_ROOT / "docker" / "main" / "rootfs"
+ROOTFS_ROOT = _CHECKOUT_ROOTFS if _CHECKOUT_ROOTFS.is_dir() else Path("/")
+NGINX_ROOT = ROOTFS_ROOT / "usr" / "local" / "nginx"
 GET_SETTINGS_PATH = NGINX_ROOT / "get_nginx_settings.py"
 FV_UI_TEMPLATE_PATH = NGINX_ROOT / "templates" / "fv_ui.gotmpl"
 NGINX_CONF_PATH = NGINX_ROOT / "conf" / "nginx.conf"
-NGINX_RUN_PATH = (
-    REPO_ROOT
-    / "docker"
-    / "main"
-    / "rootfs"
-    / "etc"
-    / "s6-overlay"
-    / "s6-rc.d"
-    / "nginx"
-    / "run"
-)
+NGINX_RUN_PATH = ROOTFS_ROOT / "etc" / "s6-overlay" / "s6-rc.d" / "nginx" / "run"
 
 
 def _load_get_nginx_settings():
