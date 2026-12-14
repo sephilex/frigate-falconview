@@ -1,6 +1,7 @@
 """SQLite database used by Frigate, with typed embedding read helpers."""
 
 import logging
+import math
 from typing import Any
 
 from frigate.config.database import SqliteConfig
@@ -8,6 +9,10 @@ from frigate.db.sqlitevecq import SqliteVecQueueDatabase
 from frigate.db.vector.base import VECTOR_TABLES, VectorKind, vector_table
 
 logger = logging.getLogger(__name__)
+
+# Stay well below SQLite's historical 999 host-parameter ceiling when filtering
+# vec0 virtual tables with IN (...).
+_SQLITE_FILTER_CHUNK_SIZE = 500
 
 __all__ = ["FrigateSqliteDatabase", "build_sqlite_pragmas"]
 
@@ -135,7 +140,7 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
         table, column = source
 
         # k is validated above, so it is safe to inline as vec0 expects
-        sql_query = f"""
+        base_sql = f"""
             SELECT
                 id,
                 distance
@@ -143,20 +148,65 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
             WHERE {column} MATCH ?
                 AND k = {k}
         """
-        parameters: list[Any] = [query]
 
         # the IN clause is the only filter sqlite-vec supports on vec0 tables
-        if event_ids:
-            sql_query += " AND id IN ({})".format(",".join("?" * len(event_ids)))
-            parameters.extend(event_ids)
+        if event_ids is not None:
+            if not event_ids:
+                return []
 
-        # order by distance DESC is not implemented in sqlite-vec, so cosine
-        # distance is returned ascending
-        sql_query += " ORDER BY distance"
+            if len(event_ids) > _SQLITE_FILTER_CHUNK_SIZE:
+                chunk_k = min(k, 4096)
+                chunk_base_sql = f"""
+                    SELECT
+                        id,
+                        distance
+                    FROM {table}
+                    WHERE {column} MATCH ?
+                        AND k = {chunk_k}
+                """
+                best_by_id: dict[str, float] = {}
+
+                for start in range(0, len(event_ids), _SQLITE_FILTER_CHUNK_SIZE):
+                    chunk = event_ids[start : start + _SQLITE_FILTER_CHUNK_SIZE]
+                    chunk_sql = (
+                        chunk_base_sql
+                        + " AND id IN ({})".format(",".join("?" * len(chunk)))
+                        + " ORDER BY distance"
+                    )
+                    rows = self.execute_sql(chunk_sql, [query, *chunk]).fetchall()
+                    for row in rows:
+                        if row[1] is None:
+                            continue
+                        dist = float(row[1])
+                        if not math.isfinite(dist):
+                            continue
+                        eid = str(row[0])
+                        prev = best_by_id.get(eid)
+                        if prev is None or dist < prev:
+                            best_by_id[eid] = dist
+
+                ordered = sorted(best_by_id.items(), key=lambda item: item[1])
+                return ordered[:k]
+
+            sql_query = (
+                base_sql
+                + " AND id IN ({})".format(",".join("?" * len(event_ids)))
+                + " ORDER BY distance"
+            )
+            parameters: list[Any] = [query, *event_ids]
+        else:
+            # order by distance DESC is not implemented in sqlite-vec, so cosine
+            # distance is returned ascending
+            sql_query = base_sql + " ORDER BY distance"
+            parameters = [query]
 
         rows = self.execute_sql(sql_query, parameters).fetchall()
 
-        return [(row[0], row[1]) for row in rows]
+        return [
+            (row[0], float(row[1]))
+            for row in rows
+            if row[1] is not None and math.isfinite(float(row[1]))
+        ]
 
     def find_embedding_ids_like(
         self, kind: VectorKind, pattern: str

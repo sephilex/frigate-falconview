@@ -7803,6 +7803,37 @@ paths:
       security:
         - frigateAdminAuth: []
       x-required-role: admin
+  /falconview/search/trajectory:
+    post:
+      tags:
+        - FalconView
+      summary: Cross-camera trajectory search
+      description: |-
+        **Access:** Any authenticated user.
+
+        Search chronologically across cameras for matching events by seed event, uploaded image, semantic text, face sub-label, or license plate.
+      operationId: search_trajectory_falconview_search_trajectory_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrajectorySearchBody'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateUserAuth: []
+      x-required-role: any
 components:
   schemas:
     AppConfigSetBody:
@@ -9736,6 +9767,75 @@ components:
         - arguments
       title: ToolExecuteRequest
       description: Request model for tool execution.
+    TrajectorySearchBody:
+      properties:
+        event_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Event Id
+        image_base64:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Image Base64
+        text:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Text
+        face:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Face
+        plate:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Plate
+        after:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: After
+        before:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Before
+        cameras:
+          anyOf:
+            - items:
+                type: string
+              type: array
+              maxItems: 500
+            - type: 'null'
+          title: Cameras
+        labels:
+          anyOf:
+            - items:
+                type: string
+              type: array
+              maxItems: 500
+            - type: 'null'
+          title: Labels
+        min_similarity:
+          type: number
+          maximum: 1.0
+          minimum: 0.0
+          title: Min Similarity
+          default: 0.35
+        limit:
+          type: integer
+          maximum: 200.0
+          minimum: 1.0
+          title: Limit
+          default: 50
+      additionalProperties: false
+      type: object
+      title: TrajectorySearchBody
+      description: Request payload for POST /falconview/search/trajectory.
     TriggerEmbeddingBody:
       properties:
         type:

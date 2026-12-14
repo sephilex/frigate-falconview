@@ -145,6 +145,57 @@ class EmbeddingsContext:
             "description", query_embedding, event_ids=event_ids
         )
 
+    def embed_query_image(self, image_bytes: bytes) -> bytes | None:
+        """Embed query image bytes without mutating the vector database."""
+        if not image_bytes:
+            return None
+
+        data = self.requestor.send_data(
+            EmbeddingsRequestEnum.embed_query_image.value,
+            {"image": base64.b64encode(image_bytes).decode("ASCII")},
+        )
+
+        if data is None or (
+            isinstance(data, (list, tuple, str, bytes, dict)) and not data
+        ):
+            return None
+
+        try:
+            return serialize(data)
+        except (TypeError, ValueError):
+            return None
+
+    def embed_query_text(self, query_text: str) -> bytes | None:
+        """Embed a semantic search text query without mutating the vector database."""
+        if not query_text:
+            return None
+
+        data = self.requestor.send_data(
+            EmbeddingsRequestEnum.generate_search.value,
+            query_text,
+        )
+
+        if data is None or (
+            isinstance(data, (list, tuple, str, bytes, dict)) and not data
+        ):
+            return None
+
+        try:
+            return serialize(data)
+        except (TypeError, ValueError):
+            return None
+
+    def search_thumbnail_vector(
+        self,
+        query_embedding: bytes,
+        k: int = 100,
+        event_ids: list[str] | None = None,
+    ) -> list[tuple[str, float]]:
+        """Search thumbnail embeddings constrained to optional candidate event ids."""
+        return self.db.search_embeddings(
+            "thumbnail", query_embedding, k=k, event_ids=event_ids
+        )
+
     def register_face(self, face_name: str, image_data: bytes) -> dict[str, Any]:
         return self.requestor.send_data(
             EmbeddingsRequestEnum.register_face.value,

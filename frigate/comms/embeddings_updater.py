@@ -27,6 +27,7 @@ class EmbeddingsRequestEnum(Enum):
     # semantic search
     embed_description = "embed_description"
     embed_thumbnail = "embed_thumbnail"
+    embed_query_image = "embed_query_image"
     generate_search = "generate_search"
     reindex = "reindex"
     get_text_model_status = "get_text_model_status"

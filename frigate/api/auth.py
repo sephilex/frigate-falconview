@@ -100,6 +100,7 @@ def require_admin_by_default():
         "/cases",
         "/exports",
         "/jobs/export",
+        "/falconview/search/trajectory",
     }
 
     # Path prefixes that should be exempt (for paths with parameters)

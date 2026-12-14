@@ -548,6 +548,29 @@ class EmbeddingMaintainer(threading.Thread):
                             self.embeddings.embed_thumbnail(data["id"], thumbnail),
                             pack=False,
                         )
+                    elif topic == EmbeddingsRequestEnum.embed_query_image.value:
+                        if self.embeddings is None or not isinstance(data, dict):
+                            return None
+
+                        encoded_image = data.get("image")
+                        if not isinstance(encoded_image, str) or not encoded_image:
+                            return None
+
+                        try:
+                            raw_image = base64.b64decode(encoded_image, validate=True)
+                            if not raw_image:
+                                return None
+
+                            embedding = self.embeddings.embed_thumbnail(
+                                "", raw_image, upsert=False
+                            )
+                        except (ValueError, TypeError, OSError, EOFError):
+                            logger.warning(
+                                "Invalid image supplied for embed_query_image"
+                            )
+                            return None
+
+                        return serialize(embedding, pack=False)
                     elif topic == EmbeddingsRequestEnum.generate_search.value:
                         return serialize(
                             self.embeddings.embed_description("", data, upsert=False),

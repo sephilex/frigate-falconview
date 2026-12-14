@@ -124,11 +124,25 @@ class TestVectorReadSql(unittest.TestCase):
             ],
         )
 
-    def test_search_empty_filter_is_ignored(self) -> None:
-        self.db.search_embeddings("thumbnail", b"q", event_ids=[])
+    def test_search_empty_filter_returns_empty(self) -> None:
+        self.rows = [("a", 0.1)]
 
-        self.assertNotIn("IN", self.calls[0][0])
-        self.assertEqual(self.calls[0][1], [b"q"])
+        result = self.db.search_embeddings("thumbnail", b"q", event_ids=[])
+
+        self.assertEqual(result, [])
+        self.assertEqual(self.calls, [])
+
+    def test_search_filters_non_finite_and_null_distances(self) -> None:
+        self.rows = [
+            ("valid", 0.25),
+            ("none_dist", None),
+            ("nan_dist", float("nan")),
+            ("inf_dist", float("inf")),
+        ]
+
+        result = self.db.search_embeddings("thumbnail", b"q")
+
+        self.assertEqual(result, [("valid", 0.25)])
 
     def test_search_rejects_invalid_k(self) -> None:
         for k in (0, -1, True, "5"):
@@ -261,6 +275,24 @@ class TestVectorReadsEndToEnd(unittest.TestCase):
         )
 
         self.assertEqual([row[0] for row in result], ["mid", "far"])
+
+    def test_search_empty_filter_returns_empty(self) -> None:
+        result = self.db.search_embeddings("thumbnail", _vector(1.0, 0.0), event_ids=[])
+
+        self.assertEqual(result, [])
+
+    def test_search_large_event_ids_filter_chunks_safely(self) -> None:
+        vectors = {f"bulk-{i}": _vector(0.0, 1.0) for i in range(600)}
+        vectors["bulk-best"] = _vector(1.0, 0.0)
+        self.db.upsert_embeddings("vec_thumbnails", "thumbnail_embedding", vectors)
+
+        filter_ids = ["near", *[f"bulk-{i}" for i in range(600)], "bulk-best"]
+        result = self.db.search_embeddings(
+            "thumbnail", _vector(1.0, 0.0), k=3, event_ids=filter_ids
+        )
+
+        self.assertEqual({row[0] for row in result[:2]}, {"near", "bulk-best"})
+        self.assertEqual(len(result), 3)
 
     def test_find_ids_like(self) -> None:
         self.assertEqual(
