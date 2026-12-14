@@ -18,12 +18,12 @@ VALID_UI_DEFAULTS = ("classic", "fv")
 def get_ui_default(raw_value: str | None = None) -> str:
     """Return the validated default entry UI ('classic' or 'fv')."""
     candidate = (
-        os.environ.get("FALCONVIEW_UI_DEFAULT", "classic")
+        os.environ.get("FALCONVIEW_UI_DEFAULT", "fv")
         if raw_value is None
         else raw_value
     )
     normalized = candidate.strip().lower()
-    return normalized if normalized in VALID_UI_DEFAULTS else "classic"
+    return normalized if normalized in VALID_UI_DEFAULTS else "fv"
 
 
 def _extract_port(value: Any) -> Any:

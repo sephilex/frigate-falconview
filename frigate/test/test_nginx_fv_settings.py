@@ -42,15 +42,15 @@ class TestNginxFvSettings(unittest.TestCase):
         mod = _load_get_nginx_settings()
 
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(mod.get_ui_default(), "classic")
+            self.assertEqual(mod.get_ui_default(), "fv")
 
         for raw, expected in [
             ("classic", "classic"),
             ("CLASSIC", "classic"),
             ("fv", "fv"),
             (" FV ", "fv"),
-            ("invalid", "classic"),
-            ("", "classic"),
+            ("invalid", "fv"),
+            ("", "fv"),
         ]:
             with patch.dict(os.environ, {"FALCONVIEW_UI_DEFAULT": raw}):
                 self.assertEqual(mod.get_ui_default(), expected)
