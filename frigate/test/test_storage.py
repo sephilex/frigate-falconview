@@ -19,6 +19,11 @@ from frigate.test.const import TEST_DB, TEST_DB_CLEANUPS
 class TestHttp(unittest.TestCase):
     def setUp(self):
         # setup clean database for each test run
+        for file in TEST_DB_CLEANUPS:
+            try:
+                os.remove(file)
+            except OSError:
+                pass
         migrate_db = SqliteExtDatabase("test.db")
         del logging.getLogger("peewee_migrate").handlers[:]
         router = Router(migrate_db)
@@ -77,14 +82,16 @@ class TestHttp(unittest.TestCase):
         }
 
     def tearDown(self):
+        if not self.db.is_stopped():
+            self.db.stop()
         if not self.db.is_closed():
             self.db.close()
 
-        try:
-            for file in TEST_DB_CLEANUPS:
+        for file in TEST_DB_CLEANUPS:
+            try:
                 os.remove(file)
-        except OSError:
-            pass
+            except OSError:
+                pass
 
     def test_segment_calculations(self):
         """Test that the segment calculations are correct."""

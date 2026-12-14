@@ -38,6 +38,11 @@ class AuthTestClient(TestClient):
 class BaseTestHttp(unittest.TestCase):
     def setUp(self, models):
         # setup clean database for each test run
+        for file in TEST_DB_CLEANUPS:
+            try:
+                os.remove(file)
+            except OSError:
+                pass
         migrate_db = SqliteExtDatabase("test.db")
         del logging.getLogger("peewee_migrate").handlers[:]
         router = Router(migrate_db)
@@ -135,14 +140,16 @@ class BaseTestHttp(unittest.TestCase):
         }
 
     def tearDown(self):
+        if hasattr(self.db, "stop") and not self.db.is_stopped():
+            self.db.stop()
         if not self.db.is_closed():
             self.db.close()
 
-        try:
-            for file in TEST_DB_CLEANUPS:
+        for file in TEST_DB_CLEANUPS:
+            try:
                 os.remove(file)
-        except OSError:
-            pass
+            except OSError:
+                pass
 
     def create_app(
         self, stats=None, event_metadata_publisher=None, enforce_default_admin=False

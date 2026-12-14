@@ -231,6 +231,8 @@ class TestExportResolution(unittest.TestCase):
         self.config = FrigateConfig(**_CONFIG)
 
     def tearDown(self):
+        if not self.db.is_stopped():
+            self.db.stop()
         if not self.db.is_closed():
             self.db.close()
         for f in TEST_DB_CLEANUPS:
