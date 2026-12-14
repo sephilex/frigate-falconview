@@ -80,24 +80,36 @@ export function StorageView({
         </h2>
         <div className={styles.grid}>
           {mounts.map(([path, mount]) => {
-            const total = mount.total ?? 0;
-            const used = mount.used ?? 0;
-            const pct = total > 0 ? Math.min(100, (used / total) * 100) : 0;
+            const hasCapacity =
+              typeof mount.total === "number" &&
+              Number.isFinite(mount.total) &&
+              mount.total > 0 &&
+              typeof mount.used === "number" &&
+              Number.isFinite(mount.used);
+            const pct = hasCapacity
+              ? Math.min(100, Math.max(0, (mount.used! / mount.total!) * 100))
+              : null;
             const tone =
-              pct >= 92 ? "danger" : pct >= 82 ? "attention" : "accent";
+              pct !== null && pct >= 92
+                ? "danger"
+                : pct !== null && pct >= 82
+                  ? "attention"
+                  : "accent";
             return (
               <div key={path} className={styles.card}>
                 <div className={styles.cardHeader}>
                   <span className="mono">{path}</span>
                   <HardDrive size={16} strokeWidth={1.75} aria-hidden />
                 </div>
-                <div className={styles.meterTrack} aria-hidden>
-                  <div
-                    className={styles.meterFill}
-                    data-tone={tone}
-                    style={{ inlineSize: `${pct.toFixed(1)}%` }}
-                  />
-                </div>
+                {pct !== null ? (
+                  <div className={styles.meterTrack} aria-hidden>
+                    <div
+                      className={styles.meterFill}
+                      data-tone={tone}
+                      style={{ inlineSize: `${pct.toFixed(1)}%` }}
+                    />
+                  </div>
+                ) : null}
                 <dl className={styles.kvGrid}>
                   <div className={styles.kvItem}>
                     <dt className={styles.kvLabel}>

@@ -497,5 +497,228 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
             os.unlink(config_path)
 
 
+class TestMaskedCameraPathRestoration(BaseTestHttp):
+    """Test content-based credential restoration and masked clone/edit rejection."""
+
+    def setUp(self):
+        super().setUp(models=[Event, Recordings, ReviewSegment])
+        self.multi_input_config = {
+            "mqtt": {"host": "mqtt"},
+            "cameras": {
+                "front_door": {
+                    "ffmpeg": {
+                        "inputs": [
+                            {
+                                "path": "rtsp://admin:secret1@10.0.0.10:554/main",
+                                "roles": ["record"],
+                            },
+                            {
+                                "path": "rtsp://viewer:secret2@10.0.0.10:554/sub",
+                                "roles": ["detect"],
+                            },
+                        ]
+                    },
+                    "detect": {"height": 720, "width": 1280, "fps": 5},
+                }
+            },
+        }
+
+    def _create_app(self):
+        from fastapi import Request
+
+        from frigate.api.auth import get_allowed_cameras_for_filter, get_current_user
+        from frigate.api.fastapi_app import create_fastapi_app
+
+        mock_publisher = Mock(spec=CameraConfigUpdatePublisher)
+        mock_publisher.publisher = MagicMock()
+        app = create_fastapi_app(
+            FrigateConfig(**self.multi_input_config),
+            self.db,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            mock_publisher,
+            None,
+            enforce_default_admin=False,
+        )
+
+        async def mock_get_current_user(request: Request):
+            return {"username": "admin", "role": "admin"}
+
+        async def mock_get_allowed_cameras_for_filter(request: Request):
+            return list(self.multi_input_config["cameras"].keys())
+
+        app.dependency_overrides[get_current_user] = mock_get_current_user
+        app.dependency_overrides[get_allowed_cameras_for_filter] = (
+            mock_get_allowed_cameras_for_filter
+        )
+        return app
+
+    def _write_config_file(self) -> str:
+        yaml = ruamel.yaml.YAML()
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
+            yaml.dump(self.multi_input_config, f)
+            return f.name
+
+    @patch("frigate.api.app.find_config_file")
+    def test_deleting_first_input_restores_remaining_by_content(self, mock_find_config):
+        config_path = self._write_config_file()
+        mock_find_config.return_value = config_path
+
+        try:
+            app = self._create_app()
+            with AuthTestClient(app) as client:
+                # Delete inputs[0] (/main), keeping masked inputs[1] (/sub) at index 0
+                resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
+                            "cameras": {
+                                "front_door": {
+                                    "ffmpeg": {
+                                        "inputs": [
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/sub",
+                                                "roles": ["detect", "record"],
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "requires_restart": 0,
+                        "update_topic": "config/cameras/front_door/ffmpeg",
+                    },
+                )
+                self.assertEqual(resp.status_code, 200, resp.text)
+
+            with open(config_path) as f:
+                saved = ruamel.yaml.YAML(typ="safe").load(f)
+            inputs = saved["cameras"]["front_door"]["ffmpeg"]["inputs"]
+            self.assertEqual(len(inputs), 1)
+            self.assertEqual(
+                inputs[0]["path"], "rtsp://viewer:secret2@10.0.0.10:554/sub"
+            )
+        finally:
+            os.unlink(config_path)
+
+    @patch("frigate.api.app.find_config_file")
+    def test_reordering_masked_inputs_preserves_each_streams_credentials(
+        self, mock_find_config
+    ):
+        config_path = self._write_config_file()
+        mock_find_config.return_value = config_path
+
+        try:
+            app = self._create_app()
+            with AuthTestClient(app) as client:
+                resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
+                            "cameras": {
+                                "front_door": {
+                                    "ffmpeg": {
+                                        "inputs": [
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/sub",
+                                                "roles": ["detect"],
+                                            },
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/main",
+                                                "roles": ["record"],
+                                            },
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "requires_restart": 0,
+                        "update_topic": "config/cameras/front_door/ffmpeg",
+                    },
+                )
+                self.assertEqual(resp.status_code, 200, resp.text)
+
+            with open(config_path) as f:
+                saved = ruamel.yaml.YAML(typ="safe").load(f)
+            inputs = saved["cameras"]["front_door"]["ffmpeg"]["inputs"]
+            self.assertEqual(
+                [i["path"] for i in inputs],
+                [
+                    "rtsp://viewer:secret2@10.0.0.10:554/sub",
+                    "rtsp://admin:secret1@10.0.0.10:554/main",
+                ],
+            )
+        finally:
+            os.unlink(config_path)
+
+    @patch("frigate.api.app.find_config_file")
+    def test_unresolved_masked_path_on_edit_or_clone_returns_400(
+        self, mock_find_config
+    ):
+        config_path = self._write_config_file()
+        mock_find_config.return_value = config_path
+
+        try:
+            with open(config_path) as f:
+                initial_raw = f.read()
+
+            app = self._create_app()
+            with AuthTestClient(app) as client:
+                edit_resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
+                            "cameras": {
+                                "front_door": {
+                                    "ffmpeg": {
+                                        "inputs": [
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.11:554/changed",
+                                                "roles": ["detect"],
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "requires_restart": 0,
+                        "update_topic": "config/cameras/front_door/ffmpeg",
+                    },
+                )
+                self.assertEqual(edit_resp.status_code, 400, edit_resp.text)
+
+                clone_resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
+                            "cameras": {
+                                "front_door_copy": {
+                                    "ffmpeg": {
+                                        "inputs": [
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/main",
+                                                "roles": ["detect", "record"],
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "requires_restart": 0,
+                        "update_topic": "config/cameras/front_door_copy/add",
+                    },
+                )
+                self.assertEqual(clone_resp.status_code, 400, clone_resp.text)
+
+            with open(config_path) as f:
+                self.assertEqual(f.read(), initial_raw)
+        finally:
+            os.unlink(config_path)
+
+
 if __name__ == "__main__":
     unittest.main()

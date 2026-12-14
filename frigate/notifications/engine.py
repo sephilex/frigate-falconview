@@ -554,8 +554,17 @@ class NotificationEngine:
                 )
             return result, delivery_id
 
+        effective_media_mode = (
+            rule.media_mode if rule is not None else message.media_mode
+        )
+        effective_image_path = (
+            "" if effective_media_mode == "none" else message.image_path
+        )
         effective_message = message
-        if rule is not None and rule.media_mode != message.media_mode:
+        if (
+            effective_media_mode != message.media_mode
+            or effective_image_path != message.image_path
+        ):
             effective_message = NotificationMessage(
                 title=message.title,
                 summary=message.summary,
@@ -570,8 +579,8 @@ class NotificationEngine:
                 zones=message.zones,
                 timestamp=message.timestamp,
                 direct_url=message.direct_url,
-                image_path=message.image_path,
-                media_mode=rule.media_mode,
+                image_path=effective_image_path,
+                media_mode=effective_media_mode,
                 is_test=message.is_test,
                 raw_payload=message.raw_payload,
             )

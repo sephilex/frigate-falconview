@@ -1,13 +1,61 @@
 /**
  * Three-tier configuration reload classifier (DESIGN.md section 6.7 & 12).
  *
- * Strictly reflects verified backend reload behavior:
- *  - immediate: B3a Tier-2 hot-reloaded globals + non-ffmpeg camera hot-reload topics
+ * Strictly reflects verified backend reload behavior and real subscribers:
+ *  - immediate: verified global subscribers, wildcard camera hot-reload sections,
+ *               profiles (swapped in memory), and non-ffmpeg camera topics
  *  - reconnect: camera enable/disable, ffmpeg inputs/args, record, camera add/remove
- *  - restart: detect fps/width/height/tracking, motion.frame_height, hardware/model/
- *             detector/networking/tls/mqtt broker/auth params/ai model params/db engine
+ *               (both per-camera and global defaults via config/cameras/<wildcard>/<section>)
+ *  - restart: detect fps/width/height/tracking, motion.frame_height, proxy,
+ *             hardware/model/detector/networking/tls/mqtt broker/auth params/db engine
  */
 import type { EffectTier } from "./types";
+
+/** Mirrors CameraConfigUpdateEnum in frigate/config/camera/updater.py. */
+export const BACKEND_CAMERA_UPDATE_ENUMS: ReadonlySet<string> = new Set([
+  "add",
+  "audio",
+  "audio_transcription",
+  "autotracking",
+  "birdseye",
+  "detect",
+  "enabled",
+  "ffmpeg",
+  "live",
+  "motion",
+  "mqtt",
+  "notifications",
+  "objects",
+  "object_genai",
+  "onvif",
+  "record",
+  "refresh",
+  "remove",
+  "review",
+  "review_genai",
+  "semantic_search",
+  "face_recognition",
+  "lpr",
+  "snapshots",
+  "timestamp_style",
+  "ui",
+  "zones",
+]);
+
+/** Direct global ZMQ config/* topics with verified backend subscribers. */
+export const BACKEND_GLOBAL_SUBSCRIBER_TOPICS: ReadonlySet<string> = new Set([
+  "config/logger",
+  "config/database/pool",
+  "config/semantic_search",
+  "config/telemetry",
+  "config/ui",
+  "config/auth",
+  "config/birdseye",
+  "config/genai",
+  "config/notifications",
+  "config/face_recognition",
+  "config/lpr",
+]);
 
 const CAMERA_RESTART_SUBPATHS = [
   /^cameras\.[^.]+\.detect\.(fps|width|height|min_initialized|max_disappeared)(\.|$)/,
@@ -43,7 +91,19 @@ const CAMERA_IMMEDIATE_SECTIONS: ReadonlySet<string> = new Set([
   "live",
   "ui",
   "friendly_name",
-  "genai",
+]);
+
+/** Global sections folded into every camera via config/cameras/<wildcard>/<section>. */
+const GLOBAL_WILDCARD_CAMERA_SECTIONS: ReadonlySet<string> = new Set([
+  "record",
+  "ffmpeg",
+  "snapshots",
+  "review",
+  "objects",
+  "motion",
+  "audio",
+  "detect",
+  "timestamp_style",
 ]);
 
 const GLOBAL_IMMEDIATE_PATTERNS = [
@@ -57,11 +117,9 @@ const GLOBAL_IMMEDIATE_PATTERNS = [
   /^genai(\.|$)/,
   /^snapshots(\.|$)/,
   /^review(\.|$)/,
-  /^record(\.|$)/,
   /^objects(\.|$)/,
   /^timestamp_style(\.|$)/,
   /^notifications(\.|$)/,
-  /^proxy(\.|$)/,
 ];
 
 /** Classifies a single dotted config path into Immediate / Reconnect / Restart. */
@@ -78,17 +136,15 @@ export function classifyEffect(path: string): EffectTier {
   if (camMatch) {
     const section = camMatch[2];
     if (!section) return "reconnect"; // Adding or cloning an entire camera
-    if (section === "profiles") {
-      const profileSub = path.split(".")[3];
-      if (profileSub && CAMERA_IMMEDIATE_SECTIONS.has(profileSub)) {
-        return "immediate";
-      }
-      return "restart";
-    }
     if (CAMERA_IMMEDIATE_SECTIONS.has(section)) {
       return "immediate";
     }
     return "restart";
+  }
+
+  // Global defaults that trigger camera ffmpeg / recording pipeline reloads
+  if (/^(record|ffmpeg)(\.|$)/.test(path)) {
+    return "reconnect";
   }
 
   // Global sections where selected sub-fields do not require restart
@@ -110,7 +166,6 @@ export function classifyEffect(path: string): EffectTier {
   if (/^birdseye\.(mode|inactivity_threshold|idle_heartbeat_fps)$/.test(path)) {
     return path === "birdseye.idle_heartbeat_fps" ? "restart" : "immediate";
   }
-  if (/^ffmpeg(\.|$)/.test(path)) return "immediate";
   if (/^detect\.(enabled|annotation_offset|stationary)(\.|$)/.test(path)) {
     return "immediate";
   }
@@ -138,15 +193,18 @@ export function resolveUpdateTopic(
     const [, cam, section, sub] = camMatch;
     if (!section) return `config/cameras/${cam}/add`;
     if (section === "friendly_name") return `config/cameras/${cam}/refresh`;
-    if (section === "ffmpeg" || section === "record" || section === "enabled") {
-      return `config/cameras/${cam}/${section}`;
-    }
     if (section === "onvif" && sub === "autotracking") {
       return `config/cameras/${cam}/autotracking`;
     }
-    if (section === "object_genai") return `config/cameras/${cam}/object_genai`;
-    if (section === "review_genai") return `config/cameras/${cam}/review_genai`;
-    return `config/cameras/${cam}/${section}`;
+    if (section === "objects" && sub === "genai") {
+      return `config/cameras/${cam}/object_genai`;
+    }
+    if (section === "review" && sub === "genai") {
+      return `config/cameras/${cam}/review_genai`;
+    }
+    return BACKEND_CAMERA_UPDATE_ENUMS.has(section)
+      ? `config/cameras/${cam}/${section}`
+      : undefined;
   }
 
   if (/^logger(\.|$)/.test(path)) return "config/logger";
@@ -156,9 +214,17 @@ export function resolveUpdateTopic(
   if (/^ui(\.|$)/.test(path)) return "config/ui";
   if (/^auth\.roles(\.|$)/.test(path)) return "config/auth";
   if (/^birdseye(\.|$)/.test(path)) return "config/birdseye";
+  if (/^genai(\.|$)/.test(path)) return "config/genai";
+  if (/^notifications(\.|$)/.test(path)) return "config/notifications";
+  if (/^face_recognition(\.|$)/.test(path)) return "config/face_recognition";
+  if (/^lpr(\.|$)/.test(path)) return "config/lpr";
+  if (/^profiles(\.|$)/.test(path)) return undefined;
 
   const root = path.split(".")[0];
-  return root ? `config/${root}` : undefined;
+  if (root && GLOBAL_WILDCARD_CAMERA_SECTIONS.has(root)) {
+    return `config/cameras/*/${root}`;
+  }
+  return undefined;
 }
 
 /** Summarizes heaviest impact + affected camera list for section headers & save bar. */
@@ -168,6 +234,7 @@ export function summarizeEffects(paths: readonly string[]): {
   reconnectCameras: string[];
 } {
   let restartCount = 0;
+  let hasReconnect = false;
   const reconnectSet = new Set<string>();
 
   for (const path of paths) {
@@ -175,17 +242,14 @@ export function summarizeEffects(paths: readonly string[]): {
     if (tier === "restart") {
       restartCount += 1;
     } else if (tier === "reconnect") {
+      hasReconnect = true;
       const match = path.match(/^cameras\.([^.]+)/);
       if (match) reconnectSet.add(match[1]);
     }
   }
 
   const heaviest: EffectTier =
-    restartCount > 0
-      ? "restart"
-      : reconnectSet.size > 0
-        ? "reconnect"
-        : "immediate";
+    restartCount > 0 ? "restart" : hasReconnect ? "reconnect" : "immediate";
 
   return {
     heaviest,

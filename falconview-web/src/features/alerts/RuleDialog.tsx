@@ -1167,7 +1167,6 @@ function RuleDialogInner({
                     <option value="snapshot">
                       {t("rules.media.snapshot")}
                     </option>
-                    <option value="clip">{t("rules.media.clip")}</option>
                   </select>
                   {renderFieldError("media_mode")}
                 </div>

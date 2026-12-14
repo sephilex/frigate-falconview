@@ -91,10 +91,12 @@
     "sendingTest": "正在发送测试消息",
     "testIdle": "尚未测试",
     "testSuccess": "送达成功",
+    "testQueued": "已入队",
     "testFailed": "发送失败",
     "testHttpStatus": "响应码 {{status}}",
     "testDurationMs": "{{ms}} ms",
     "testSuccessToast": "测试消息已送达 {{name}}",
+    "testQueuedToast": "测试推送已加入 {{name}} 发送队列",
     "testFailedToast": "{{name}} 测试失败：{{reason}}",
     "testConflictToast": "{{name}} 的密钥无法解密，请编辑渠道并重新提交所有密钥字段。",
     "edit": "编辑",
@@ -219,8 +221,7 @@
     },
     "media": {
       "none": "不附带画面",
-      "snapshot": "快照",
-      "clip": "片段"
+      "snapshot": "快照"
     },
     "days": {
       "0": "周日",
@@ -315,6 +316,7 @@
     "filterAllRules": "全部规则",
     "status": {
       "success": "成功",
+      "queued": "已入队",
       "failed": "失败",
       "skipped": "已跳过"
     },
@@ -338,6 +340,7 @@
     "retrying": "重试中",
     "retrySuccess": "重试成功（{{ms}} ms）",
     "retrySuccessHttp": "重试成功（HTTP {{status}}，{{ms}} ms）",
+    "retryQueued": "重试已入队（{{ms}} ms）",
     "retryFailed": "重试失败：{{reason}}",
     "showingRange": "第 {{from}} 至 {{to}} 条，共 {{total}} 条",
     "prevPage": "上一页",

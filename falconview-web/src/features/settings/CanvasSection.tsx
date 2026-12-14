@@ -23,11 +23,46 @@ import { useSettingsContext } from "./SettingsContext";
 import type { CanvasPoint, CanvasTab } from "./types";
 import styles from "./Settings.module.css";
 
-function normalizeMaskArray(value: unknown): string[] {
-  if (Array.isArray(value))
-    return value.filter((v): v is string => typeof v === "string");
-  if (typeof value === "string" && value.trim()) return [value];
-  return [];
+function normalizeMaskMap(
+  value: unknown,
+): Record<
+  string,
+  { friendly_name?: string | null; enabled: boolean; coordinates: string }
+> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const result: Record<
+    string,
+    { friendly_name?: string | null; enabled: boolean; coordinates: string }
+  > = {};
+  for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const obj = entry as {
+      friendly_name?: unknown;
+      enabled?: unknown;
+      coordinates?: unknown;
+    };
+    const rawCoords = obj.coordinates;
+    const coordinates = Array.isArray(rawCoords)
+      ? rawCoords.filter((v): v is string => typeof v === "string").join(",")
+      : typeof rawCoords === "string"
+        ? rawCoords
+        : "";
+    result[id] = {
+      friendly_name:
+        typeof obj.friendly_name === "string" ? obj.friendly_name : null,
+      enabled: obj.enabled !== false,
+      coordinates,
+    };
+  }
+  return result;
+}
+
+function nextShapeId(prefix: string, existingKeys: readonly string[]): string {
+  let idx = existingKeys.length + 1;
+  while (existingKeys.includes(`${prefix}_${idx}`)) {
+    idx += 1;
+  }
+  return `${prefix}_${idx}`;
 }
 
 export function CanvasSection() {
@@ -57,12 +92,15 @@ export function CanvasSection() {
     >(`cameras.${activeCam}.zones`, {}) ?? {};
   const zoneNames = Object.keys(zones);
 
-  const motionMasks = normalizeMaskArray(
-    getValue(`cameras.${activeCam}.motion.mask`, []),
+  const motionMasks = normalizeMaskMap(
+    getValue(`cameras.${activeCam}.motion.mask`, {}),
   );
-  const objectMasks = normalizeMaskArray(
-    getValue(`cameras.${activeCam}.objects.mask`, []),
+  const motionMaskKeys = Object.keys(motionMasks);
+
+  const objectMasks = normalizeMaskMap(
+    getValue(`cameras.${activeCam}.objects.mask`, {}),
   );
+  const objectMaskKeys = Object.keys(objectMasks);
 
   // Resolve currently active polygon string + updater based on active sub-tab
   const polygonMode =
@@ -71,11 +109,12 @@ export function CanvasSection() {
   const resolvedZoneKey = zoneNames.includes(activeKey)
     ? activeKey
     : (zoneNames[0] ?? "");
-  const resolvedMaskIdx = (() => {
-    const n = Number(activeKey);
-    const list = tab === "motionMasks" ? motionMasks : objectMasks;
-    return Number.isInteger(n) && n >= 0 && n < list.length ? n : 0;
-  })();
+  const resolvedMotionKey = motionMaskKeys.includes(activeKey)
+    ? activeKey
+    : (motionMaskKeys[0] ?? "");
+  const resolvedObjectKey = objectMaskKeys.includes(activeKey)
+    ? activeKey
+    : (objectMaskKeys[0] ?? "");
 
   const activeCoords = (() => {
     if (!activeCam) return "";
@@ -83,10 +122,14 @@ export function CanvasSection() {
       return resolvedZoneKey ? (zones[resolvedZoneKey]?.coordinates ?? "") : "";
     }
     if (tab === "motionMasks") {
-      return motionMasks[resolvedMaskIdx] ?? "";
+      return resolvedMotionKey
+        ? (motionMasks[resolvedMotionKey]?.coordinates ?? "")
+        : "";
     }
     if (tab === "objectMasks") {
-      return objectMasks[resolvedMaskIdx] ?? "";
+      return resolvedObjectKey
+        ? (objectMasks[resolvedObjectKey]?.coordinates ?? "")
+        : "";
     }
     return "";
   })();
@@ -100,22 +143,24 @@ export function CanvasSection() {
         `cameras.${activeCam}.zones.${resolvedZoneKey}.coordinates`,
         serialized,
       );
-    } else if (tab === "motionMasks") {
-      const next = [...motionMasks];
-      next[resolvedMaskIdx] = serialized;
-      stagePatch(`cameras.${activeCam}.motion.mask`, next);
-    } else if (tab === "objectMasks") {
-      const next = [...objectMasks];
-      next[resolvedMaskIdx] = serialized;
-      stagePatch(`cameras.${activeCam}.objects.mask`, next);
+    } else if (tab === "motionMasks" && resolvedMotionKey) {
+      stagePatch(
+        `cameras.${activeCam}.motion.mask.${resolvedMotionKey}.coordinates`,
+        serialized,
+      );
+    } else if (tab === "objectMasks" && resolvedObjectKey) {
+      stagePatch(
+        `cameras.${activeCam}.objects.mask.${resolvedObjectKey}.coordinates`,
+        serialized,
+      );
     }
   };
 
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!polygonMode) return;
     if (tab === "zones" && !resolvedZoneKey) return;
-    if (tab === "motionMasks" && motionMasks.length === 0) return;
-    if (tab === "objectMasks" && objectMasks.length === 0) return;
+    if (tab === "motionMasks" && !resolvedMotionKey) return;
+    if (tab === "objectMasks" && !resolvedObjectKey) return;
     const svg = svgRef.current;
     if (!svg) return;
     const rect = svg.getBoundingClientRect();
@@ -173,20 +218,26 @@ export function CanvasSection() {
   const addShape = () => {
     const defaultCoords = "0.200,0.200,0.800,0.200,0.800,0.800,0.200,0.800";
     if (tab === "zones") {
-      const name = `zone_${zoneNames.length + 1}`;
+      const name = nextShapeId("zone", zoneNames);
       stagePatch(`cameras.${activeCam}.zones.${name}`, {
         coordinates: defaultCoords,
         inertia: 3,
       });
       setActiveKey(name);
     } else if (tab === "motionMasks") {
-      const next = [...motionMasks, defaultCoords];
-      stagePatch(`cameras.${activeCam}.motion.mask`, next);
-      setActiveKey(String(next.length - 1));
+      const id = nextShapeId("motion_mask", motionMaskKeys);
+      stagePatch(`cameras.${activeCam}.motion.mask.${id}`, {
+        coordinates: defaultCoords,
+        enabled: true,
+      });
+      setActiveKey(id);
     } else if (tab === "objectMasks") {
-      const next = [...objectMasks, defaultCoords];
-      stagePatch(`cameras.${activeCam}.objects.mask`, next);
-      setActiveKey(String(next.length - 1));
+      const id = nextShapeId("object_mask", objectMaskKeys);
+      stagePatch(`cameras.${activeCam}.objects.mask.${id}`, {
+        coordinates: defaultCoords,
+        enabled: true,
+      });
+      setActiveKey(id);
     }
   };
 
@@ -194,18 +245,15 @@ export function CanvasSection() {
     if (tab === "zones" && resolvedZoneKey) {
       stagePatch(`cameras.${activeCam}.zones.${resolvedZoneKey}`, null);
       setActiveKey("");
-    } else if (tab === "motionMasks" && motionMasks.length > 0) {
+    } else if (tab === "motionMasks" && resolvedMotionKey) {
+      stagePatch(`cameras.${activeCam}.motion.mask.${resolvedMotionKey}`, null);
+      setActiveKey("");
+    } else if (tab === "objectMasks" && resolvedObjectKey) {
       stagePatch(
-        `cameras.${activeCam}.motion.mask`,
-        motionMasks.filter((_, i) => i !== resolvedMaskIdx),
+        `cameras.${activeCam}.objects.mask.${resolvedObjectKey}`,
+        null,
       );
-      setActiveKey("0");
-    } else if (tab === "objectMasks" && objectMasks.length > 0) {
-      stagePatch(
-        `cameras.${activeCam}.objects.mask`,
-        objectMasks.filter((_, i) => i !== resolvedMaskIdx),
-      );
-      setActiveKey("0");
+      setActiveKey("");
     }
   };
 
@@ -376,32 +424,48 @@ export function CanvasSection() {
               </div>
             ) : null}
 
-            {tab === "motionMasks" && motionMasks.length > 0 ? (
-              <select
-                className={styles.select}
-                value={String(resolvedMaskIdx)}
-                onChange={(e) => setActiveKey(e.target.value)}
-              >
-                {motionMasks.map((_, i) => (
-                  <option key={i} value={String(i)}>
-                    Mask #{i + 1}
-                  </option>
-                ))}
-              </select>
+            {tab === "motionMasks" && motionMaskKeys.length > 0 ? (
+              <div className={styles.fieldList}>
+                <select
+                  className={styles.select}
+                  aria-label={t("canvas.polygonName")}
+                  value={resolvedMotionKey}
+                  onChange={(e) => setActiveKey(e.target.value)}
+                >
+                  {motionMaskKeys.map((id) => (
+                    <option key={id} value={id}>
+                      {motionMasks[id]?.friendly_name || id}
+                    </option>
+                  ))}
+                </select>
+                <ConfigSwitchField
+                  path={`cameras.${activeCam}.motion.mask.${resolvedMotionKey}.enabled`}
+                  label={t("common.enabled")}
+                  fallback
+                />
+              </div>
             ) : null}
 
-            {tab === "objectMasks" && objectMasks.length > 0 ? (
-              <select
-                className={styles.select}
-                value={String(resolvedMaskIdx)}
-                onChange={(e) => setActiveKey(e.target.value)}
-              >
-                {objectMasks.map((_, i) => (
-                  <option key={i} value={String(i)}>
-                    Mask #{i + 1}
-                  </option>
-                ))}
-              </select>
+            {tab === "objectMasks" && objectMaskKeys.length > 0 ? (
+              <div className={styles.fieldList}>
+                <select
+                  className={styles.select}
+                  aria-label={t("canvas.polygonName")}
+                  value={resolvedObjectKey}
+                  onChange={(e) => setActiveKey(e.target.value)}
+                >
+                  {objectMaskKeys.map((id) => (
+                    <option key={id} value={id}>
+                      {objectMasks[id]?.friendly_name || id}
+                    </option>
+                  ))}
+                </select>
+                <ConfigSwitchField
+                  path={`cameras.${activeCam}.objects.mask.${resolvedObjectKey}.enabled`}
+                  label={t("common.enabled")}
+                  fallback
+                />
+              </div>
             ) : null}
 
             {activePoints.length > 0 ? (

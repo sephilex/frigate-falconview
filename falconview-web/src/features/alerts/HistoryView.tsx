@@ -38,10 +38,14 @@ type HistoryViewProps = {
   onResetFilters: () => void;
 };
 
-function statusTone(status: DeliveryStatus): "ok" | "danger" | "attention" {
+function statusTone(
+  status: DeliveryStatus,
+): "ok" | "info" | "danger" | "attention" {
   switch (status) {
     case "success":
       return "ok";
+    case "queued":
+      return "info";
     case "failed":
       return "danger";
     case "skipped":
@@ -113,7 +117,9 @@ export function HistoryView({
       const result = await retryDelivery(item.id);
       await mutateHistory();
       if (result.success) {
-        if (result.http_status !== null) {
+        if (result.status === "queued") {
+          toast.info(t("history.retryQueued", { ms: result.duration_ms }));
+        } else if (result.http_status !== null) {
           toast.success(
             t("history.retrySuccessHttp", {
               status: result.http_status,
@@ -288,6 +294,8 @@ export function HistoryView({
                     >
                       {item.status === "success" ? (
                         <CircleCheck size={12} strokeWidth={1.75} aria-hidden />
+                      ) : item.status === "queued" ? (
+                        <Clock size={12} strokeWidth={1.75} aria-hidden />
                       ) : item.status === "failed" ? (
                         <CircleAlert size={12} strokeWidth={1.75} aria-hidden />
                       ) : (

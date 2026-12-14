@@ -100,9 +100,9 @@ export function AdvancedSection() {
         media_types: selectedMediaTypes,
       });
       await mutateSync();
-      toast.info("Media sync started");
+      toast.info(t("advanced.mediaSync.started"));
     } catch {
-      toast.error("Failed to start media sync");
+      toast.error(t("advanced.mediaSync.startFailed"));
     } finally {
       setSyncBusy(false);
     }
@@ -116,7 +116,7 @@ export function AdvancedSection() {
       setRestartOpen(false);
       toast.info(t("yaml.savedRestart"));
     } catch {
-      toast.error("Failed to trigger restart");
+      toast.error(t("advanced.restartFailed"));
     } finally {
       setRestartBusy(false);
     }
@@ -316,7 +316,9 @@ export function AdvancedSection() {
                 className={controls.button}
                 onClick={() => setShowGrid((v) => !v)}
               >
-                {showGrid ? t("fv/common:actions.close") : "Preview"}
+                {showGrid
+                  ? t("fv/common:actions.close")
+                  : t("advanced.regionGridPreview")}
               </button>
             </div>
           </div>

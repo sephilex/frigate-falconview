@@ -52,7 +52,7 @@ export function ProfilesSection() {
       await Promise.all([mutateActive(), mutateProfiles()]);
       toast.success(t("profiles.switchedToast"));
     } catch {
-      toast.error("Failed to switch scene mode");
+      toast.error(t("profiles.switchFailed"));
     } finally {
       setBusySwitch(false);
     }
@@ -179,7 +179,7 @@ export function ProfilesSection() {
             <input
               type="text"
               className={styles.input}
-              placeholder="night"
+              placeholder={t("profiles.createNamePlaceholder")}
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
             />
@@ -191,7 +191,7 @@ export function ProfilesSection() {
             <input
               type="text"
               className={styles.input}
-              placeholder="Night mode"
+              placeholder={t("profiles.createFriendlyPlaceholder")}
               value={newFriendly}
               onChange={(e) => setNewFriendly(e.target.value)}
             />

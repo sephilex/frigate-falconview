@@ -64,6 +64,10 @@ export function SaveBar({
             <span className={styles.metaText}>
               {t("saveBar.reconnectCameras", { cameras: reconnectNames })}
             </span>
+          ) : summary.heaviest === "reconnect" ? (
+            <span className={styles.metaText}>
+              {t("saveBar.reconnectAllCameras")}
+            </span>
           ) : null}
         </div>
 

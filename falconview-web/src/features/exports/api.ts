@@ -165,6 +165,7 @@ export async function startMultiCameraExports(params: {
   cameraLabel?: (camera: string) => string;
   caseId?: string;
   isAdmin: boolean;
+  fallbackError?: string;
 }): Promise<MultiCameraExportOutcome[]> {
   const multi = params.cameras.length > 1;
   const trimmedName = params.friendlyName?.trim() || "";
@@ -201,7 +202,7 @@ export async function startMultiCameraExports(params: {
         return {
           camera,
           ok: false,
-          error: res.message || "Export failed",
+          error: res.message || params.fallbackError || "",
         };
       }
       return {
@@ -213,7 +214,7 @@ export async function startMultiCameraExports(params: {
     return {
       camera,
       ok: false,
-      error: extractApiError(entry.reason, "No recordings or export failed"),
+      error: extractApiError(entry.reason, params.fallbackError ?? ""),
     };
   });
 }

@@ -48,6 +48,8 @@ MAX_QUERY_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_QUERY_IMAGE_B64_CHARS = ((MAX_QUERY_IMAGE_BYTES + 2) // 3) * 4 + 4
 DEFAULT_EVENT_WINDOW_HALF_SECONDS = 7200.0
 DEFAULT_LOOKBACK_SECONDS = 86400.0
+DEFAULT_MIN_SIMILARITY = 0.35
+DEFAULT_TEXT_MIN_SIMILARITY = 0.20
 MAX_FILTER_LIST_ITEMS = 500
 _SQL_CHUNK_SIZE = 500
 _MIN_SEARCH_K = 100
@@ -131,7 +133,12 @@ class TrajectorySearchBody(BaseModel):
     before: float | None = None
     cameras: list[str] | None = Field(default=None, max_length=MAX_FILTER_LIST_ITEMS)
     labels: list[str] | None = Field(default=None, max_length=MAX_FILTER_LIST_ITEMS)
-    min_similarity: float = Field(default=0.35, ge=0.0, le=1.0)
+    min_similarity: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Minimum similarity [0, 1]; defaults to 0.20 for text mode and 0.35 otherwise.",
+    )
     limit: StrictInt = Field(default=50, ge=1, le=200)
 
     @field_validator("after", "before", "min_similarity", mode="before")
@@ -178,6 +185,17 @@ class TrajectorySearchBody(BaseModel):
             raise ValueError("after must be less than or equal to before")
 
         return self
+
+    @property
+    def effective_min_similarity(self) -> float:
+        """Return explicit threshold or mode-specific default."""
+        if self.min_similarity is not None:
+            return self.min_similarity
+        return (
+            DEFAULT_TEXT_MIN_SIMILARITY
+            if self.mode == "text"
+            else DEFAULT_MIN_SIMILARITY
+        )
 
     @property
     def mode(self) -> TrajectoryMode:
@@ -473,9 +491,10 @@ def _collect_vector_similarities(
         _merge_distance_rows(distances_by_id, rows)
 
     similarities: dict[str, float] = {}
+    threshold = body.effective_min_similarity
     for eid, dist in distances_by_id.items():
         sim = _distance_to_similarity(dist)
-        if sim is not None and sim >= body.min_similarity:
+        if sim is not None and sim >= threshold:
             similarities[eid] = sim
 
     return similarities
@@ -718,7 +737,7 @@ def search_trajectory(
         similarities = _collect_sql_similarities(
             mode=mode,
             candidate_ids=candidate_ids,
-            min_similarity=body.min_similarity,
+            min_similarity=body.effective_min_similarity,
         )
     else:
         assert embeddings is not None

@@ -57,8 +57,32 @@ const FULL_CONFIG = {
   cameras: {
     front_door: {
       ...CONFIG.cameras!.front_door,
+      ffmpeg: {
+        inputs: [
+          {
+            path: "rtsp://*:*@192.168.1.10:554/main",
+            roles: ["detect", "record"],
+          },
+        ],
+      },
       record: { continuous: { days: 14 } },
       zones: { porch: { coordinates: "0.100,0.200,0.500,0.200,0.500,0.600" } },
+      motion: {
+        mask: {
+          street: {
+            enabled: true,
+            coordinates: "0.100,0.100,0.500,0.100,0.500,0.500",
+          },
+        },
+      },
+      objects: {
+        mask: {
+          roof: {
+            enabled: true,
+            coordinates: "0.200,0.200,0.600,0.200,0.600,0.600",
+          },
+        },
+      },
     },
     garage: { ...CONFIG.cameras!.garage },
   },
@@ -260,5 +284,102 @@ describe("Zero-YAML Settings (F5b)", () => {
     expect(
       byTestId(yamlView.container, "yaml-validation-error")?.textContent,
     ).toContain("Line 2: invalid field");
+  });
+
+  it("edits 0.18 dict motion masks, enforces valid camera face fields, guards masked clone URLs, and handles undo errors", async () => {
+    // 1. Canvas Motion Masks 0.18 dict schema
+    const canvasView = await renderSettings("/fv/settings/canvas", {
+      "PUT config/set": { status: 200, data: { success: true } },
+    });
+    await click(
+      byRoleName(canvasView.container, '[role="tab"]', "Motion masks")!,
+    );
+    expect(canvasView.container.textContent).toContain("street");
+    await click(byRoleName(canvasView.container, "button", "New polygon")!);
+    await keyDown(
+      byTestId(canvasView.container, "canvas-svg")!.querySelector("circle")!,
+      { key: "ArrowRight" },
+    );
+    await click(byTestId(canvasView.container, "settings-save-btn")!);
+    const maskCall = api.calls("PUT", "config/set")[0];
+    expect(maskCall.data).toMatchObject({
+      config_data: {
+        cameras: {
+          front_door: {
+            motion: {
+              mask: {
+                motion_mask_2: { enabled: true },
+              },
+            },
+          },
+        },
+      },
+      update_topic: "config/cameras/front_door/motion",
+    });
+    await cleanup();
+
+    // 2. AI camera face_recognition min_area + GenAI default roles=[]
+    const aiView = await renderSettings("/fv/settings/ai");
+    await click(byRoleName(aiView.container, "button", "Add GenAI provider")!);
+    await click(byRoleName(aiView.container, "button", "View diff")!);
+    expect(document.querySelector("dialog[open]")?.textContent).not.toContain(
+      '"chat"',
+    );
+    await click(byRoleName(document, "button", "Close")!);
+    const aiScope = aiView.container.querySelector("select")!;
+    const selectSetter = Object.getOwnPropertyDescriptor(
+      HTMLSelectElement.prototype,
+      "value",
+    )?.set;
+    await act(async () => {
+      selectSetter?.call(aiScope, "front_door");
+      aiScope.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush(4);
+    expect(
+      aiView.container.querySelector(
+        '[data-path="cameras.front_door.face_recognition.min_area"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      aiView.container.querySelector(
+        '[data-path="cameras.front_door.face_recognition.model_size"]',
+      ),
+    ).toBeNull();
+    await cleanup();
+
+    // 3. Clone camera blocks submission until masked stream credentials are replaced
+    const camView = await renderSettings("/fv/settings/cameras");
+    await click(byRoleName(camView.container, "button", "Clone camera")!);
+    const cloneBtn = byTestId(
+      document,
+      "confirm-clone-btn",
+    ) as HTMLButtonElement;
+    expect(cloneBtn.disabled).toBe(true);
+    await typeInto(
+      byTestId(document, "clone-input-0") as HTMLInputElement,
+      "rtsp://admin:pass@192.168.1.10:554/main",
+    );
+    expect(cloneBtn.disabled).toBe(false);
+    await cleanup();
+
+    // 4. Undo checks failure response and does not falsely claim "Changes reverted"
+    let putCount = 0;
+    const undoView = await renderSettings("/fv/settings/advanced", {
+      "PUT config/set": () => {
+        putCount += 1;
+        if (putCount === 1) return { status: 200, data: { success: true } };
+        return { status: 503, data: { success: false, message: "Busy" } };
+      },
+    });
+    const hnswInput = undoView.container.querySelector<HTMLInputElement>(
+      '[data-path="database.pool.hnsw_ef_search"] input',
+    )!;
+    await typeInto(hnswInput, "80");
+    await click(byTestId(undoView.container, "settings-save-btn")!);
+    await click(byRoleName(document, "button", "Undo")!);
+    await flush(4);
+    expect(document.body.textContent).not.toContain("Changes reverted");
+    expect(document.body.textContent).toContain("Another process is updating");
   });
 });

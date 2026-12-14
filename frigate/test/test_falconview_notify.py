@@ -954,7 +954,7 @@ class TestNotifyRules(NotifyHttpTestCase):
                 profiles=["away", "night"],
                 channel_ids=[channel["id"], channel["id"]],
                 cooldown_seconds=0,
-                media_mode="clip",
+                media_mode="none",
             )
             fetched = client.get(f"{RULES_URL}/{rule['id']}").json()
 
@@ -984,6 +984,7 @@ class TestNotifyRules(NotifyHttpTestCase):
             ({"name": ""}, ["body", "name"]),
             ({"name": "r", "severity": "high"}, ["body", "severity"]),
             ({"name": "r", "media_mode": "video"}, ["body", "media_mode"]),
+            ({"name": "r", "media_mode": "clip"}, ["body", "media_mode"]),
             ({"name": "r", "days": []}, ["body", "days"]),
             ({"name": "r", "days": [7]}, ["body", "days", 0]),
             ({"name": "r", "days": [-1]}, ["body", "days", 0]),
@@ -1214,6 +1215,28 @@ class TestNotifyHistory(NotifyHttpTestCase):
 
             self.assertEqual(self.history(client, limit=200).status_code, 200)
 
+    def test_queued_status_filter(self) -> None:
+        FvNotifyDelivery.create(
+            id="d-queued",
+            channel_id="ch-wp",
+            channel_name="WebPush",
+            rule_id=None,
+            rule_name="",
+            summary="Queued push",
+            status="queued",
+            http_status=None,
+            duration_ms=2,
+            error_message=None,
+            is_test=True,
+            created_at=600.0,
+        )
+        with self.client() as client:
+            resp = self.history(client, status="queued")
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.ids(resp), ["d-queued"])
+        self.assertEqual(resp.json()["total"], 1)
+
 
 class TestNotifyRbac(NotifyHttpTestCase):
     def endpoints(self) -> list[tuple[str, str, dict[str, Any] | None]]:
@@ -1440,7 +1463,7 @@ def run_parity_scenario(client: TestClient) -> list[tuple[str, int, str]]:
                 "days": [1, 2, 0],
                 "channel_ids": [channels["webhook"], channels["bark"]],
                 "cooldown_seconds": 300,
-                "media_mode": "clip",
+                "media_mode": "none",
             },
         ),
     )
@@ -1464,6 +1487,7 @@ def run_parity_scenario(client: TestClient) -> list[tuple[str, int, str]]:
         "history filtered",
         client.get(HISTORY_URL, params={"channel_id": "ch-a", "status": "failed"}),
     )
+    record("history queued", client.get(HISTORY_URL, params={"status": "queued"}))
     record("history empty", client.get(HISTORY_URL, params={"rule_id": "none"}))
     record("delete rule", client.delete(f"{RULES_URL}/{rule['id']}"))
     record("delete missing rule", client.delete(f"{RULES_URL}/{rule['id']}"))

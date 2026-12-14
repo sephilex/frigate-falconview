@@ -50,7 +50,8 @@
         "ok": "{{free}} free ({{days}} days est.)",
         "okNoDays": "{{free}} free",
         "low": "Low free disk space ({{free}} remaining)",
-        "critical": "Recording capacity below 2 days ({{days}} days left)"
+        "critical": "Recording capacity below 2 days ({{days}} days left)",
+        "unavailable": "Disk storage capacity unavailable"
       },
       "database": {
         "name": "Database engine",

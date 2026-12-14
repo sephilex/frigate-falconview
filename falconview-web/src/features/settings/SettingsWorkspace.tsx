@@ -18,7 +18,12 @@ import { AdvancedSection } from "./AdvancedSection";
 import { AiSection } from "./AiSection";
 import { CamerasSection } from "./CamerasSection";
 import { CanvasSection } from "./CanvasSection";
-import { commitConfigBatches, getConfigPath, valuesEqual } from "./configOps";
+import {
+  commitConfigBatches,
+  getConfigPath,
+  setNestedValue,
+  valuesEqual,
+} from "./configOps";
 import { NetworkSection } from "./NetworkSection";
 import { ProfilesSection } from "./ProfilesSection";
 import { RecordSection } from "./RecordSection";
@@ -36,6 +41,29 @@ const WIDE_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   "network",
   "yaml",
 ]);
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+}
+
+function clonePlainObject(val: unknown): Record<string, unknown> {
+  if (!isPlainRecord(val)) return {};
+  return structuredClone(val);
+}
+
+function deleteNestedValue(
+  target: Record<string, unknown>,
+  relPath: string,
+): void {
+  const parts = relPath.split(".");
+  let cursor: Record<string, unknown> = target;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const child = cursor[parts[i]];
+    if (!isPlainRecord(child)) return;
+    cursor = child;
+  }
+  delete cursor[parts[parts.length - 1]];
+}
 
 export function SettingsWorkspace({ section }: { section: SettingsSection }) {
   const { t } = useTranslation(["fv/settings"]);
@@ -92,13 +120,43 @@ export function SettingsWorkspace({ section }: { section: SettingsSection }) {
 
   const getValue = useCallback(
     <T = unknown,>(path: string, fallback?: T): T => {
-      if (Object.prototype.hasOwnProperty.call(dirtyMap, path)) {
-        const nextVal = dirtyMap[path].nextValue;
-        return (nextVal !== undefined ? nextVal : fallback) as T;
+      const hasDirect = Object.prototype.hasOwnProperty.call(dirtyMap, path);
+      const baseRaw = hasDirect
+        ? dirtyMap[path].nextValue
+        : getSavedValue(path, undefined);
+
+      const childPrefix = `${path}.`;
+      const descendants = Object.keys(dirtyMap)
+        .filter((k) => k.startsWith(childPrefix))
+        .sort((a, b) => a.split(".").length - b.split(".").length);
+
+      if (descendants.length === 0) {
+        return (baseRaw !== undefined ? baseRaw : fallback) as T;
       }
-      return getSavedValue(path, fallback);
+
+      if (baseRaw === null) {
+        return fallback as T;
+      }
+
+      const cloned = clonePlainObject(baseRaw);
+      for (const fullKey of descendants) {
+        const rel = fullKey.slice(childPrefix.length);
+        const childNext = dirtyMap[fullKey].nextValue;
+        if (childNext === null) {
+          deleteNestedValue(cloned, rel);
+        } else {
+          setNestedValue(
+            cloned,
+            rel,
+            childNext === undefined
+              ? getConfigPath(fullConfig, fullKey)
+              : childNext,
+          );
+        }
+      }
+      return cloned as T;
     },
-    [dirtyMap, getSavedValue],
+    [dirtyMap, fullConfig, getSavedValue],
   );
 
   const isDirty = useCallback(
@@ -115,22 +173,59 @@ export function SettingsWorkspace({ section }: { section: SettingsSection }) {
       const previousValue = getConfigPath(fullConfig, path);
       setLockContention503(false);
       setDirtyMap((prev) => {
-        if (valuesEqual(previousValue, nextValue)) {
-          if (!Object.prototype.hasOwnProperty.call(prev, path)) return prev;
-          const copy = { ...prev };
+        const copy = { ...prev };
+        const childPrefix = `${path}.`;
+
+        // If deleting an item that is null-marked, discard stale child patches too
+        if (nextValue === null) {
+          for (const key of Object.keys(copy)) {
+            if (key.startsWith(childPrefix)) {
+              delete copy[key];
+            }
+          }
+        }
+
+        // Deleting a brand-new item that does not exist in saved config reverts it locally
+        if (nextValue === null && previousValue === undefined) {
           delete copy[path];
           return copy;
         }
-        return {
-          ...prev,
-          [path]: {
-            path,
-            previousValue,
-            nextValue,
-            explicitTopic: options?.explicitTopic,
-            explicitRequiresRestart: options?.explicitRequiresRestart,
-          },
+
+        // If a dirty ancestor object (e.g. a newly added mask) owns this field, fold inside it
+        const parts = path.split(".");
+        for (let i = parts.length - 1; i >= 1; i -= 1) {
+          const ancestorPath = parts.slice(0, i).join(".");
+          const ancestorPatch = copy[ancestorPath];
+          if (ancestorPatch && isPlainRecord(ancestorPatch.nextValue)) {
+            const rel = parts.slice(i).join(".");
+            const updatedObj = clonePlainObject(ancestorPatch.nextValue);
+            if (nextValue === null) {
+              deleteNestedValue(updatedObj, rel);
+            } else {
+              setNestedValue(updatedObj, rel, nextValue);
+            }
+            if (valuesEqual(ancestorPatch.previousValue, updatedObj)) {
+              delete copy[ancestorPath];
+            } else {
+              copy[ancestorPath] = { ...ancestorPatch, nextValue: updatedObj };
+            }
+            return copy;
+          }
+        }
+
+        if (valuesEqual(previousValue, nextValue)) {
+          delete copy[path];
+          return copy;
+        }
+
+        copy[path] = {
+          path,
+          previousValue,
+          nextValue,
+          explicitTopic: options?.explicitTopic,
+          explicitRequiresRestart: options?.explicitRequiresRestart,
         };
+        return copy;
       });
     },
     [fullConfig],
@@ -144,13 +239,47 @@ export function SettingsWorkspace({ section }: { section: SettingsSection }) {
     setLockContention503(false);
   };
 
+  const handleUndo = async (
+    undoPatches: readonly PendingPatch[],
+    skippedSecrets: number,
+  ) => {
+    if (undoPatches.length === 0) {
+      if (skippedSecrets > 0) {
+        toast.info(t("saveBar.undoSkippedSecrets"));
+      }
+      return;
+    }
+
+    const undoResult = await commitConfigBatches(
+      undoPatches,
+      t("saveBar.requestFailed"),
+    );
+    if (undoResult.succeededPaths.length > 0) {
+      await refreshConfig();
+    }
+
+    const failedUndoCount = Object.keys(undoResult.failedErrors).length;
+    if (undoResult.lockContention503) {
+      toast.error(t("saveBar.lockContention"));
+    } else if (failedUndoCount > 0) {
+      toast.error(t("saveBar.undoFailed", { failed: failedUndoCount }));
+    } else if (skippedSecrets > 0) {
+      toast.info(t("saveBar.undonePartialSecrets"));
+    } else {
+      toast.info(t("saveBar.undone"));
+    }
+  };
+
   const handleSave = async () => {
     if (saving || patches.length === 0) return;
     setSaving(true);
     setLockContention503(false);
     setFieldErrors({});
 
-    const result = await commitConfigBatches(patches);
+    const result = await commitConfigBatches(
+      patches,
+      t("saveBar.requestFailed"),
+    );
     setSaving(false);
 
     if (result.lockContention503) {
@@ -183,35 +312,24 @@ export function SettingsWorkspace({ section }: { section: SettingsSection }) {
       return;
     }
 
+    const undoAction =
+      result.undoPatches.length > 0
+        ? {
+            label: t("saveBar.undo"),
+            onClick: () => {
+              void handleUndo(
+                result.undoPatches,
+                result.skippedCredentialUndoCount,
+              );
+            },
+          }
+        : undefined;
+
     if (result.anyRestartRequired) {
-      toast.info(t("saveBar.savedRestart"), {
-        action: result.undoPatches.length
-          ? {
-              label: t("saveBar.undo"),
-              onClick: () => {
-                void commitConfigBatches(result.undoPatches).then(async () => {
-                  await refreshConfig();
-                  toast.info(t("saveBar.undone"));
-                });
-              },
-            }
-          : undefined,
-      });
+      toast.info(t("saveBar.savedRestart"), { action: undoAction });
     } else {
       markImmediateSaved(result.succeededPaths);
-      toast.success(t("saveBar.savedImmediate"), {
-        action: result.undoPatches.length
-          ? {
-              label: t("saveBar.undo"),
-              onClick: () => {
-                void commitConfigBatches(result.undoPatches).then(async () => {
-                  await refreshConfig();
-                  toast.info(t("saveBar.undone"));
-                });
-              },
-            }
-          : undefined,
-      });
+      toast.success(t("saveBar.savedImmediate"), { action: undoAction });
     }
   };
 

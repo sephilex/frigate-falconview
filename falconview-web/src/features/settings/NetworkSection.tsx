@@ -85,7 +85,7 @@ export function NetworkSection() {
       await mutateStreams();
       toast.success(t("saveBar.savedImmediate"));
     } catch {
-      toast.error("Failed to apply runtime stream");
+      toast.error(t("network.streamAddFailed"));
     } finally {
       setStreamBusy(false);
     }
@@ -98,7 +98,7 @@ export function NetworkSection() {
       await mutateStreams();
       toast.info(t("saveBar.savedImmediate"));
     } catch {
-      toast.error("Failed to remove runtime stream");
+      toast.error(t("network.streamRemoveFailed"));
     } finally {
       setStreamBusy(false);
     }
@@ -227,7 +227,7 @@ export function NetworkSection() {
         <ConfigTextField
           path="mqtt.password"
           type="password"
-          label="mqtt.password"
+          label={t("network.fields.mqttPassword")}
           placeholder={REDACTED_CREDENTIAL_SENTINEL}
         />
 

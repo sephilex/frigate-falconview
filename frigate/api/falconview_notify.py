@@ -11,14 +11,17 @@ channels and rules without a restart.
 import asyncio
 import logging
 import re
+import threading
 import time
 import uuid
 from collections.abc import Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
+from weakref import WeakSet
 
 import zmq
 from fastapi import APIRouter, Depends, Query, Request
@@ -94,6 +97,7 @@ class FvNotifyChannelType(str, Enum):
 
 class FvNotifyDeliveryStatus(str, Enum):
     success = "success"
+    queued = "queued"
     failed = "failed"
     skipped = "skipped"
 
@@ -219,7 +223,7 @@ StartTime = Annotated[StrictStr, AfterValidator(_start_time)]
 EndTime = Annotated[StrictStr, AfterValidator(_end_time)]
 Cooldown = Annotated[StrictInt, Field(ge=0, le=INT32_MAX)]
 Severity = Literal["alert", "detection", "all"]
-MediaMode = Literal["none", "snapshot", "clip"]
+MediaMode = Literal["none", "snapshot"]
 MuteMinutes = Annotated[StrictInt, Field(ge=1, le=10080)]
 MuteCamera = Annotated[
     StrictStr,
@@ -475,6 +479,66 @@ def _get_mute_tracker(request: Request) -> MuteTracker:
     return tracker
 
 
+@dataclass(slots=True, weakref_slot=True, eq=False)
+class _NotifyInflightGuard:
+    """Prevents duplicate concurrent channel test or delivery retry runs."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    active: set[tuple[str, str]] = field(default_factory=set)
+
+    def acquire(self, kind: str, target_id: str) -> bool:
+        key = (kind, target_id)
+        with self.lock:
+            if key in self.active:
+                return False
+            self.active.add(key)
+            return True
+
+    def release(self, kind: str, target_id: str) -> None:
+        with self.lock:
+            self.active.discard((kind, target_id))
+
+    def clear(self) -> None:
+        with self.lock:
+            self.active.clear()
+
+
+_MODULE_INFLIGHT_GUARD = _NotifyInflightGuard()
+_ACTIVE_INFLIGHT_GUARDS: WeakSet[_NotifyInflightGuard] = WeakSet()
+
+
+def _get_inflight_guard(request: Request) -> _NotifyInflightGuard:
+    app = getattr(request, "app", None)
+    if app is None:
+        return _MODULE_INFLIGHT_GUARD
+    guard = getattr(app, "_fv_notify_inflight_guard", None)
+    if not isinstance(guard, _NotifyInflightGuard):
+        guard = _NotifyInflightGuard()
+        setattr(app, "_fv_notify_inflight_guard", guard)
+        _ACTIVE_INFLIGHT_GUARDS.add(guard)
+    return guard
+
+
+def reset_notify_inflight_state(app: Any | None = None) -> None:
+    """Clear in-flight test/retry locks (for tests)."""
+    if app is not None:
+        guard = getattr(app, "_fv_notify_inflight_guard", None)
+        if isinstance(guard, _NotifyInflightGuard):
+            guard.clear()
+        return
+    _MODULE_INFLIGHT_GUARD.clear()
+    for guard in list(_ACTIVE_INFLIGHT_GUARDS):
+        guard.clear()
+
+
+def _busy_response(message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content={"success": False, "message": message},
+        headers={"Retry-After": "1"},
+    )
+
+
 async def _execute_immediate_send(
     *,
     channel_type: str,
@@ -604,14 +668,14 @@ def _ordered_config(
 
     config: dict[str, Any] = {}
 
-    for name, field in model.model_fields.items():
+    for name, model_field in model.model_fields.items():
         if name in model.SECRET_FIELDS:
             continue
 
         value = (
             stored[name]
             if name in stored
-            else field.get_default(call_default_factory=True)
+            else model_field.get_default(call_default_factory=True)
         )
 
         if isinstance(value, dict):
@@ -1187,42 +1251,49 @@ def test_channel(request: Request, channel_id: str) -> JSONResponse:
     if isinstance(loaded, JSONResponse):
         return loaded
 
-    runtime_config, runtime_secrets = loaded
-    now = time.time()
-    message = NotificationMessage(
-        title="FalconView Test Notification",
-        summary=f"Test notification for {channel.name}",
-        severity="info",
-        source_type="test",
-        timestamp=now,
-        direct_url="/",
-        is_test=True,
-    )
-    result = _send_immediate(
-        request,
-        channel_type=channel.channel_type,
-        config=runtime_config,
-        secrets=runtime_secrets,
-        message=message,
-    )
+    guard = _get_inflight_guard(request)
+    if not guard.acquire("test", channel_id):
+        return _busy_response("A test notification for this channel is already running")
 
-    delivery_id = str(uuid.uuid4())
-    FvNotifyDelivery.create(
-        id=delivery_id,
-        channel_id=channel.id,
-        channel_name=channel.name,
-        rule_id=None,
-        rule_name="",
-        event_id=None,
-        camera=None,
-        summary=message.summary,
-        status=result.status,
-        http_status=result.http_status,
-        duration_ms=result.duration_ms,
-        error_message=result.error_message,
-        is_test=True,
-        created_at=time.time(),
-    )
+    try:
+        runtime_config, runtime_secrets = loaded
+        now = time.time()
+        message = NotificationMessage(
+            title="FalconView Test Notification",
+            summary=f"Test notification for {channel.name}",
+            severity="info",
+            source_type="test",
+            timestamp=now,
+            direct_url="/",
+            is_test=True,
+        )
+        result = _send_immediate(
+            request,
+            channel_type=channel.channel_type,
+            config=runtime_config,
+            secrets=runtime_secrets,
+            message=message,
+        )
+
+        delivery_id = str(uuid.uuid4())
+        FvNotifyDelivery.create(
+            id=delivery_id,
+            channel_id=channel.id,
+            channel_name=channel.name,
+            rule_id=None,
+            rule_name="",
+            event_id=None,
+            camera=None,
+            summary=message.summary,
+            status=result.status,
+            http_status=result.http_status,
+            duration_ms=result.duration_ms,
+            error_message=result.error_message,
+            is_test=True,
+            created_at=time.time(),
+        )
+    finally:
+        guard.release("test", channel_id)
 
     return JSONResponse(
         content={
@@ -1262,54 +1333,63 @@ def retry_delivery(request: Request, delivery_id: str) -> JSONResponse:
     if isinstance(loaded, JSONResponse):
         return loaded
 
-    runtime_config, runtime_secrets = loaded
-    is_test = bool(delivery.is_test)
-    summary = delivery.summary or f"Retry notification for {channel.name}"
-    if is_test:
-        title = "FalconView Test Notification"
-    elif delivery.camera:
-        title = f"FalconView Alert ({delivery.camera})"
-    else:
-        title = "FalconView Notification"
+    guard = _get_inflight_guard(request)
+    if not guard.acquire("retry", delivery_id):
+        return _busy_response(
+            "A retry for this notification delivery is already running"
+        )
 
-    now = time.time()
-    message = NotificationMessage(
-        title=title,
-        summary=summary,
-        camera=delivery.camera,
-        camera_name=delivery.camera,
-        event_id=delivery.event_id,
-        severity="info" if is_test else "alert",
-        source_type="test" if is_test else "retry",
-        timestamp=now,
-        direct_url=f"/review?id={delivery.event_id}" if delivery.event_id else "/",
-        is_test=is_test,
-    )
-    result = _send_immediate(
-        request,
-        channel_type=channel.channel_type,
-        config=runtime_config,
-        secrets=runtime_secrets,
-        message=message,
-    )
+    try:
+        runtime_config, runtime_secrets = loaded
+        is_test = bool(delivery.is_test)
+        summary = delivery.summary or f"Retry notification for {channel.name}"
+        if is_test:
+            title = "FalconView Test Notification"
+        elif delivery.camera:
+            title = f"FalconView Alert ({delivery.camera})"
+        else:
+            title = "FalconView Notification"
 
-    new_delivery_id = str(uuid.uuid4())
-    FvNotifyDelivery.create(
-        id=new_delivery_id,
-        channel_id=channel.id,
-        channel_name=channel.name,
-        rule_id=delivery.rule_id,
-        rule_name=delivery.rule_name,
-        event_id=delivery.event_id,
-        camera=delivery.camera,
-        summary=delivery.summary,
-        status=result.status,
-        http_status=result.http_status,
-        duration_ms=result.duration_ms,
-        error_message=result.error_message,
-        is_test=is_test,
-        created_at=time.time(),
-    )
+        now = time.time()
+        message = NotificationMessage(
+            title=title,
+            summary=summary,
+            camera=delivery.camera,
+            camera_name=delivery.camera,
+            event_id=delivery.event_id,
+            severity="info" if is_test else "alert",
+            source_type="test" if is_test else "retry",
+            timestamp=now,
+            direct_url=f"/review?id={delivery.event_id}" if delivery.event_id else "/",
+            is_test=is_test,
+        )
+        result = _send_immediate(
+            request,
+            channel_type=channel.channel_type,
+            config=runtime_config,
+            secrets=runtime_secrets,
+            message=message,
+        )
+
+        new_delivery_id = str(uuid.uuid4())
+        FvNotifyDelivery.create(
+            id=new_delivery_id,
+            channel_id=channel.id,
+            channel_name=channel.name,
+            rule_id=delivery.rule_id,
+            rule_name=delivery.rule_name,
+            event_id=delivery.event_id,
+            camera=delivery.camera,
+            summary=delivery.summary,
+            status=result.status,
+            http_status=result.http_status,
+            duration_ms=result.duration_ms,
+            error_message=result.error_message,
+            is_test=is_test,
+            created_at=time.time(),
+        )
+    finally:
+        guard.release("retry", delivery_id)
 
     return JSONResponse(
         content={

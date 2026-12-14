@@ -121,4 +121,45 @@ describe("system formatting & compatibility helpers", () => {
     expect(rows[0].severity).toBe("attention");
     expect(rows.find((r) => r.id === "database")?.severity).toBe("unavailable");
   });
+
+  it("marks null PG/SQLite database metrics and missing storage unavailable rather than fabricating zero", () => {
+    const pgNullRows = buildHealthRows(
+      { detectors: { coral: {} } },
+      {
+        database: {
+          engine: "postgresql",
+          postgresql: {
+            in_use_connections: null as unknown as number,
+            max_connections: null as unknown as number,
+          },
+        },
+      },
+      false,
+      { cameras: {} },
+    );
+    expect(pgNullRows.find((r) => r.id === "database")?.severity).toBe(
+      "unavailable",
+    );
+    expect(pgNullRows.find((r) => r.id === "detectors")?.severity).toBe(
+      "unavailable",
+    );
+    expect(pgNullRows.find((r) => r.id === "storage")?.severity).toBe(
+      "unavailable",
+    );
+
+    const sqliteNullRows = buildHealthRows(
+      undefined,
+      {
+        database: {
+          engine: "sqlite",
+          sqlite: { freelist_ratio: null as unknown as number },
+        },
+      },
+      false,
+      { cameras: {} },
+    );
+    expect(sqliteNullRows.find((r) => r.id === "database")?.severity).toBe(
+      "unavailable",
+    );
+  });
 });

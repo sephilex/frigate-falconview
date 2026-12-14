@@ -1131,11 +1131,75 @@ class TestChannelSenders(unittest.TestCase):
 
         ok, no_client = asyncio.run(run())
         self.assertTrue(ok.success)
+        self.assertEqual(ok.status, "queued")
         mock_wp.send_push_notification.assert_called_once()
         self.assertEqual(
             mock_wp.send_push_notification.call_args.kwargs["user"], "admin"
         )
+        self.assertEqual(
+            mock_wp.send_push_notification.call_args.kwargs["image"],
+            "/clips/thumb.webp",
+        )
         self.assertFalse(no_client.success)
+
+        # Rule media_mode="none" suppresses image attachment even on WebPush
+        mock_wp.send_push_notification.reset_mock()
+        no_media_rule = RuleSnapshot(
+            id="r-none",
+            name="No media",
+            enabled=True,
+            cameras=frozenset(),
+            zones=frozenset(),
+            labels=frozenset(),
+            severity="all",
+            days=frozenset({0, 1, 2, 3, 4, 5, 6}),
+            time_from_min=0,
+            time_to_min=1440,
+            quiet_enabled=False,
+            quiet_from_min=1380,
+            quiet_to_min=390,
+            profiles=frozenset(),
+            channel_ids=("ch-wp",),
+            cooldown_seconds=0,
+            media_mode="none",
+        )
+        engine = NotificationEngine(
+            _minimal_config(),
+            web_push_client=mock_wp,
+        )
+        ch_wp = ChannelSnapshot(
+            id="ch-wp",
+            name="WebPush",
+            channel_type="webpush",
+            enabled=True,
+            config={"target_users": []},
+            secrets={},
+        )
+
+        async def run_engine() -> tuple[SendResult, SendResult]:
+            from dataclasses import replace
+
+            async with create_ssrf_session() as session:
+                r1, _ = await engine.deliver_channel(
+                    session, ch_wp, msg, rule=no_media_rule, retry=False, persist=False
+                )
+                r2, _ = await engine.deliver_channel(
+                    session,
+                    ch_wp,
+                    msg,
+                    rule=replace(no_media_rule, id="r-snap", media_mode="snapshot"),
+                    retry=False,
+                    persist=False,
+                )
+                return r1, r2
+
+        r_none, r_snap = asyncio.run(run_engine())
+        self.assertEqual(r_none.status, "queued")
+        self.assertEqual(r_snap.status, "queued")
+        first_kwargs = mock_wp.send_push_notification.call_args_list[0].kwargs
+        second_kwargs = mock_wp.send_push_notification.call_args_list[1].kwargs
+        self.assertEqual(first_kwargs["image"], "")
+        self.assertEqual(second_kwargs["image"], "/clips/thumb.webp")
 
 
 async def _awaitable(value: Any) -> Any:
@@ -2278,6 +2342,66 @@ class TestNotifyActionEndpoints(BaseTestHttp):
             self.assertFalse(new_row.is_test)
             # Original failed row remains intact
             self.assertEqual(FvNotifyDelivery.get_by_id(failed_row.id).status, "failed")
+
+    def test_concurrent_test_and_retry_return_429(self) -> None:
+        with self.client() as client:
+            ch = self._create_channel(
+                client, "webhook", url="https://hooks.example/concurrent"
+            )
+            failed_row = FvNotifyDelivery.create(
+                id="deliv-concurrent",
+                channel_id=ch["id"],
+                channel_name=ch["name"],
+                status="failed",
+                created_at=100.0,
+            )
+
+            started = threading.Event()
+            release = threading.Event()
+            first_result: list[int] = []
+
+            async def slow_send(**kwargs: Any) -> SendResult:
+                started.set()
+                await asyncio.to_thread(release.wait, 5.0)
+                return SendResult(
+                    success=True, status="success", http_status=200, duration_ms=10
+                )
+
+            def call_url(url: str) -> None:
+                resp = client.post(url)
+                first_result.append(resp.status_code)
+
+            with patch(
+                "frigate.api.falconview_notify.send_channel_notification",
+                side_effect=slow_send,
+            ):
+                t = threading.Thread(
+                    target=call_url, args=(f"{CHANNELS_URL}/{ch['id']}/test",)
+                )
+                t.start()
+                self.assertTrue(started.wait(timeout=3.0))
+                dup_test = client.post(f"{CHANNELS_URL}/{ch['id']}/test")
+                self.assertEqual(dup_test.status_code, 429)
+                self.assertEqual(dup_test.headers.get("Retry-After"), "1")
+                release.set()
+                t.join(timeout=3.0)
+                self.assertEqual(first_result, [200])
+
+                # Retrying after lock release succeeds, while concurrent retry returns 429
+                started.clear()
+                release.clear()
+                first_result.clear()
+                t2 = threading.Thread(
+                    target=call_url, args=(f"{HISTORY_URL}/{failed_row.id}/retry",)
+                )
+                t2.start()
+                self.assertTrue(started.wait(timeout=3.0))
+                dup_retry = client.post(f"{HISTORY_URL}/{failed_row.id}/retry")
+                self.assertEqual(dup_retry.status_code, 429)
+                self.assertEqual(dup_retry.headers.get("Retry-After"), "1")
+                release.set()
+                t2.join(timeout=3.0)
+                self.assertEqual(first_result, [200])
 
     def test_mute_endpoints_with_fallback_and_mounted_client(self) -> None:
         # 1. Fallback tracker when FalconNotifyClient is not mounted

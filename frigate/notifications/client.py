@@ -624,9 +624,10 @@ class FalconNotifyClient(Communicator):
                     if self._should_stop():
                         break
                     while len(in_flight) >= DEFAULT_MAX_IN_FLIGHT_TASKS:
-                        done, in_flight = await asyncio.wait(
-                            in_flight, return_when=asyncio.FIRST_COMPLETED
+                        done, _pending = await asyncio.wait(
+                            set(in_flight), return_when=asyncio.FIRST_COMPLETED
                         )
+                        in_flight.difference_update(done)
                         for completed in done:
                             self._consume_task_exception(completed)
 

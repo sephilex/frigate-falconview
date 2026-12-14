@@ -13,6 +13,7 @@ import controls from "@/components/controls.module.css";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/toastContext";
 import { AddCameraWizard } from "./AddCameraWizard";
+import { hasMaskedStreamCredentials } from "./configOps";
 import {
   ConfigNumberField,
   ConfigSelectField,
@@ -31,16 +32,10 @@ type FfmpegPresets = {
   input_args?: string[];
 };
 
-const TIMESTAMP_POSITIONS = [
-  { value: "tl", label: "Top left" },
-  { value: "tr", label: "Top right" },
-  { value: "bl", label: "Bottom left" },
-  { value: "br", label: "Bottom right" },
-];
-
 export function CamerasSection() {
   const { t } = useTranslation(["fv/settings", "fv/common"]);
-  const { config, getValue, stagePatch, refreshConfig } = useSettingsContext();
+  const { config, getSavedValue, getValue, stagePatch, refreshConfig } =
+    useSettingsContext();
   const toast = useToast();
   const [searchParams] = useSearchParams();
   const initialCam = searchParams.get("camera") ?? "";
@@ -58,12 +53,22 @@ export function CamerasSection() {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [cloneOpen, setCloneOpen] = useState(false);
   const [cloneName, setCloneName] = useState("");
+  const [cloneInputs, setCloneInputs] = useState<
+    { path: string; roles?: string[] }[]
+  >([]);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [probeOut, setProbeOut] = useState<FfprobeStreamResult[] | null>(null);
   const [keyframeOut, setKeyframeOut] = useState<KeyframeAnalysisResult | null>(
     null,
   );
+
+  const timestampPositions = [
+    { value: "tl", label: t("cameras.timestampPos.tl") },
+    { value: "tr", label: t("cameras.timestampPos.tr") },
+    { value: "bl", label: t("cameras.timestampPos.bl") },
+    { value: "br", label: t("cameras.timestampPos.br") },
+  ];
 
   const { data: presets } = useSWR<FfmpegPresets>("ffmpeg/presets", {
     revalidateOnFocus: false,
@@ -98,9 +103,14 @@ export function CamerasSection() {
     setKeyframeOut(res.data);
   };
 
+  const cloneHasMasked = cloneInputs.some((inp) =>
+    hasMaskedStreamCredentials(inp.path),
+  );
+
   const handleClone = async () => {
     const nextName = cloneName.trim().toLowerCase();
     if (!nextName || !activeCam || !config?.cameras?.[activeCam]) return;
+    if (cloneHasMasked) return;
     setBusyAction(true);
     try {
       const src = config.cameras[activeCam];
@@ -117,8 +127,8 @@ export function CamerasSection() {
                 ...(src.ffmpeg?.input_args
                   ? { input_args: src.ffmpeg.input_args }
                   : {}),
-                inputs: (src.ffmpeg?.inputs ?? []).map((inp) => ({
-                  path: inp.path,
+                inputs: cloneInputs.map((inp) => ({
+                  path: inp.path.trim(),
                   roles: inp.roles,
                 })),
               },
@@ -131,10 +141,11 @@ export function CamerasSection() {
       toast.success(t("saveBar.savedImmediate"));
       setCloneOpen(false);
       setCloneName("");
+      setCloneInputs([]);
       await refreshConfig();
       setSelected(nextName);
     } catch {
-      toast.error("Failed to clone camera");
+      toast.error(t("cameras.cloneFailed"));
     } finally {
       setBusyAction(false);
     }
@@ -149,13 +160,16 @@ export function CamerasSection() {
       setDeleteOpen(false);
       await refreshConfig();
     } catch {
-      toast.error("Failed to delete camera");
+      toast.error(t("cameras.deleteFailed"));
     } finally {
       setBusyAction(false);
     }
   };
 
   const activeInputs = getValue<
+    { path: string; roles?: string[] }[] | undefined
+  >(`cameras.${activeCam}.ffmpeg.inputs`, []);
+  const savedInputs = getSavedValue<
     { path: string; roles?: string[] }[] | undefined
   >(`cameras.${activeCam}.ffmpeg.inputs`, []);
 
@@ -230,6 +244,14 @@ export function CamerasSection() {
                     className={controls.button}
                     onClick={() => {
                       setCloneName(`${activeCam}_copy`);
+                      setCloneInputs(
+                        (
+                          config?.cameras?.[activeCam]?.ffmpeg?.inputs ?? []
+                        ).map((inp) => ({
+                          path: inp.path,
+                          roles: inp.roles,
+                        })),
+                      );
                       setCloneOpen(true);
                     }}
                   >
@@ -323,30 +345,46 @@ export function CamerasSection() {
                     placeholder={(presets?.hwaccel_args ?? [])[0] ?? "auto"}
                   />
 
-                  {(activeInputs ?? []).map((inp, idx) => (
-                    <FieldRow
-                      key={idx}
-                      path={`cameras.${activeCam}.ffmpeg.inputs`}
-                      label={`${t("cameras.fields.inputPath")} #${idx + 1} (${(inp.roles ?? []).join(", ")})`}
-                    >
-                      <input
-                        type="text"
-                        className={styles.input}
-                        value={inp.path}
-                        onChange={(e) => {
-                          const next = (activeInputs ?? []).map((item, i) =>
-                            i === idx
-                              ? { ...item, path: e.target.value }
-                              : item,
-                          );
-                          stagePatch(
-                            `cameras.${activeCam}.ffmpeg.inputs`,
-                            next,
-                          );
-                        }}
-                      />
-                    </FieldRow>
-                  ))}
+                  {(activeInputs ?? []).map((inp, idx) => {
+                    const isMasked = hasMaskedStreamCredentials(inp.path);
+                    const savedPath = savedInputs?.[idx]?.path;
+                    const changedWhileMasked =
+                      isMasked && inp.path !== savedPath;
+                    return (
+                      <FieldRow
+                        key={idx}
+                        path={`cameras.${activeCam}.ffmpeg.inputs`}
+                        label={`${t("cameras.fields.inputPath")} #${idx + 1} (${(inp.roles ?? []).join(", ")})`}
+                        hint={
+                          !changedWhileMasked && isMasked
+                            ? t("cameras.maskedPathHint")
+                            : undefined
+                        }
+                      >
+                        <input
+                          type="text"
+                          className={styles.input}
+                          value={inp.path}
+                          onChange={(e) => {
+                            const next = (activeInputs ?? []).map((item, i) =>
+                              i === idx
+                                ? { ...item, path: e.target.value }
+                                : item,
+                            );
+                            stagePatch(
+                              `cameras.${activeCam}.ffmpeg.inputs`,
+                              next,
+                            );
+                          }}
+                        />
+                        {changedWhileMasked ? (
+                          <span className={styles.fieldError} role="alert">
+                            {t("cameras.maskedPathChangedWarning")}
+                          </span>
+                        ) : null}
+                      </FieldRow>
+                    );
+                  })}
 
                   <div className={styles.btnGroup}>
                     <button
@@ -373,7 +411,8 @@ export function CamerasSection() {
                           <div key={i}>
                             {item.return_code === 0
                               ? `${item.metadata?.video?.codec ?? "video"} ${item.metadata?.video?.resolution ?? ""} @ ${item.metadata?.video?.fps ?? "?"} fps`
-                              : item.stderr.join(" ") || "Failed"}
+                              : item.stderr.join(" ") ||
+                                t("cameras.probeFailed")}
                           </div>
                         ))}
                       </div>
@@ -385,7 +424,7 @@ export function CamerasSection() {
                       <span className="mono" style={{ fontSize: "12px" }}>
                         {t("cameras.keyframeResult")}: {keyframeOut.severity}
                         {keyframeOut.max_gap != null
-                          ? ` (max gap ${keyframeOut.max_gap}s)`
+                          ? ` (${t("cameras.keyframeMaxGap", { gap: keyframeOut.max_gap })})`
                           : ""}
                       </span>
                     </div>
@@ -419,7 +458,7 @@ export function CamerasSection() {
                     path={`cameras.${activeCam}.timestamp_style.position`}
                     globalPath="timestamp_style.position"
                     label={t("cameras.fields.timestampPosition")}
-                    options={TIMESTAMP_POSITIONS}
+                    options={timestampPositions}
                   />
                 </div>
               ) : null}
@@ -482,7 +521,8 @@ export function CamerasSection() {
             <button
               type="button"
               className={`${controls.button} ${controls.primary}`}
-              disabled={busyAction || !cloneName.trim()}
+              disabled={busyAction || !cloneName.trim() || cloneHasMasked}
+              data-testid="confirm-clone-btn"
               onClick={() => void handleClone()}
             >
               {t("cameras.cloneBtn")}
@@ -490,17 +530,45 @@ export function CamerasSection() {
           </>
         }
       >
-        <label className={styles.fieldControlWrap}>
-          <span className={styles.fieldLabel}>
-            {t("cameras.cloneNameLabel")}
-          </span>
-          <input
-            type="text"
-            className={styles.input}
-            value={cloneName}
-            onChange={(e) => setCloneName(e.target.value)}
-          />
-        </label>
+        <div className={styles.fieldList}>
+          <label className={styles.fieldControlWrap}>
+            <span className={styles.fieldLabel}>
+              {t("cameras.cloneNameLabel")}
+            </span>
+            <input
+              type="text"
+              className={styles.input}
+              value={cloneName}
+              onChange={(e) => setCloneName(e.target.value)}
+            />
+          </label>
+          {cloneHasMasked ? (
+            <div className={styles.notice} data-kind="attention" role="alert">
+              <span>{t("cameras.cloneMaskedNotice")}</span>
+            </div>
+          ) : null}
+          {cloneInputs.map((inp, idx) => (
+            <label key={idx} className={styles.fieldControlWrap}>
+              <span className={styles.fieldLabel}>
+                {t("cameras.fields.inputPath")} #{idx + 1} (
+                {(inp.roles ?? []).join(", ")})
+              </span>
+              <input
+                type="text"
+                className={styles.input}
+                data-testid={`clone-input-${idx}`}
+                value={inp.path}
+                onChange={(e) =>
+                  setCloneInputs((prev) =>
+                    prev.map((item, i) =>
+                      i === idx ? { ...item, path: e.target.value } : item,
+                    ),
+                  )
+                }
+              />
+            </label>
+          ))}
+        </div>
       </Dialog>
 
       <Dialog

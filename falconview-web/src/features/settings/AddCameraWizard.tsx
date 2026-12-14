@@ -120,7 +120,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
         `${res.data?.recommended_protocol ?? "rtsp"} (${res.data?.resolution ?? ""})`,
       );
     } catch {
-      setReolinkNote("Reolink probe failed");
+      setReolinkNote(t("cameras.wizard.reolinkFailed"));
     }
   };
 
@@ -206,7 +206,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
       await onAdded();
       onClose();
     } catch {
-      toast.error("Failed to add camera");
+      toast.error(t("cameras.wizard.createFailed"));
     } finally {
       setSaving(false);
     }

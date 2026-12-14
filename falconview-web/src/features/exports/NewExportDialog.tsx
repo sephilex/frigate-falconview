@@ -158,6 +158,7 @@ export function NewExportDialog({
         cameraLabel,
         caseId: isAdmin && caseId ? caseId : undefined,
         isAdmin,
+        fallbackError: t("fv/events:common.loadError"),
       });
       onCompleted(outcomes);
       onClose();

@@ -70,7 +70,7 @@ export function UsersSection() {
       await mutateUsers();
       toast.success(t("saveBar.savedImmediate"));
     } catch {
-      toast.error("Failed to create user");
+      toast.error(t("users.createFailed"));
     } finally {
       setBusy(false);
     }
@@ -84,7 +84,7 @@ export function UsersSection() {
       await mutateUsers();
       toast.success(t("saveBar.savedImmediate"));
     } catch {
-      toast.error("Failed to update role");
+      toast.error(t("users.roleFailed"));
     }
   };
 
@@ -103,7 +103,7 @@ export function UsersSection() {
       setPwValue("");
       toast.success(t("saveBar.savedImmediate"));
     } catch {
-      toast.error("Failed to update password");
+      toast.error(t("users.passwordFailed"));
     } finally {
       setBusy(false);
     }
@@ -118,7 +118,7 @@ export function UsersSection() {
       await mutateUsers();
       toast.info(t("saveBar.savedImmediate"));
     } catch {
-      toast.error("Failed to delete user");
+      toast.error(t("users.deleteFailed"));
     } finally {
       setBusy(false);
     }
@@ -367,7 +367,7 @@ export function UsersSection() {
         <ConfigTextField
           path="proxy.auth_secret"
           type="password"
-          label="proxy.auth_secret"
+          label={t("users.fields.proxyAuthSecret")}
           placeholder={REDACTED_CREDENTIAL_SENTINEL}
         />
         <ConfigSwitchField

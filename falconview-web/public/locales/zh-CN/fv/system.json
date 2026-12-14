@@ -50,7 +50,8 @@
         "ok": "可用空间 {{free}}（预计可录 {{days}} 天）",
         "okNoDays": "可用空间 {{free}}",
         "low": "磁盘可用空间较低（剩余 {{free}}）",
-        "critical": "剩余可录时间不足 2 天（预计 {{days}} 天）"
+        "critical": "剩余可录时间不足 2 天（预计 {{days}} 天）",
+        "unavailable": "磁盘存储容量数据不可用"
       },
       "database": {
         "name": "数据库引擎",

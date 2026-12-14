@@ -977,7 +977,7 @@ describe("Additional channel types, rule toggles/delete, and zh-CN rendering", (
         profiles: [],
         channel_ids: ["ch-feishu"],
         cooldown_seconds: 30,
-        media_mode: "clip",
+        media_mode: "none",
         created_at: 100,
         updated_at: 100,
       },
@@ -1207,5 +1207,45 @@ describe("Additional channel types, rule toggles/delete, and zh-CN rendering", (
     expect(chView.container.textContent).toContain(
       "This server version does not expose the FalconView notifications API.",
     );
+  });
+
+  it("renders queued WebPush delivery status cleanly in history and filter", async () => {
+    const queuedRecord: DeliveryRecord = {
+      id: "d-queued-1",
+      channel_id: "ch-wp",
+      channel_name: "Browser Push",
+      rule_id: null,
+      rule_name: "",
+      event_id: null,
+      camera: null,
+      summary: "Test push queued",
+      status: "queued",
+      http_status: null,
+      duration_ms: 4,
+      error_message: null,
+      is_test: true,
+      created_at: 1700000100,
+    };
+    const { container } = await renderAlertsApp("admin", "/fv/alerts/history", {
+      "falconview/notifications/channels": { status: 200, data: [] },
+      "falconview/notifications/rules": { status: 200, data: [] },
+      "falconview/notifications/mute": {
+        status: 200,
+        data: {
+          muted_all: false,
+          global_muted_until: null,
+          cameras: {},
+          mutes: [],
+        },
+      },
+      "falconview/notifications/history": {
+        status: 200,
+        data: { items: [queuedRecord], total: 1, limit: 50, offset: 0 },
+      },
+    });
+    expect(
+      container.querySelector('[data-delivery-id="d-queued-1"]')?.textContent,
+    ).toContain("Queued");
+    expect(document.querySelector('option[value="queued"]')).not.toBeNull();
   });
 });

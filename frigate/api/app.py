@@ -774,6 +774,10 @@ class MaskedDatabaseUrlError(ValueError):
     """A database URL holds the redacted password and it cannot be restored."""
 
 
+class MaskedCameraPathError(ValueError):
+    """A camera ffmpeg input holds masked credentials that cannot be restored."""
+
+
 def _raw_database_url(raw_config: str) -> str | None:
     """Return database.url as written in the config file, before substitution.
 
@@ -850,13 +854,21 @@ def _drop_masked_database_url(
     return {**updates, DATABASE_URL_KEY: restored_url}
 
 
+def _has_masked_camera_credentials(path: str) -> bool:
+    """Return True when a camera stream URL still holds masked credentials."""
+    return "://*:*@" in path or "user=*&password=*" in path
+
+
 def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> None:
     """Substitute incoming `*:*` masked credentials with the in-memory ones.
 
     The /config response masks ffmpeg input credentials, so the settings UI
     sends the masked path back when sibling fields (e.g. hwaccel_args) are
-    edited.  Without this we'd write `rtsp://*:*@host` into YAML and lose
-    the real credentials.  Mutates `config_data` in place.
+    edited.  Matches by masked path content (preferring the current index on
+    ties) so deleting or reordering inputs never swaps credentials between
+    streams, and raises MaskedCameraPathError if an unresolved masked URL
+    would otherwise be written into YAML (for example when cloning a camera).
+    Mutates `config_data` in place.
     """
     cameras = config_data.get("cameras")
     if not isinstance(cameras, dict):
@@ -865,23 +877,47 @@ def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> No
     for camera_name, camera_data in cameras.items():
         if not isinstance(camera_data, dict):
             continue
-        inputs = camera_data.get("ffmpeg", {}).get("inputs")
+        ffmpeg_data = camera_data.get("ffmpeg")
+        if not isinstance(ffmpeg_data, dict):
+            continue
+        inputs = ffmpeg_data.get("inputs")
         if not isinstance(inputs, list):
             continue
         existing = config.cameras.get(camera_name)
-        if existing is None:
-            continue
-        existing_paths = [inp.path for inp in existing.ffmpeg.inputs]
+        existing_paths = (
+            [inp.path for inp in existing.ffmpeg.inputs] if existing is not None else []
+        )
+        existing_masked = [clean_camera_user_pass(p) for p in existing_paths]
+        used_indices: set[int] = set()
         for index, input_obj in enumerate(inputs):
             if not isinstance(input_obj, dict):
                 continue
             path = input_obj.get("path")
             if not isinstance(path, str):
                 continue
-            if ("://*:*@" in path or "user=*&password=*" in path) and index < len(
-                existing_paths
+            if not _has_masked_camera_credentials(path):
+                continue
+
+            matched_index: int | None = None
+            if (
+                index < len(existing_masked)
+                and index not in used_indices
+                and existing_masked[index] == path
             ):
-                input_obj["path"] = existing_paths[index]
+                matched_index = index
+            else:
+                for orig_idx, masked_candidate in enumerate(existing_masked):
+                    if orig_idx not in used_indices and masked_candidate == path:
+                        matched_index = orig_idx
+                        break
+
+            if matched_index is None:
+                raise MaskedCameraPathError(
+                    "Enter the stream credentials again when changing or cloning a masked camera path"
+                )
+
+            input_obj["path"] = existing_paths[matched_index]
+            used_indices.add(matched_index)
 
 
 def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONResponse:
@@ -894,7 +930,21 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
     try:
         updates = {}
         if body.config_data:
-            _restore_masked_camera_paths(body.config_data, request.app.frigate_config)
+            try:
+                _restore_masked_camera_paths(
+                    body.config_data, request.app.frigate_config
+                )
+            except MaskedCameraPathError:
+                logger.warning(
+                    "Rejected an in-memory camera update holding masked credentials"
+                )
+                return JSONResponse(
+                    content={
+                        "success": False,
+                        "message": "Enter the stream credentials again when changing or cloning a masked camera path",
+                    },
+                    status_code=400,
+                )
             updates = flatten_config_data(body.config_data)
             updates = {k: ("" if v is None else v) for k, v in updates.items()}
             # Drop any field whose value is still the redaction sentinel
@@ -1095,9 +1145,23 @@ def config_set(request: Request, body: AppConfigSetBody):
                 if query_string:
                     updates = process_config_query_string(query_string)
                 elif body.config_data:
-                    _restore_masked_camera_paths(
-                        body.config_data, request.app.frigate_config
-                    )
+                    try:
+                        _restore_masked_camera_paths(
+                            body.config_data, request.app.frigate_config
+                        )
+                    except MaskedCameraPathError:
+                        logger.warning(
+                            "Rejected a camera update holding unresolved masked credentials"
+                        )
+                        return JSONResponse(
+                            content=(
+                                {
+                                    "success": False,
+                                    "message": "Enter the stream credentials again when changing or cloning a masked camera path",
+                                }
+                            ),
+                            status_code=400,
+                        )
                     updates = flatten_config_data(body.config_data)
                     # Convert None values to empty strings for deletion (e.g., when deleting masks)
                     updates = {k: ("" if v is None else v) for k, v in updates.items()}

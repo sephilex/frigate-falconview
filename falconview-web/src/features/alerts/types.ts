@@ -75,7 +75,7 @@ export type ChannelDeleteResponse = {
   updated_rules: number;
 };
 
-export type DeliveryStatus = "success" | "failed" | "skipped";
+export type DeliveryStatus = "success" | "queued" | "failed" | "skipped";
 
 export type ChannelActionResult = {
   success: boolean;
@@ -87,7 +87,7 @@ export type ChannelActionResult = {
 };
 
 export type RuleSeverity = "alert" | "detection" | "all";
-export type RuleMediaMode = "none" | "snapshot" | "clip";
+export type RuleMediaMode = "none" | "snapshot";
 
 export type NotifyRule = {
   id: string;

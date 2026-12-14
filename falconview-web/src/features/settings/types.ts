@@ -27,12 +27,14 @@ export type ZoneConfig = {
 };
 
 export type MotionMaskConfig = {
-  coordinates?: string;
+  friendly_name?: string | null;
+  coordinates?: string | string[];
   enabled?: boolean;
 };
 
 export type ObjectMaskConfig = {
-  coordinates?: string;
+  friendly_name?: string | null;
+  coordinates?: string | string[];
   enabled?: boolean;
 };
 
@@ -117,18 +119,18 @@ export type CameraFullConfig = {
     improve_contrast?: boolean;
     frame_alpha?: number;
     frame_height?: number;
-    mask?: string | string[];
+    mask?: Record<string, MotionMaskConfig | null>;
   };
   objects?: {
     track?: string[];
-    mask?: string | string[];
+    mask?: Record<string, ObjectMaskConfig | null>;
     filters?: Record<
       string,
       {
         min_area?: number;
         max_area?: number;
         threshold?: number;
-        mask?: string | string[];
+        mask?: Record<string, ObjectMaskConfig | null>;
       }
     >;
   };
@@ -138,7 +140,6 @@ export type CameraFullConfig = {
   };
   face_recognition?: {
     enabled?: boolean;
-    model_size?: string;
     min_area?: number;
   };
   lpr?: { enabled?: boolean; min_area?: number; enhancement?: number };
@@ -207,6 +208,7 @@ export type FrigateFullConfig = Omit<
     model_size?: string;
     recognition_threshold?: number;
     unknown_score?: number;
+    min_area?: number;
   };
   lpr?: {
     enabled?: boolean;
@@ -322,6 +324,7 @@ export type SaveBatchResult = {
   lockContention503: boolean;
   anyRestartRequired: boolean;
   undoPatches: PendingPatch[];
+  skippedCredentialUndoCount: number;
 };
 
 export type DiscoveryDevice = {

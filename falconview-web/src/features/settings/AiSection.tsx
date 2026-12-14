@@ -39,9 +39,9 @@ const SEMANTIC_MODELS = [
 const GENAI_PROVIDERS = [
   { value: "openai", label: "OpenAI / Compatible" },
   { value: "gemini", label: "Google Gemini" },
-  { value: "anthropic", label: "Anthropic" },
   { value: "ollama", label: "Ollama" },
   { value: "azure_openai", label: "Azure OpenAI" },
+  { value: "llamacpp", label: "llama.cpp" },
 ];
 
 export function AiSection() {
@@ -71,7 +71,7 @@ export function AiSection() {
       toast.success(t("ai.reindexStarted"));
     } catch (err) {
       if (httpStatus(err) === 409) toast.info(t("ai.reindexConflict"));
-      else toast.error("Failed to start reindexing");
+      else toast.error(t("ai.reindexFailed"));
     } finally {
       setReindexing(false);
     }
@@ -188,11 +188,12 @@ export function AiSection() {
               globalPath="face_recognition.enabled"
               label={t("ai.fields.faceEnabled")}
             />
-            <ConfigSelectField
-              path={`cameras.${scope}.face_recognition.model_size`}
-              globalPath="face_recognition.model_size"
-              label={t("ai.fields.faceModelSize")}
-              options={MODEL_SIZES}
+            <ConfigNumberField
+              path={`cameras.${scope}.face_recognition.min_area`}
+              globalPath="face_recognition.min_area"
+              label={t("ai.fields.faceMinArea")}
+              min={0}
+              fallback={750}
             />
           </>
         ) : (
@@ -351,7 +352,7 @@ export function AiSection() {
                     stagePatch(`genai.${key}`, {
                       provider: "openai",
                       model: "gpt-4o-mini",
-                      roles: ["chat"],
+                      roles: [],
                     });
                   }}
                 >

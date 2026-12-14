@@ -2,6 +2,7 @@ import {
   Bell,
   CircleAlert,
   CircleCheck,
+  Clock,
   Pencil,
   Plus,
   Send,
@@ -149,7 +150,11 @@ export function ChannelsView({
       setTestResults((prev) => ({ ...prev, [channel.id]: result }));
       void mutate(isHistoryCacheKey);
       if (result.success) {
-        toast.success(t("channels.testSuccessToast", { name: channel.name }));
+        if (result.status === "queued") {
+          toast.info(t("channels.testQueuedToast", { name: channel.name }));
+        } else {
+          toast.success(t("channels.testSuccessToast", { name: channel.name }));
+        }
       } else {
         toast.error(
           t("channels.testFailedToast", {
@@ -368,9 +373,17 @@ export function ChannelsView({
                       <div className={styles.testResultHeader}>
                         <span
                           className={styles.pill}
-                          data-tone={result.success ? "ok" : "danger"}
+                          data-tone={
+                            result.status === "queued"
+                              ? "info"
+                              : result.success
+                                ? "ok"
+                                : "danger"
+                          }
                         >
-                          {result.success ? (
+                          {result.status === "queued" ? (
+                            <Clock size={12} strokeWidth={1.75} aria-hidden />
+                          ) : result.success ? (
                             <CircleCheck
                               size={12}
                               strokeWidth={1.75}
@@ -385,9 +398,11 @@ export function ChannelsView({
                           )}
                           <span>
                             {t(
-                              result.success
-                                ? "channels.testSuccess"
-                                : "channels.testFailed",
+                              result.status === "queued"
+                                ? "channels.testQueued"
+                                : result.success
+                                  ? "channels.testSuccess"
+                                  : "channels.testFailed",
                             )}
                           </span>
                         </span>

@@ -9064,6 +9064,7 @@ components:
       type: string
       enum:
         - success
+        - queued
         - failed
         - skipped
       title: FvNotifyDeliveryStatus
@@ -9635,7 +9636,6 @@ components:
           enum:
             - none
             - snapshot
-            - clip
           title: Media Mode
           default: snapshot
       additionalProperties: false
@@ -9759,7 +9759,6 @@ components:
               enum:
                 - none
                 - snapshot
-                - clip
             - type: 'null'
           title: Media Mode
       additionalProperties: false
@@ -9875,11 +9874,14 @@ components:
             - type: 'null'
           title: Labels
         min_similarity:
-          type: number
-          maximum: 1.0
-          minimum: 0.0
+          anyOf:
+            - type: number
+              maximum: 1.0
+              minimum: 0.0
+            - type: 'null'
           title: Min Similarity
-          default: 0.35
+          description: Minimum similarity [0, 1]; defaults to 0.20 for text mode
+            and 0.35 otherwise.
         limit:
           type: integer
           maximum: 200.0

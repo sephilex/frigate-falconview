@@ -776,7 +776,9 @@ class TestThreeTierDiscovery(unittest.TestCase):
         self.assertEqual(by_ip["192.168.1.25"]["rtsp_port"], 554)
         self.assertEqual(by_ip["192.168.1.25"]["open_ports"], [554])
 
-    def test_tier3_runs_when_tier1_finds_only_other_subnet(self) -> None:
+    def test_tier3_respects_include_port_scan_when_tier1_finds_other_subnet(
+        self,
+    ) -> None:
         def responder(
             tr: _FakeUdpTransport, data: bytes, addr: tuple[str, int]
         ) -> None:
@@ -807,7 +809,7 @@ class TestThreeTierDiscovery(unittest.TestCase):
                 return MagicMock(), FakeWriter()
             raise OSError("refused")
 
-        async def run() -> dict[str, Any]:
+        async def run(*, include_port_scan: bool) -> dict[str, Any]:
             loop = asyncio.get_running_loop()
             with (
                 patch(
@@ -823,16 +825,23 @@ class TestThreeTierDiscovery(unittest.TestCase):
                 return await discover_cameras_on_lan(
                     subnet="192.168.1.16/29",
                     timeout_seconds=0.05,
-                    include_port_scan=False,
+                    include_port_scan=include_port_scan,
                 )
 
-        res = asyncio.run(run())
+        res_disabled = asyncio.run(run(include_port_scan=False))
         self.assertEqual(
-            res["methods_tried"],
+            res_disabled["methods_tried"],
+            ["ws_discovery_multicast", "ws_discovery_unicast"],
+        )
+        self.assertEqual([d["ip"] for d in res_disabled["devices"]], ["10.0.0.50"])
+
+        res_enabled = asyncio.run(run(include_port_scan=True))
+        self.assertEqual(
+            res_enabled["methods_tried"],
             ["ws_discovery_multicast", "ws_discovery_unicast", "port_scan"],
         )
         self.assertEqual(
-            [d["ip"] for d in res["devices"]], ["10.0.0.50", "192.168.1.18"]
+            [d["ip"] for d in res_enabled["devices"]], ["10.0.0.50", "192.168.1.18"]
         )
 
     def test_total_timeout_cancels_slow_probes_and_keeps_partial_results(self) -> None:

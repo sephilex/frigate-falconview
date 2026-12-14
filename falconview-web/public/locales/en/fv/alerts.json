@@ -91,10 +91,12 @@
     "sendingTest": "Sending test message",
     "testIdle": "Not tested yet",
     "testSuccess": "Delivered",
+    "testQueued": "Queued",
     "testFailed": "Failed",
     "testHttpStatus": "HTTP {{status}}",
     "testDurationMs": "{{ms}} ms",
     "testSuccessToast": "Test delivered to {{name}}",
+    "testQueuedToast": "Test push queued for {{name}}",
     "testFailedToast": "Test failed for {{name}}: {{reason}}",
     "testConflictToast": "{{name}} secrets could not be decrypted. Edit the channel and re-submit all secret fields.",
     "edit": "Edit",
@@ -219,8 +221,7 @@
     },
     "media": {
       "none": "No media",
-      "snapshot": "Snapshot",
-      "clip": "Clip"
+      "snapshot": "Snapshot"
     },
     "days": {
       "0": "Sun",
@@ -315,6 +316,7 @@
     "filterAllRules": "All rules",
     "status": {
       "success": "Success",
+      "queued": "Queued",
       "failed": "Failed",
       "skipped": "Skipped"
     },
@@ -338,6 +340,7 @@
     "retrying": "Retrying",
     "retrySuccess": "Retry delivered ({{ms}} ms)",
     "retrySuccessHttp": "Retry delivered (HTTP {{status}}, {{ms}} ms)",
+    "retryQueued": "Retry queued ({{ms}} ms)",
     "retryFailed": "Retry failed: {{reason}}",
     "showingRange": "Showing {{from}} to {{to}} of {{total}}",
     "prevPage": "Previous",

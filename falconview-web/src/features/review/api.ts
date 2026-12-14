@@ -27,10 +27,7 @@ export function parseTimestamp(value: unknown): number {
   return 0;
 }
 
-export function extractApiError(
-  err: unknown,
-  fallback = "Request failed",
-): string {
+export function extractApiError(err: unknown, fallback = ""): string {
   const axiosErr = err as AxiosError<{
     message?: string;
     error?: string;

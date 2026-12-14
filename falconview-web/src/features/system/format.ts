@@ -338,14 +338,11 @@ export function buildHealthRows(
 
   // 2. Detectors health
   const detectorEntries = Object.values(stats?.detectors ?? {});
-  if (detectorEntries.length > 0) {
-    const speeds = detectorEntries
-      .map((d) => d.inference_speed)
-      .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
-    const avgMs =
-      speeds.length > 0
-        ? speeds.reduce((sum, v) => sum + v, 0) / speeds.length
-        : 0;
+  const speeds = detectorEntries
+    .map((d) => d.inference_speed)
+    .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  if (detectorEntries.length > 0 && speeds.length > 0) {
+    const avgMs = speeds.reduce((sum, v) => sum + v, 0) / speeds.length;
     const isSlow = avgMs > 120;
     items.push({
       id: "detectors",
@@ -369,6 +366,9 @@ export function buildHealthRows(
   const recordMount =
     stats?.service?.storage?.["/media/frigate/recordings"] ??
     Object.values(stats?.service?.storage ?? {})[0];
+  const hasFreeBytes =
+    typeof telemetry?.storage?.free_bytes === "number" ||
+    typeof recordMount?.free === "number";
   const freeText =
     telemetry?.storage?.free_bytes != null
       ? formatBytes(telemetry.storage.free_bytes)
@@ -382,7 +382,14 @@ export function buildHealthRows(
         ? telemetry.storage.free_bytes / telemetry.storage.total_bytes
         : null;
 
-  if (daysLeft !== null && daysLeft < 2) {
+  if (!hasFreeBytes && daysLeft === null) {
+    items.push({
+      id: "storage",
+      severity: "unavailable",
+      summaryKey: "health.items.storage.unavailable",
+      section: "storage",
+    });
+  } else if (daysLeft !== null && daysLeft < 2) {
     items.push({
       id: "storage",
       severity: "danger",
@@ -423,30 +430,53 @@ export function buildHealthRows(
       section: "database",
     });
   } else if (telemetry.database.engine === "postgresql") {
-    const used = telemetry.database.postgresql?.in_use_connections ?? 0;
-    const max = telemetry.database.postgresql?.max_connections ?? 0;
-    const busy = max > 0 && used / max >= 0.85;
-    items.push({
-      id: "database",
-      severity: busy ? "attention" : "ok",
-      summaryKey: busy
-        ? "health.items.database.pgBusy"
-        : "health.items.database.pgOk",
-      summaryParams: { used, max },
-      section: "database",
-    });
+    const used = telemetry.database.postgresql?.in_use_connections;
+    const max = telemetry.database.postgresql?.max_connections;
+    if (
+      typeof used !== "number" ||
+      !Number.isFinite(used) ||
+      typeof max !== "number" ||
+      !Number.isFinite(max)
+    ) {
+      items.push({
+        id: "database",
+        severity: "unavailable",
+        summaryKey: "health.items.database.unavailable",
+        section: "database",
+      });
+    } else {
+      const busy = max > 0 && used / max >= 0.85;
+      items.push({
+        id: "database",
+        severity: busy ? "attention" : "ok",
+        summaryKey: busy
+          ? "health.items.database.pgBusy"
+          : "health.items.database.pgOk",
+        summaryParams: { used, max },
+        section: "database",
+      });
+    }
   } else {
-    const ratio = telemetry.database.sqlite?.freelist_ratio ?? 0;
-    const frag = ratio >= 0.15;
-    items.push({
-      id: "database",
-      severity: frag ? "attention" : "ok",
-      summaryKey: frag
-        ? "health.items.database.sqliteFrag"
-        : "health.items.database.sqliteOk",
-      summaryParams: { pct: (ratio * 100).toFixed(1) },
-      section: "database",
-    });
+    const ratio = telemetry.database.sqlite?.freelist_ratio;
+    if (typeof ratio !== "number" || !Number.isFinite(ratio)) {
+      items.push({
+        id: "database",
+        severity: "unavailable",
+        summaryKey: "health.items.database.unavailable",
+        section: "database",
+      });
+    } else {
+      const frag = ratio >= 0.15;
+      items.push({
+        id: "database",
+        severity: frag ? "attention" : "ok",
+        summaryKey: frag
+          ? "health.items.database.sqliteFrag"
+          : "health.items.database.sqliteOk",
+        summaryParams: { pct: (ratio * 100).toFixed(1) },
+        section: "database",
+      });
+    }
   }
 
   // 5. Semantic text encoder memory lifecycle

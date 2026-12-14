@@ -110,6 +110,7 @@ export function AlertsWorkspace({ section }: { section: AlertsSection }) {
           >
             <option value="">{t("topbar.statusAll")}</option>
             <option value="success">{t("history.status.success")}</option>
+            <option value="queued">{t("history.status.queued")}</option>
             <option value="failed">{t("history.status.failed")}</option>
             <option value="skipped">{t("history.status.skipped")}</option>
           </select>

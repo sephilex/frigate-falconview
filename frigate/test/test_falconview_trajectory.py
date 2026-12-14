@@ -9,7 +9,7 @@ import time
 import unittest
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -497,6 +497,44 @@ class TestTrajectoryValidationAndAuth(TrajectorySqliteBase):
         with AuthTestClient(app_missing_emb) as client:
             resp = client.post(TRAJECTORY_URL, json={"text": "car"})
             self.assertEqual(resp.status_code, 400)
+
+    def test_text_mode_uses_lower_default_min_similarity(self) -> None:
+        app = self._make_app(semantic_enabled=True, with_embeddings=True)
+        _insert_event(
+            "e-crossmodal", camera="front_door", start_time=time.time() - 30.0
+        )
+        app.embeddings.requestor.send_data.return_value = _float_list(1.0, 0.0)
+        app.embeddings.search_thumbnail_vector = MagicMock(
+            return_value=[("e-crossmodal", 0.75)]  # cosine sim = 0.25
+        )
+        self.db.search_embeddings = MagicMock(return_value=[])
+
+        with (
+            patch.object(self.db, "_vector_source", return_value=None),
+            AuthTestClient(app) as client,
+        ):
+            # Omitting min_similarity in text mode uses 0.20 default -> accepts 0.25
+            r_text = client.post(TRAJECTORY_URL, json={"text": "person in red"})
+            self.assertEqual(r_text.status_code, 200, r_text.text)
+            self.assertEqual(
+                [i["id"] for i in r_text.json()["items"]], ["e-crossmodal"]
+            )
+            self.assertEqual(r_text.json()["items"][0]["similarity"], 0.25)
+
+            # Omitting min_similarity in image mode uses 0.35 default -> rejects 0.25
+            r_img = client.post(
+                TRAJECTORY_URL, json={"image_base64": _b64_image("PNG")}
+            )
+            self.assertEqual(r_img.status_code, 200, r_img.text)
+            self.assertEqual(r_img.json()["items"], [])
+
+            # Explicit min_similarity overrides text default
+            r_strict = client.post(
+                TRAJECTORY_URL,
+                json={"text": "person in red", "min_similarity": 0.30},
+            )
+            self.assertEqual(r_strict.status_code, 200)
+            self.assertEqual(r_strict.json()["items"], [])
 
 
 def _run_shared_mode_assertions(

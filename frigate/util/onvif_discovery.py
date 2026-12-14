@@ -1271,21 +1271,17 @@ async def discover_cameras_on_lan(
             tracker.mark_truncated()
 
     # Tier 3: TCP port probe and unauthenticated ONVIF HTTP SOAP probe
-    if network is not None:
-        has_device_in_subnet = any(
-            ipaddress.IPv4Address(ip) in network for ip in devices_by_ip
-        )
-        if include_port_scan or not has_device_in_subnet:
-            if tracker.remaining() > 0:
-                methods_tried.append(METHOD_PORT_SCAN)
-                await _run_port_scan_and_onvif_probe(
-                    network=network,
-                    timeout_seconds=timeout_seconds,
-                    tracker=tracker,
-                    devices_by_ip=devices_by_ip,
-                )
-            else:
-                tracker.mark_truncated()
+    if network is not None and include_port_scan:
+        if tracker.remaining() > 0:
+            methods_tried.append(METHOD_PORT_SCAN)
+            await _run_port_scan_and_onvif_probe(
+                network=network,
+                timeout_seconds=timeout_seconds,
+                tracker=tracker,
+                devices_by_ip=devices_by_ip,
+            )
+        else:
+            tracker.mark_truncated()
 
     if tracker.truncated:
         warnings.append(

@@ -853,7 +853,7 @@ async def send_webpush(
             title=message.title,
             message=message.summary,
             direct_url=message.direct_url,
-            image=message.image_path,
+            image="" if message.media_mode == "none" else message.image_path,
             notification_type=notification_type,
             ttl=ttl,
         )
@@ -870,7 +870,7 @@ async def send_webpush(
 
     return SendResult(
         success=True,
-        status="success",
+        status="queued",
         http_status=None,
         duration_ms=_elapsed_ms(start_ns),
         error_message=None,

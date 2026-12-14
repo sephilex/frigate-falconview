@@ -10,6 +10,12 @@ import type { CanvasPoint, PendingPatch, SaveBatchResult } from "./types";
 
 export const REDACTED_CREDENTIAL_SENTINEL = "********";
 
+/** Returns true when a camera stream path contains backend-masked credentials. */
+export function hasMaskedStreamCredentials(path: string | undefined): boolean {
+  if (!path) return false;
+  return path.includes("://*:*@") || path.includes("user=*&password=*");
+}
+
 /** Reads a value at a dot-delimited config path safely. */
 export function getConfigPath(obj: unknown, path: string): unknown {
   if (!obj || typeof obj !== "object") return undefined;
@@ -119,7 +125,7 @@ export function buildConfigSetBatches(
   return Array.from(groups.values());
 }
 
-function extractApiErrorMessage(err: unknown): string {
+function extractApiErrorMessage(err: unknown, fallbackError: string): string {
   if (
     err &&
     typeof err === "object" &&
@@ -132,13 +138,14 @@ function extractApiErrorMessage(err: unknown): string {
         .message,
     );
   }
-  if (err instanceof Error) return err.message;
-  return "Request failed";
+  if (err instanceof Error && err.message) return err.message;
+  return fallbackError;
 }
 
 /** Commits all staged patches sequentially so lock contention is clean. */
 export async function commitConfigBatches(
   patches: readonly PendingPatch[],
+  fallbackError = "",
 ): Promise<SaveBatchResult> {
   const batches = buildConfigSetBatches(patches);
   const succeededPaths: string[] = [];
@@ -146,6 +153,7 @@ export async function commitConfigBatches(
   const undoPatches: PendingPatch[] = [];
   let lockContention503 = false;
   let anyRestartRequired = false;
+  let skippedCredentialUndoCount = 0;
 
   for (const batch of batches) {
     try {
@@ -157,6 +165,10 @@ export async function commitConfigBatches(
       if (batch.requires_restart === 1) anyRestartRequired = true;
       for (const patch of batch.patches) {
         succeededPaths.push(patch.path);
+        if (patch.previousValue === REDACTED_CREDENTIAL_SENTINEL) {
+          skippedCredentialUndoCount += 1;
+          continue;
+        }
         undoPatches.push({
           path: patch.path,
           previousValue: patch.nextValue,
@@ -166,14 +178,14 @@ export async function commitConfigBatches(
         });
       }
     } catch (err) {
+      const msg = extractApiErrorMessage(err, fallbackError);
       if (httpStatus(err) === 503) {
         lockContention503 = true;
         for (const p of batch.paths) {
-          failedErrors[p] = extractApiErrorMessage(err);
+          failedErrors[p] = msg;
         }
         break;
       }
-      const msg = extractApiErrorMessage(err);
       for (const p of batch.paths) {
         failedErrors[p] = msg;
       }
@@ -186,6 +198,7 @@ export async function commitConfigBatches(
     lockContention503,
     anyRestartRequired,
     undoPatches,
+    skippedCredentialUndoCount,
   };
 }
 
