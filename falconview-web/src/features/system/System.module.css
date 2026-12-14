@@ -1,0 +1,464 @@
+/* System Observability workspace styles (DESIGN.md sections 2-7). */
+
+.page {
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
+  padding-block: var(--space-2) var(--space-8);
+  padding-inline: var(--space-3) var(--space-5);
+  max-inline-size: 1280px;
+}
+
+.sectionBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.metaCluster {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.metaText {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.metaStale {
+  color: var(--status-attention-text);
+  font-weight: 500;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3);
+}
+
+.gridWide {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--space-3);
+}
+
+.card {
+  display: grid;
+  gap: var(--space-3);
+  align-content: start;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  border: 1px solid var(--border-hairline);
+}
+
+.cardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.kpiValue {
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.kpiSub {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+/* Notices and badges */
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+.notice[data-kind="attention"] {
+  background: var(--status-attention-soft);
+  color: var(--status-attention-text);
+}
+
+.notice[data-kind="danger"] {
+  background: var(--status-danger-soft);
+  color: var(--status-danger-text);
+}
+
+.notice[data-kind="info"] {
+  background: var(--status-info-soft);
+  color: var(--status-info-text);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 24px;
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-full);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.pill[data-tone="ok"] {
+  background: var(--status-ok-soft);
+  color: var(--status-ok-text);
+}
+
+.pill[data-tone="attention"] {
+  background: var(--status-attention-soft);
+  color: var(--status-attention-text);
+}
+
+.pill[data-tone="danger"] {
+  background: var(--status-danger-soft);
+  color: var(--status-danger-text);
+}
+
+.pill[data-tone="info"] {
+  background: var(--status-info-soft);
+  color: var(--status-info-text);
+}
+
+/* Health checklist (DESIGN.md section 6.12) */
+
+.healthList {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.healthRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.healthRow[data-severity="danger"] {
+  background: var(--status-danger-soft);
+}
+
+.healthRow[data-severity="attention"] {
+  background: var(--status-attention-soft);
+}
+
+.healthMain {
+  flex: 1;
+  min-inline-size: 200px;
+  display: grid;
+  gap: 2px;
+}
+
+.healthTitle {
+  font-weight: 600;
+}
+
+.linkButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: var(--ctl-h-sm);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-full);
+  background: var(--surface-1);
+  border: 1px solid var(--border-hairline);
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .linkButton:hover {
+    background: var(--accent-soft);
+  }
+}
+
+/* Sparklines */
+
+.sparkCard {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  border: 1px solid var(--border-hairline);
+}
+
+.sparkHead,
+.sparkFoot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.sparkTitle {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.sparkValue {
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.sparkSvg {
+  inline-size: 100%;
+  block-size: 56px;
+  overflow: visible;
+}
+
+.sparkLine {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.sparkArea {
+  fill: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.sparkSvg[data-tone="ok"] .sparkLine {
+  stroke: var(--status-ok);
+}
+
+.sparkSvg[data-tone="ok"] .sparkArea {
+  fill: color-mix(in srgb, var(--status-ok) 14%, transparent);
+}
+
+.sparkSvg[data-tone="attention"] .sparkLine {
+  stroke: var(--status-attention);
+}
+
+.sparkSvg[data-tone="attention"] .sparkArea {
+  fill: color-mix(in srgb, var(--status-attention) 14%, transparent);
+}
+
+.sparkFoot {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* Key-value lists & data tables */
+
+.kvGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-3);
+}
+
+.kvItem {
+  display: grid;
+  gap: 2px;
+}
+
+.kvLabel {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.kvVal {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.tableWrap {
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-1);
+}
+
+.table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.table th,
+.table td {
+  padding: var(--space-2) var(--space-3);
+  border-block-end: 1px solid var(--border-hairline);
+  text-align: start;
+  vertical-align: middle;
+}
+
+.table th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+
+.table tr:last-child td {
+  border-block-end: 0;
+}
+
+.meterTrack {
+  inline-size: 100%;
+  block-size: 8px;
+  border-radius: var(--radius-full);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.meterFill {
+  block-size: 100%;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+}
+
+.meterFill[data-tone="attention"] {
+  background: var(--status-attention);
+}
+
+.meterFill[data-tone="danger"] {
+  background: var(--status-danger);
+}
+
+/* Logs viewer (DESIGN.md section 6.12) */
+
+.logControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.searchInput {
+  flex: 1;
+  min-inline-size: 200px;
+  min-block-size: var(--ctl-h-sm);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-control);
+  background: var(--surface-1);
+  color: var(--text-primary);
+}
+
+.logShell {
+  position: relative;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-1);
+}
+
+.logViewport {
+  block-size: min(62dvh, 560px);
+  overflow: auto;
+  padding: var(--space-3);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 19px;
+}
+
+.logRow {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: var(--space-2);
+  padding-block: 2px;
+  border-block-end: 1px solid
+    color-mix(in srgb, var(--border-hairline) 50%, transparent);
+  word-break: break-word;
+}
+
+.logLevel {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.logLevel[data-level="error"] {
+  color: var(--status-danger-text);
+}
+
+.logLevel[data-level="warning"] {
+  color: var(--status-attention-text);
+}
+
+.logLevel[data-level="info"] {
+  color: var(--status-info-text);
+}
+
+.logLevel[data-level="debug"] {
+  color: var(--text-secondary);
+}
+
+.logJumpBtn {
+  position: sticky;
+  inset-block-end: var(--space-3);
+  inset-inline-start: 100%;
+  margin: var(--space-2) var(--space-3);
+  box-shadow: var(--shadow-1);
+}
+
+/* Form controls inside system/replay */
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3);
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.fieldLabel {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.input,
+.select {
+  min-block-size: var(--ctl-h);
+  padding-inline: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-control);
+  background: var(--surface-1);
+  color: var(--text-primary);
+}
+
+.btnGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.actionsCell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}

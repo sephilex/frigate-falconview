@@ -36,8 +36,14 @@ export function installFakeApi(routes: Record<string, FakeRoute>): FakeApi {
   const adapter: AxiosAdapter = async (config) => {
     const method = (config.method ?? "get").toUpperCase();
     const url = (config.url ?? "").replace(/^\/+/, "");
-    const data =
-      typeof config.data === "string" ? JSON.parse(config.data) : config.data;
+    let data: unknown = config.data;
+    if (typeof config.data === "string") {
+      try {
+        data = JSON.parse(config.data);
+      } catch {
+        data = config.data;
+      }
+    }
     requests.push({ method, url, data });
     const route =
       table.get(`${method} ${url}`) ??

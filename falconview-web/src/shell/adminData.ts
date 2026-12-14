@@ -38,9 +38,63 @@ export type RestartState = {
   external_config_modified: boolean;
 };
 
-/** The part of GET /api/falconview/system/telemetry the shell reads. */
+/** Full GET /api/falconview/system/telemetry response schema. */
+export type TelemetrySqlite = {
+  cache_size_mb?: number | null;
+  last_vacuum_at?: number | null;
+  freelist_ratio?: number | null;
+  auto_vacuum_mode?: string | null;
+  db_size_bytes?: number | null;
+};
+
+export type TelemetryPostgresql = {
+  max_connections?: number | null;
+  in_use_connections?: number | null;
+  hnsw_ef_search?: number | null;
+  statement_timeout_ms?: number | null;
+  maintenance_statement_timeout_ms?: number | null;
+};
+
+export type TelemetryStorage = {
+  recordings_bytes?: number | null;
+  total_bytes?: number | null;
+  free_bytes?: number | null;
+  per_camera_daily_bytes?: Record<string, number>;
+  estimated_days_remaining?: number | null;
+};
+
+export type TelemetryTextModel = {
+  enabled?: boolean;
+  model?: string | null;
+  model_size?: string | null;
+  idle_unload_seconds?: number | null;
+  supported?: boolean | null;
+  loaded?: boolean | null;
+  idle_seconds?: number | null;
+};
+
+export type TelemetryDetectorConfigured = {
+  type?: string | null;
+  device?: string | null;
+  model_type?: string | null;
+};
+
 export type Telemetry = {
-  database?: { engine?: string | null } | null;
+  restart_state?: RestartState | null;
+  database?: {
+    engine?: string | null;
+    sqlite?: TelemetrySqlite | null;
+    postgresql?: TelemetryPostgresql | null;
+  } | null;
+  storage?: TelemetryStorage | null;
+  memory?: {
+    malloc_arena_max?: string | null;
+    semantic_text_model?: TelemetryTextModel | null;
+  } | null;
+  detectors?: {
+    cpu_affinity_env?: string | null;
+    configured?: Record<string, TelemetryDetectorConfigured>;
+  } | null;
 };
 
 /** GET /api/profiles */

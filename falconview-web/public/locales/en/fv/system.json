@@ -1,0 +1,261 @@
+{
+  "title": "System observability",
+  "meta": {
+    "updatedAgo": "Updated {{minutes}} min ago",
+    "updatedJustNow": "Updated just now",
+    "sampleWindow": "Live snapshot",
+    "historyWindow": "Last {{count}} samples",
+    "stale": "Telemetry is stale",
+    "unavailableTitle": "Telemetry endpoint unavailable",
+    "unavailableBody": "This server version does not provide FalconView telemetry ({{endpoint}}). Only verified upstream metrics are shown.",
+    "noData": "This version does not provide this data.",
+    "refresh": "Refresh",
+    "loading": "Loading system telemetry..."
+  },
+  "units": {
+    "percent": "%",
+    "ms": "ms",
+    "fps": "FPS",
+    "dbfs": "dBFS",
+    "mb": "MB",
+    "gb": "GB",
+    "tb": "TB",
+    "days": "days",
+    "seconds": "s",
+    "mbps": "MB/hr",
+    "celsius": "°C"
+  },
+  "health": {
+    "heading": "System health",
+    "anomalies": "Needs attention ({{count}})",
+    "allGood": "All monitored checks look healthy",
+    "showHealthy": "Show healthy checks ({{count}})",
+    "hideHealthy": "Hide healthy checks",
+    "openSection": "Inspect",
+    "items": {
+      "cameras": {
+        "name": "Cameras",
+        "ok": "All {{total}} enabled cameras running",
+        "offline": "{{offline}} of {{total}} enabled cameras dropped FPS",
+        "none": "No enabled cameras"
+      },
+      "detectors": {
+        "name": "Object detectors",
+        "ok": "{{count}} detector(s) running at {{ms}} ms avg",
+        "slow": "Detector latency elevated ({{ms}} ms avg)",
+        "none": "No detector telemetry reported"
+      },
+      "storage": {
+        "name": "Recording storage",
+        "ok": "{{free}} free ({{days}} days est.)",
+        "okNoDays": "{{free}} free",
+        "low": "Low free disk space ({{free}} remaining)",
+        "critical": "Recording capacity below 2 days ({{days}} days left)"
+      },
+      "database": {
+        "name": "Database engine",
+        "pgOk": "PostgreSQL 16 pool healthy ({{used}}/{{max}} active)",
+        "pgBusy": "PostgreSQL pool near saturation ({{used}}/{{max}})",
+        "sqliteOk": "SQLite freelist ratio normal ({{pct}}%)",
+        "sqliteFrag": "SQLite fragmentation elevated ({{pct}}% freelist)",
+        "unavailable": "Database telemetry not provided by this version"
+      },
+      "memory": {
+        "name": "Semantic text model",
+        "loaded": "Loaded in memory (idle {{idle}} s)",
+        "unloaded": "Unloaded when idle",
+        "disabled": "Semantic search disabled",
+        "unavailable": "Text model telemetry not provided"
+      }
+    }
+  },
+  "overview": {
+    "kpis": "Key indicators",
+    "trends": "Recent performance trends",
+    "uptime": "Service uptime",
+    "version": "Engine version",
+    "cpuLoad": "Frigate full-system CPU",
+    "gpuNpu": "GPU / NPU load",
+    "gpuTemp": "Temp {{temp}}",
+    "detectionRate": "Total detection throughput",
+    "avgInference": "Average inference latency",
+    "storageFree": "Recordings storage free",
+    "estimatedDays": "Est. {{days}} days remaining",
+    "openStorage": "Storage details",
+    "openDetectors": "Detector details",
+    "openCameras": "Camera health"
+  },
+  "database": {
+    "heading": "Database engine",
+    "engineLabel": "Active engine",
+    "sqliteTitle": "SQLite",
+    "pgTitle": "PostgreSQL 16 + pgvector",
+    "tuneHnsw": "Tune HNSW setting",
+    "sqlite": {
+      "dbSize": "Database file size",
+      "cacheSize": "Page cache",
+      "freelistRatio": "Freelist ratio",
+      "freelistWarning": "Fragmentation is high; consider maintenance vacuum.",
+      "autoVacuum": "Auto-vacuum mode",
+      "lastVacuum": "Last VACUUM",
+      "never": "Never recorded"
+    },
+    "pg": {
+      "poolUsage": "Connection pool usage",
+      "hnswEfSearch": "pgvector hnsw_ef_search",
+      "statementTimeout": "Statement timeout",
+      "maintenanceTimeout": "Maintenance timeout"
+    }
+  },
+  "storage": {
+    "mountsHeading": "Storage volumes",
+    "forecastHeading": "Retention & daily write forecast",
+    "perCameraHeading": "Per-camera storage breakdown",
+    "totalCapacity": "Total capacity",
+    "usedCapacity": "Used space",
+    "freeCapacity": "Free space",
+    "recordingsDbSize": "Indexed recordings size",
+    "estimatedRemaining": "Estimated remaining retention",
+    "mountType": "Mount: {{type}}",
+    "cols": {
+      "camera": "Camera",
+      "usage": "Stored recordings",
+      "percent": "Share",
+      "bandwidth": "Bandwidth",
+      "dailyBytes": "Last 24h written"
+    },
+    "noCameras": "No camera storage statistics available."
+  },
+  "memory": {
+    "textModelHeading": "Semantic text model lifecycle",
+    "mallocArena": "MALLOC_ARENA_MAX",
+    "modelName": "Model",
+    "modelSize": "Size",
+    "idleUnloadPolicy": "Idle unload timeout",
+    "policyDisabled": "Disabled (0 s)",
+    "idleSeconds": "Current idle time",
+    "stateLabel": "Current state",
+    "states": {
+      "loaded": "Loaded in memory",
+      "unloaded": "Idle-unloaded",
+      "disabled": "Semantic search disabled",
+      "unsupported": "Model does not support unloading",
+      "unavailable": "Not reported"
+    },
+    "unloadBtn": "Unload text model now",
+    "unloading": "Unloading...",
+    "unloadFailed": "Failed to unload text model.",
+    "tunePolicy": "Configure idle unload",
+    "processesHeading": "Process CPU and memory",
+    "cols": {
+      "process": "Process",
+      "pid": "PID",
+      "cpu": "CPU %",
+      "mem": "Memory %",
+      "cmdline": "Command / role"
+    },
+    "noProcesses": "No process metrics returned by /api/stats."
+  },
+  "detectors": {
+    "affinityHeading": "Detector CPU affinity & devices",
+    "affinityEnv": "FRIGATE_DETECTOR_CPU_AFFINITY",
+    "affinityUnset": "Unset (OS scheduler)",
+    "detectorsHeading": "Configured and active detectors",
+    "acceleratorsHeading": "GPU & NPU utilization",
+    "embeddingsHeading": "Embeddings throughput",
+    "cols": {
+      "name": "Detector",
+      "type": "Backend type",
+      "device": "Device",
+      "modelType": "Model type",
+      "inference": "Inference latency",
+      "cpu": "CPU %",
+      "mem": "Mem %",
+      "pid": "PID"
+    },
+    "imageEmbeddingSpeed": "Image embedding speed",
+    "textEmbeddingSpeed": "Text embedding speed",
+    "imageThroughput": "Image embeddings/sec",
+    "textThroughput": "Text embeddings/sec",
+    "latencyTrend": "{{name}} latency (ms)",
+    "noDetectors": "No detectors reported."
+  },
+  "cameras": {
+    "heading": "Camera pipeline health",
+    "summary": "{{online}} online, {{total}} configured",
+    "cols": {
+      "camera": "Camera",
+      "status": "Status",
+      "cameraFps": "Camera FPS",
+      "processFps": "Detect FPS",
+      "detectionFps": "Inference FPS",
+      "skippedFps": "Skipped FPS",
+      "audio": "Audio level",
+      "pids": "Process PIDs",
+      "actions": "Actions"
+    },
+    "states": {
+      "healthy": "Healthy",
+      "degraded": "Degraded",
+      "disabled": "Disabled"
+    },
+    "openLive": "Live",
+    "openSettings": "Settings",
+    "noCameras": "No cameras configured."
+  },
+  "logs": {
+    "heading": "Service logs",
+    "services": {
+      "frigate": "Frigate",
+      "go2rtc": "go2rtc",
+      "nginx": "Nginx"
+    },
+    "levels": {
+      "all": "All levels",
+      "error": "Error",
+      "warning": "Warning",
+      "info": "Info",
+      "debug": "Debug"
+    },
+    "searchPlaceholder": "Filter log lines...",
+    "searchLabel": "Search logs",
+    "pauseFollow": "Pause auto-follow",
+    "resumeFollow": "Auto-follow",
+    "jumpLatest": "Jump to latest",
+    "download": "Download raw log",
+    "totalLines": "{{shown}} of {{total}} lines shown",
+    "empty": "No matching log lines.",
+    "loadError": "Unable to load logs for {{service}}."
+  },
+  "replay": {
+    "heading": "Debug replay",
+    "lead": "Run the detection and tracking pipeline in isolation against recorded footage without disturbing live cameras.",
+    "statusLabel": "Session status",
+    "active": "Replay active",
+    "idle": "No active replay session",
+    "sourceCamera": "Source camera",
+    "replayCamera": "Temporary replay stream",
+    "timeRange": "Time window",
+    "liveReady": "Stream ready",
+    "warming": "Preparing clip...",
+    "openReplayStream": "Open replay stream",
+    "stopBtn": "Stop replay session",
+    "stopping": "Stopping...",
+    "startHeading": "Start a new replay session",
+    "cameraField": "Source camera",
+    "presetLabel": "Quick range",
+    "preset15m": "Last 15 min",
+    "preset1h": "Last 1 hour",
+    "startField": "Start time",
+    "endField": "End time",
+    "startBtn": "Start replay",
+    "starting": "Starting...",
+    "startedToast": "Debug replay started",
+    "stoppedToast": "Debug replay stopped",
+    "noRecordings": "No recordings found in that time range.",
+    "conflictError": "A replay session is already running.",
+    "startFailed": "Failed to start debug replay.",
+    "stopFailed": "Failed to stop debug replay.",
+    "invalidRange": "End time must be after start time."
+  }
+}
