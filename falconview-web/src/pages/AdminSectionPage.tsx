@@ -12,6 +12,7 @@ import {
 } from "@/shell/navigation";
 import { databaseEngineKey, useTelemetry } from "@/shell/adminData";
 import { ClassicLink } from "./ClassicLink";
+import LibraryPage from "./LibraryPage";
 import styles from "./pages.module.css";
 
 export default function AdminSectionPage({ area }: { area: AdminArea }) {
@@ -21,6 +22,10 @@ export default function AdminSectionPage({ area }: { area: AdminArea }) {
 
   if (!section || !sections.includes(section)) {
     return <Navigate to={`/${area}/${sections[0]}`} replace />;
+  }
+
+  if (area === "library") {
+    return <LibraryPage section={section} />;
   }
 
   return (

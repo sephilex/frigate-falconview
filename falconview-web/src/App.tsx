@@ -26,10 +26,12 @@ import { ToastProvider } from "@/components/Toast";
 import { WsProvider } from "@/kernel/ws/WsProvider";
 import AdminSectionPage from "@/pages/AdminSectionPage";
 import CameraPage from "@/pages/CameraPage";
+import ExportsPage from "@/pages/ExportsPage";
 import LivePage from "@/pages/LivePage";
 import NotFoundPage from "@/pages/NotFoundPage";
+import ReviewPage from "@/pages/ReviewPage";
+import SearchPage from "@/pages/SearchPage";
 import UnauthorizedPage from "@/pages/UnauthorizedPage";
-import ViewPlaceholder from "@/pages/ViewPlaceholder";
 import { LegacyRedirect } from "@/routing/LegacyRedirect";
 import { AppShell } from "@/shell/AppShell";
 import { ADMIN_SECTIONS, type AdminArea } from "@/shell/navigation";
@@ -79,9 +81,9 @@ export function AppRoutes() {
               </ProtectedRoute>
             }
           />
-          <Route path="review" element={<ViewPlaceholder area="review" />} />
-          <Route path="search" element={<ViewPlaceholder area="search" />} />
-          <Route path="exports" element={<ViewPlaceholder area="exports" />} />
+          <Route path="review" element={<ReviewPage />} />
+          <Route path="search" element={<SearchPage />} />
+          <Route path="exports" element={<ExportsPage />} />
           <Route
             path="probe"
             element={
