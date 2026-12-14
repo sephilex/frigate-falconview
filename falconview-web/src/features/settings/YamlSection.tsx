@@ -5,7 +5,7 @@
  * and surfaces line-numbered validation errors on 400 without clearing edits.
  */
 import { CircleAlert, RotateCw, Save, Undo2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "@/api/client";
 import { useAuth } from "@/auth/useAuth";
@@ -13,22 +13,9 @@ import controls from "@/components/controls.module.css";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/toastContext";
 import { EffectBadge } from "./EffectBadge";
+import { normalizeRawYaml } from "./rawYaml";
 import { useSettingsContext } from "./SettingsContext";
 import styles from "./Settings.module.css";
-
-function normalizeRawYaml(payload: unknown): string {
-  if (typeof payload !== "string") return String(payload ?? "");
-  const trimmed = payload.trimStart();
-  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    try {
-      const decoded = JSON.parse(payload);
-      if (typeof decoded === "string") return decoded;
-    } catch {
-      // fall through and return original text
-    }
-  }
-  return payload;
-}
 
 export function YamlSection() {
   const { t } = useTranslation(["fv/settings", "fv/common"]);
@@ -43,7 +30,10 @@ export function YamlSection() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
 
-  const loadRaw = async () => {
+  const tRef = useRef(t);
+  tRef.current = t;
+
+  const loadRaw = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
@@ -54,15 +44,15 @@ export function YamlSection() {
       setSavedText(text);
       setDraftText(text);
     } catch {
-      setErrorMsg("Unable to load raw config.yml");
+      setErrorMsg(tRef.current("yaml.loadFailed"));
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void loadRaw();
-  }, []);
+  }, [loadRaw]);
 
   const lineCount = Math.max(1, draftText.split("\n").length);
   const dirty = draftText !== savedText;

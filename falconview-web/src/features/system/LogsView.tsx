@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import controls from "@/components/controls.module.css";
 import { downloadServiceLogs, useServiceLogs } from "./api";
-import { parseLogLine } from "./format";
+import { parseLogLine, redactStreamUrl } from "./format";
 import type { LogServiceName, LogSeverity } from "./types";
 import styles from "./System.module.css";
 
@@ -79,7 +79,8 @@ export function LogsView() {
   const handleDownload = async () => {
     const content = await downloadServiceLogs(service);
     if (!content) return;
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const sanitized = content.split("\n").map(redactStreamUrl).join("\n");
+    const blob = new Blob([sanitized], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

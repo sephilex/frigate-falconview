@@ -100,6 +100,21 @@ describe("system formatting & compatibility helpers", () => {
     expect(
       redactStreamUrl("rtsp://admin:secret123@192.168.1.50:554/h264"),
     ).toBe("rtsp://***:***@192.168.1.50:554/h264");
+    expect(redactStreamUrl("rtsp://admin:p@ss@10.0.0.1/live")).toBe(
+      "rtsp://***:***@10.0.0.1/live",
+    );
+    expect(redactStreamUrl("rtsp://admin:p/ss@10.0.0.1/live")).toBe(
+      "rtsp://***:***@10.0.0.1/live",
+    );
+    expect(
+      redactStreamUrl("http://10.0.0.1/snap?user=admin&password=secret&ch=1"),
+    ).toBe("http://10.0.0.1/snap?user=*&password=*&ch=1");
+    expect(redactStreamUrl("http://10.0.0.1:8080/api?email=a@b.com")).toBe(
+      "http://10.0.0.1:8080/api?email=a@b.com",
+    );
+    expect(redactStreamUrl("http://10.0.0.1:8080/users/a@b.com")).toBe(
+      "http://10.0.0.1:8080/users/a@b.com",
+    );
   });
 
   it("ranks anomalies above healthy checks and marks missing telemetry unavailable", () => {

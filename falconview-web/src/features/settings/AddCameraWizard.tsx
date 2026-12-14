@@ -66,6 +66,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
   const [reolinkHost, setReolinkHost] = useState("");
   const [reolinkUser, setReolinkUser] = useState("");
   const [reolinkPass, setReolinkPass] = useState("");
+  const [reolinkDetecting, setReolinkDetecting] = useState(false);
   const [reolinkNote, setReolinkNote] = useState<string | null>(null);
 
   const [slug, setSlug] = useState("");
@@ -104,7 +105,15 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
   };
 
   const runReolinkDetect = async () => {
-    if (!reolinkHost.trim() || !reolinkUser.trim() || !reolinkPass) return;
+    if (
+      reolinkDetecting ||
+      !reolinkHost.trim() ||
+      !reolinkUser.trim() ||
+      !reolinkPass
+    ) {
+      return;
+    }
+    setReolinkDetecting(true);
     try {
       const res = await apiClient.get<{
         recommended_protocol?: string;
@@ -121,6 +130,8 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
       );
     } catch {
       setReolinkNote(t("cameras.wizard.reolinkFailed"));
+    } finally {
+      setReolinkDetecting(false);
     }
   };
 
@@ -397,7 +408,11 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
                 value={reolinkPass}
                 onChange={(e) => setReolinkPass(e.target.value)}
               />
-              <button type="submit" className={controls.button}>
+              <button
+                type="submit"
+                className={controls.button}
+                disabled={reolinkDetecting}
+              >
                 {t("cameras.wizard.reolinkDetectBtn")}
               </button>
             </form>

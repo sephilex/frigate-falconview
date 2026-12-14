@@ -398,6 +398,7 @@
     "savedOnly": "YAML saved to config.yml",
     "savedRestart": "YAML saved and FalconView is restarting",
     "validationError": "YAML validation failed",
+    "loadFailed": "Could not load config.yml. Try again.",
     "lineColumn": "Line"
   }
 }

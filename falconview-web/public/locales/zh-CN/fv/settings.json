@@ -398,6 +398,7 @@
     "savedOnly": "YAML 配置已写入 config.yml",
     "savedRestart": "YAML 已保存，FalconView 正在重启",
     "validationError": "YAML 校验失败",
+    "loadFailed": "无法加载 config.yml，请重试。",
     "lineColumn": "行号"
   }
 }

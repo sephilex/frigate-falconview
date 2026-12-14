@@ -109,6 +109,11 @@
   white-space: nowrap;
 }
 
+.namePill,
+.errorPill {
+  z-index: 2;
+}
+
 .statusPill,
 .errorPill {
   inset-block-start: auto;

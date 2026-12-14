@@ -249,15 +249,22 @@ describe("Zero-YAML Settings effect classification & batching", () => {
         previousValue: MASKED_CREDENTIAL_PLACEHOLDER,
         nextValue: MASKED_CREDENTIAL_PLACEHOLDER,
       },
+      {
+        path: "cameras.front_door.friendly_name",
+        previousValue: "Front door",
+        nextValue: MASKED_CREDENTIAL_PLACEHOLDER,
+      },
     ]);
 
-    expect(batches).toHaveLength(3);
+    expect(batches).toHaveLength(4);
     expect(batches[0].requires_restart).toBe(0);
     expect(batches[0].update_topic).toBe("config/logger");
     expect(batches[1].requires_restart).toBe(0);
     expect(batches[1].update_topic).toBe("config/database/pool");
     expect(batches[2].requires_restart).toBe(1);
     expect(batches[2].update_topic).toBeUndefined();
+    expect(batches[3].requires_restart).toBe(0);
+    expect(batches[3].paths).toEqual(["cameras.front_door.friendly_name"]);
   });
 
   it("summarizes heaviest effect tier for both camera and global reconnect items", () => {

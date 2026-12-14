@@ -288,11 +288,34 @@ export function extractPrimaryGpuNpuLoad(stats: FrigateStats | undefined): {
   return null;
 }
 
-/** Masks user:pass credentials inside stream URLs before rendering or copying. */
-export function redactStreamUrl(url: string): string {
-  return url.replace(
-    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@\s]+)@/g,
-    "$1***:***@",
+const STREAM_USERINFO_SCHEMES =
+  /^(?:rtsp|rtsps|rtmp|rtmps|rtspu|ffmpeg|mqtt|mqtts|postgres|postgresql|smtp|smtps):\/\/$/i;
+
+/** Masks user:pass credentials inside stream URLs and query strings before rendering or downloading. */
+export function redactStreamUrl(line: string): string {
+  const maskedUrls = line.replace(
+    /([a-zA-Z][a-zA-Z0-9+.-]{0,15}:\/\/)([^\s"'<>]+)/g,
+    (full, scheme: string, rest: string) => {
+      const qIdx = rest.search(/[?#]/);
+      const beforeQuery = qIdx === -1 ? rest : rest.slice(0, qIdx);
+      const afterQuery = qIdx === -1 ? "" : rest.slice(qIdx);
+      const lastAt = beforeQuery.lastIndexOf("@");
+      if (lastAt <= 0) return full;
+
+      const userInfo = beforeQuery.slice(0, lastAt);
+      const hostAndPath = beforeQuery.slice(lastAt + 1);
+      const canRedactWithSlash =
+        /^[a-zA-Z0-9_.-]+:/.test(userInfo) &&
+        STREAM_USERINFO_SCHEMES.test(scheme);
+      if (!userInfo.includes("/") || canRedactWithSlash) {
+        return `${scheme}***:***@${hostAndPath}${afterQuery}`;
+      }
+      return full;
+    },
+  );
+  return maskedUrls.replace(
+    /\b(user)=[a-zA-Z0-9_.-]+&(password)=[^\s&"'<>]+/gi,
+    "$1=*&$2=*",
   );
 }
 

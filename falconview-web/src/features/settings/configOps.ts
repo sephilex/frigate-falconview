@@ -89,7 +89,13 @@ export function filterEffectivePatches(
   patches: readonly PendingPatch[],
 ): PendingPatch[] {
   return patches.filter((patch) => {
-    if (isRedactedCredentialValue(patch.nextValue)) return false;
+    if (patch.nextValue === REDACTED_CREDENTIAL_SENTINEL) return false;
+    if (
+      patch.nextValue === MASKED_CREDENTIAL_PLACEHOLDER &&
+      isRedactedCredentialValue(patch.previousValue)
+    ) {
+      return false;
+    }
     if (valuesEqual(patch.previousValue, patch.nextValue)) return false;
     return true;
   });

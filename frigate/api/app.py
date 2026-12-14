@@ -48,6 +48,7 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateEnum,
     CameraConfigUpdateTopic,
 )
+from frigate.config.env import substitute_frigate_vars
 from frigate.const import REDACTED_CREDENTIAL_SENTINEL
 from frigate.db.url import (
     has_redacted_password,
@@ -859,16 +860,86 @@ def _has_masked_camera_credentials(path: str) -> bool:
     return "://*:*@" in path or "user=*&password=*" in path
 
 
-def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> None:
-    """Substitute incoming `*:*` masked credentials with the in-memory ones.
+def _raw_camera_input_paths(raw_config: str) -> dict[str, list[str | None]] | None:
+    """Return each camera's raw ffmpeg input paths from YAML before substitution.
+
+    Returns None when raw_config cannot be parsed as YAML.
+    """
+    try:
+        data = ruamel.yaml.YAML(typ="safe", pure=True).load(raw_config)
+    except ruamel.yaml.YAMLError:
+        return None
+
+    if not isinstance(data, dict):
+        return {}
+
+    cameras = data.get("cameras")
+    if not isinstance(cameras, dict):
+        return {}
+
+    result: dict[str, list[str | None]] = {}
+    for camera_name, camera_cfg in cameras.items():
+        if not isinstance(camera_name, str) or not isinstance(camera_cfg, dict):
+            continue
+        ffmpeg_cfg = camera_cfg.get("ffmpeg")
+        if not isinstance(ffmpeg_cfg, dict):
+            continue
+        inputs = ffmpeg_cfg.get("inputs")
+        if not isinstance(inputs, list):
+            continue
+        result[camera_name] = [
+            inp.get("path")
+            if isinstance(inp, dict) and isinstance(inp.get("path"), str)
+            else None
+            for inp in inputs
+        ]
+    return result
+
+
+def _resolve_camera_path_for_yaml(
+    raw_paths: list[str | None] | None,
+    matched_index: int,
+    expanded_path: str,
+) -> str:
+    """Preserve `{FRIGATE_*}` templates when restoring a camera input path to YAML."""
+    if not raw_paths:
+        return expanded_path
+
+    candidates: list[str | None] = []
+    if 0 <= matched_index < len(raw_paths):
+        candidates.append(raw_paths[matched_index])
+    candidates.extend(
+        path for idx, path in enumerate(raw_paths) if idx != matched_index
+    )
+    for candidate in candidates:
+        if not isinstance(candidate, str) or "{FRIGATE_" not in candidate:
+            continue
+        try:
+            if substitute_frigate_vars(candidate) == expanded_path:
+                return candidate
+        except (KeyError, ValueError):
+            continue
+
+    return expanded_path
+
+
+def _restore_masked_camera_paths(
+    config_data: dict,
+    config: FrigateConfig,
+    raw_camera_paths: dict[str, list[str | None]] | None = None,
+) -> None:
+    """Substitute incoming `*:*` masked credentials with the saved ones.
 
     The /config response masks ffmpeg input credentials, so the settings UI
     sends the masked path back when sibling fields (e.g. hwaccel_args) are
-    edited.  Matches by masked path content (preferring the current index on
-    ties) so deleting or reordering inputs never swaps credentials between
-    streams, and raises MaskedCameraPathError if an unresolved masked URL
-    would otherwise be written into YAML (for example when cloning a camera).
-    Mutates `config_data` in place.
+    edited. Unique masked paths match by masked content (preferring the
+    current index on ties). Duplicate masked paths match by `(masked_path,
+    roles)` and require unchanged positions when roles are also identical.
+    When `raw_camera_paths` is provided (file-backed config_set), any
+    `{FRIGATE_*}` placeholder template in YAML that expands to the matched
+    in-memory path is preserved rather than writing resolved secrets to disk.
+    Raises MaskedCameraPathError if an unresolved masked URL would otherwise be
+    written, and mutates `config_data` in place.
     """
     cameras = config_data.get("cameras")
     if not isinstance(cameras, dict):
@@ -962,7 +1033,15 @@ def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> No
                     "Enter the stream credentials again when changing or cloning a masked camera path"
                 )
 
-            input_obj["path"] = existing_paths[matched_index]
+            input_obj["path"] = (
+                _resolve_camera_path_for_yaml(
+                    raw_camera_paths.get(camera_name),
+                    matched_index,
+                    existing_paths[matched_index],
+                )
+                if raw_camera_paths is not None
+                else existing_paths[matched_index]
+            )
             used_indices.add(matched_index)
 
 
@@ -1193,7 +1272,9 @@ def config_set(request: Request, body: AppConfigSetBody):
                 elif body.config_data:
                     try:
                         _restore_masked_camera_paths(
-                            body.config_data, request.app.frigate_config
+                            body.config_data,
+                            request.app.frigate_config,
+                            raw_camera_paths=_raw_camera_input_paths(old_raw_config),
                         )
                     except MaskedCameraPathError:
                         logger.warning(

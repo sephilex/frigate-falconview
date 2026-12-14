@@ -523,16 +523,17 @@ class TestMaskedCameraPathRestoration(BaseTestHttp):
             },
         }
 
-    def _create_app(self):
+    def _create_app(self, raw_cfg: dict | None = None):
         from fastapi import Request
 
         from frigate.api.auth import get_allowed_cameras_for_filter, get_current_user
         from frigate.api.fastapi_app import create_fastapi_app
 
+        cfg_dict = raw_cfg or self.multi_input_config
         mock_publisher = Mock(spec=CameraConfigUpdatePublisher)
         mock_publisher.publisher = MagicMock()
         app = create_fastapi_app(
-            FrigateConfig(**self.multi_input_config),
+            FrigateConfig(**cfg_dict),
             self.db,
             None,
             None,
@@ -549,7 +550,7 @@ class TestMaskedCameraPathRestoration(BaseTestHttp):
             return {"username": "admin", "role": "admin"}
 
         async def mock_get_allowed_cameras_for_filter(request: Request):
-            return list(self.multi_input_config["cameras"].keys())
+            return list(cfg_dict["cameras"].keys())
 
         app.dependency_overrides[get_current_user] = mock_get_current_user
         app.dependency_overrides[get_allowed_cameras_for_filter] = (
@@ -1005,6 +1006,157 @@ class TestMaskedCameraPathRestoration(BaseTestHttp):
 
             with open(config_path) as f:
                 self.assertEqual(f.read(), initial_raw)
+        finally:
+            os.unlink(config_path)
+
+    @patch("frigate.api.app.find_config_file")
+    def test_preserves_env_var_template_in_masked_camera_path(self, mock_find_config):
+        raw_cfg = {
+            **self.multi_input_config,
+            "cameras": {
+                "front_door": {
+                    "ffmpeg": {
+                        "inputs": [
+                            {
+                                "path": "rtsp://{FRIGATE_TEST_RTSP_USER}:{FRIGATE_TEST_RTSP_PASS}@10.0.0.50:554/stream",
+                                "roles": ["detect"],
+                            }
+                        ]
+                    },
+                    "detect": {"height": 720, "width": 1280, "fps": 5},
+                }
+            },
+        }
+        config_path = self._write_custom_config_file(raw_cfg)
+        mock_find_config.return_value = config_path
+
+        try:
+            with patch.dict(
+                "frigate.config.env.FRIGATE_ENV_VARS",
+                {
+                    "FRIGATE_TEST_RTSP_USER": "envuser",
+                    "FRIGATE_TEST_RTSP_PASS": "envsecret",
+                },
+            ):
+                app = self._create_app(raw_cfg)
+                with AuthTestClient(app) as client:
+                    resp = client.put(
+                        "/config/set",
+                        json={
+                            "config_data": {
+                                "cameras": {
+                                    "front_door": {
+                                        "ffmpeg": {
+                                            "hwaccel_args": "preset-vaapi",
+                                            "inputs": [
+                                                {
+                                                    "path": "rtsp://*:*@10.0.0.50:554/stream",
+                                                    "roles": ["detect"],
+                                                }
+                                            ],
+                                        }
+                                    }
+                                }
+                            },
+                            "requires_restart": 0,
+                            "update_topic": "config/cameras/front_door/ffmpeg",
+                        },
+                    )
+                    self.assertEqual(resp.status_code, 200, resp.text)
+                    self.assertEqual(
+                        app.frigate_config.cameras["front_door"].ffmpeg.inputs[0].path,
+                        "rtsp://envuser:envsecret@10.0.0.50:554/stream",
+                    )
+
+            with open(config_path) as f:
+                saved_raw = f.read()
+            self.assertIn("{FRIGATE_TEST_RTSP_USER}", saved_raw)
+            self.assertIn("{FRIGATE_TEST_RTSP_PASS}", saved_raw)
+            self.assertNotIn("envsecret", saved_raw)
+        finally:
+            os.unlink(config_path)
+
+    @patch("frigate.api.app.find_config_file")
+    def test_duplicate_masked_paths_with_empty_roles_same_positions_succeeds(
+        self, mock_find_config
+    ):
+        raw_cfg = {
+            **self.multi_input_config,
+            "cameras": {
+                "front_door": {
+                    "ffmpeg": {
+                        "inputs": [
+                            {
+                                "path": "rtsp://alice:p1@10.0.0.10:554/stream",
+                                "roles": [],
+                            },
+                            {
+                                "path": "rtsp://bob:p2@10.0.0.10:554/stream",
+                                "roles": [],
+                            },
+                            {
+                                "path": "rtsp://cam:p3@10.0.0.10:554/aux",
+                                "roles": ["detect"],
+                            },
+                        ]
+                    },
+                    "detect": {"height": 720, "width": 1280, "fps": 5},
+                }
+            },
+        }
+        config_path = self._write_custom_config_file(raw_cfg)
+        mock_find_config.return_value = config_path
+
+        try:
+            app = self._create_app(raw_cfg)
+            with AuthTestClient(app) as client:
+                resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
+                            "cameras": {
+                                "front_door": {
+                                    "ffmpeg": {
+                                        "inputs": [
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/stream",
+                                                "roles": [],
+                                                "input_args": [
+                                                    "-rtsp_transport",
+                                                    "tcp",
+                                                ],
+                                            },
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/stream",
+                                                "roles": [],
+                                            },
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/aux",
+                                                "roles": ["detect"],
+                                            },
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "requires_restart": 0,
+                        "update_topic": "config/cameras/front_door/ffmpeg",
+                    },
+                )
+                self.assertEqual(resp.status_code, 200, resp.text)
+
+            with open(config_path) as f:
+                saved = ruamel.yaml.YAML(typ="safe").load(f)
+            inputs = saved["cameras"]["front_door"]["ffmpeg"]["inputs"]
+            self.assertEqual(
+                [i["path"] for i in inputs],
+                [
+                    "rtsp://alice:p1@10.0.0.10:554/stream",
+                    "rtsp://bob:p2@10.0.0.10:554/stream",
+                    "rtsp://cam:p3@10.0.0.10:554/aux",
+                ],
+            )
+            self.assertEqual(inputs[0]["input_args"], ["-rtsp_transport", "tcp"])
         finally:
             os.unlink(config_path)
 
