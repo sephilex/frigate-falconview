@@ -1,13 +1,21 @@
-/* Single column, complete at 390px (DESIGN.md section 7.7). */
+/* Single column, complete at 390px and desktop (DESIGN.md sections 7.7 and 7.8). */
 
 .page {
   display: grid;
-  gap: var(--space-5);
+  gap: var(--space-4);
   align-content: start;
-  inline-size: min(560px, 100%);
+  inline-size: min(920px, 100%);
   min-block-size: 100dvh;
   margin-inline: auto;
-  padding: var(--space-8) var(--space-4);
+  padding: var(--space-6) var(--space-4) var(--space-8);
+}
+
+.topRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
 }
 
 .header {
@@ -20,36 +28,120 @@
   border-radius: 8px;
 }
 
-.note {
+.actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.note,
+.savedBanner,
+.errorBanner {
+  display: flex;
+  align-items: flex-start;
   gap: var(--space-3);
-  padding: var(--space-4);
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
-  background: var(--status-danger-soft);
-  color: var(--status-danger-text);
   border: 1px solid var(--border-hairline);
 }
 
-.note > svg {
+.note {
+  background: var(--status-attention-soft);
+  color: var(--status-attention-text);
+}
+
+.savedBanner {
+  background: var(--status-ok-soft);
+  color: var(--status-ok-text);
+}
+
+.errorBanner {
+  background: var(--status-danger-soft);
+  color: var(--status-danger-text);
+}
+
+.note > svg,
+.savedBanner > svg,
+.errorBanner > svg {
   flex: none;
   margin-block-start: 2px;
 }
 
 .note p + p {
-  margin-block-start: var(--space-2);
+  margin-block-start: var(--space-1);
 }
 
 .strong {
   font-weight: 600;
 }
 
-.action {
-  justify-self: start;
-  min-block-size: var(--ctl-h-lg);
+.savedBody {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.errorPre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.yamlFrame {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-control);
+  background: var(--surface-1);
+  overflow: hidden;
+}
+
+.yamlGutter {
+  padding: var(--space-3) var(--space-2);
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  text-align: end;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  user-select: none;
+  border-inline-end: 1px solid var(--border-hairline);
+}
+
+.yamlInput {
+  border: 0;
+  padding: var(--space-3);
+  min-block-size: min(56dvh, 520px);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 20px;
+  resize: vertical;
+}
+
+@media (pointer: coarse) {
+  .yamlInput {
+    font-size: 16px;
+    line-height: 24px;
+  }
+
+  .yamlGutter {
+    line-height: 24px;
+  }
 }
 
 @media (max-width: 479.98px) {
-  .action {
-    justify-self: stretch;
+  .actions {
+    inline-size: 100%;
+  }
+
+  .actions > button {
+    flex: 1 1 auto;
   }
 }

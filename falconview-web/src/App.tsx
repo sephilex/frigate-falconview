@@ -40,8 +40,9 @@ import { applyViewport, isPhoneScreen } from "@/shell/viewport";
 import { watchSystemScheme } from "@/state/theme";
 import { useUiStore } from "@/state/uiStore";
 
-// The probe pulls in the player kernel, so it loads on demand
+// The probe and standalone login page load on demand
 const ProbePage = lazy(() => import("@/features/probe/ProbePage"));
+const LoginPage = lazy(() => import("@/pages/LoginPage"));
 
 const ADMIN_AREAS = Object.keys(ADMIN_SECTIONS) as AdminArea[];
 
@@ -119,11 +120,34 @@ export default function App() {
 
   return (
     <SWRConfig value={SWR_OPTIONS}>
-      <AuthProvider>
-        <BrowserRouter basename={getRouterBasename()}>
-          <AppRoutes />
-        </BrowserRouter>
-      </AuthProvider>
+      <BrowserRouter basename={getRouterBasename()}>
+        <Routes>
+          <Route
+            path="login"
+            element={
+              <Suspense fallback={null}>
+                <LoginPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="login.html"
+            element={
+              <Suspense fallback={null}>
+                <LoginPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="*"
+            element={
+              <AuthProvider>
+                <AppRoutes />
+              </AuthProvider>
+            }
+          />
+        </Routes>
+      </BrowserRouter>
     </SWRConfig>
   );
 }

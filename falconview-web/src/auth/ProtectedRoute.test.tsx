@@ -136,7 +136,7 @@ describe("useAuth and ProtectedRoute", () => {
     expect(seen).toBeDefined();
     expect(document.querySelector('[role="status"]')).not.toBeNull();
     expect(assign).toHaveBeenCalledTimes(1);
-    expect(assign).toHaveBeenCalledWith("/login");
+    expect(assign).toHaveBeenCalledWith("/fv/login");
   });
 
   it("shows a retry when the server cannot be reached", async () => {

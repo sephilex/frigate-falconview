@@ -38,11 +38,38 @@ function sharedLocales(): Plugin {
   };
 }
 
+function loginDevEntry(): Plugin {
+  return {
+    name: "fv-login-dev-entry",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const rawUrl = req.url ?? "";
+        const qIndex = rawUrl.indexOf("?");
+        const pathname = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+        if (pathname === "/fv/login") {
+          const query = qIndex === -1 ? "" : rawUrl.slice(qIndex);
+          req.url = `/fv/login.html${query}`;
+        }
+        next();
+      });
+    },
+  };
+}
+
 // https://vitejs.dev/config/
 export default defineConfig({
   // The production base is passed on the command line
   // (--base=/BASE_PATH/fv/) and rewritten by nginx at request time.
   base: "/fv/",
+  build: {
+    rollupOptions: {
+      input: {
+        main: path.resolve(rootDir, "index.html"),
+        login: path.resolve(rootDir, "login.html"),
+      },
+    },
+  },
   server: {
     proxy: {
       "/api": {
@@ -72,7 +99,11 @@ export default defineConfig({
         : {}),
     },
   },
-  plugins: [react(), ...(useLocalesProxy ? [] : [sharedLocales()])],
+  plugins: [
+    react(),
+    loginDevEntry(),
+    ...(useLocalesProxy ? [] : [sharedLocales()]),
+  ],
   resolve: {
     alias: {
       "@": path.resolve(rootDir, "./src"),

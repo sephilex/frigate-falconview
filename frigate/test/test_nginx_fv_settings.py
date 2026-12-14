@@ -87,6 +87,8 @@ class TestNginxFvSettings(unittest.TestCase):
         )
         self.assertIn('map "$fv_ui_pref:$uri" $fv_redirect_target', template)
         self.assertIn('"fv:/" "/";', template)
+        self.assertIn('"fv:/login" "/login";', template)
+        self.assertIn('"fv:/login.html" "/login";', template)
         self.assertIn('"fv:/review" "/review";', template)
         self.assertIn('"fv:/explore" "/explore";', template)
 
@@ -104,7 +106,7 @@ class TestNginxFvSettings(unittest.TestCase):
         self.assertIn("location ^~ /fv/fonts/ {", conf)
         self.assertIn("location ^~ /fv/locales/ {", conf)
         self.assertIn("location = /fv/site.webmanifest {", conf)
-        self.assertIn("try_files $uri /fv/index.html;", conf)
+        self.assertIn("try_files $uri $uri.html /fv/index.html;", conf)
         self.assertIn("sub_filter 'return\"/BASE_PATH/fv/\"'", conf)
         self.assertIn(
             "return 302 $http_x_ingress_path/fv$fv_redirect_target$is_args$args;",

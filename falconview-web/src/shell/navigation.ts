@@ -80,18 +80,6 @@ export const ADMIN_SECTIONS: Readonly<Record<AdminArea, readonly string[]>> = {
   ],
 };
 
-/** Milestone that delivers each area (07 section 2), shown on placeholders. */
-export const AREA_MILESTONES: Readonly<Record<string, string>> = {
-  live: "F2",
-  review: "F3",
-  search: "F3",
-  exports: "F3",
-  library: "F3",
-  alerts: "F4",
-  system: "F5",
-  settings: "F5",
-};
-
 export function isAdminArea(value: string): value is AdminArea {
   return value in ADMIN_SECTIONS;
 }

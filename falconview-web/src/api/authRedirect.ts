@@ -20,9 +20,9 @@ export function setRedirectingToLogin(value: boolean): void {
   redirectingToLogin = value;
 }
 
-/** Login page URL shared with the classic UI, for example "/login". */
+/** FalconView login page URL, for example "/fv/login". */
 export function getLoginUrl(): string {
-  return `${getBasePath()}login`;
+  return `${getBasePath()}fv/login`;
 }
 
 /**
@@ -41,4 +41,49 @@ export function redirectToLogin(
 /** Clears the guard between tests. */
 export function resetAuthRedirectForTest(): void {
   redirectingToLogin = false;
+}
+
+/**
+ * Resolves a safe same-origin post-login path within FalconView (`/fv/`),
+ * rejecting open redirects, backslash tricks, control characters, and loops
+ * back to the login page.
+ */
+export function resolvePostLoginUrl(
+  search: string,
+  basePath: string = getBasePath(),
+  origin: string = window.location.origin,
+): string {
+  const fallback = `${basePath}fv/`;
+  const rawNext = new URLSearchParams(search).get("next");
+  if (!rawNext) return fallback;
+  if (!rawNext.startsWith("/") || rawNext.startsWith("//")) return fallback;
+  if (rawNext.includes("\\")) return fallback;
+  const hasControlChar = Array.from(rawNext).some((ch) => {
+    const code = ch.charCodeAt(0);
+    return code <= 0x1f || code === 0x7f;
+  });
+  if (hasControlChar) return fallback;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawNext, origin);
+  } catch {
+    return fallback;
+  }
+
+  if (parsed.origin !== origin) return fallback;
+
+  const fvBase = `${basePath}fv`;
+  const inFvScope =
+    parsed.pathname === fvBase || parsed.pathname.startsWith(`${fvBase}/`);
+  if (!inFvScope) return fallback;
+
+  if (
+    parsed.pathname === `${fvBase}/login` ||
+    parsed.pathname === `${fvBase}/login.html`
+  ) {
+    return fallback;
+  }
+
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`;
 }

@@ -38,7 +38,7 @@ describe("login redirect guard", () => {
     const results = [1, 2, 3, 4].map(() => redirectToLogin(nav));
     expect(results).toEqual([true, false, false, false]);
     expect(nav.assign).toHaveBeenCalledTimes(1);
-    expect(nav.assign).toHaveBeenCalledWith("/api/hassio_ingress/abc/login");
+    expect(nav.assign).toHaveBeenCalledWith("/api/hassio_ingress/abc/fv/login");
     expect(isRedirectingToLogin()).toBe(true);
   });
 
@@ -47,7 +47,7 @@ describe("login redirect guard", () => {
     expect(isRedirectingToLogin()).toBe(true);
     resetAuthRedirectForTest();
     expect(isRedirectingToLogin()).toBe(false);
-    expect(getLoginUrl()).toBe("/login");
+    expect(getLoginUrl()).toBe("/fv/login");
   });
 
   it("redirects concurrent SWR 401 errors once and ignores 403", () => {
@@ -61,7 +61,7 @@ describe("login redirect guard", () => {
 
     for (let i = 0; i < 5; i++) handleSwrError(httpError(401));
     expect(assign).toHaveBeenCalledTimes(1);
-    expect(assign).toHaveBeenCalledWith("/login");
+    expect(assign).toHaveBeenCalledWith("/fv/login");
   });
 });
 

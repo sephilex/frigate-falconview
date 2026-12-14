@@ -198,12 +198,41 @@
   "safeMode": {
     "title": "Safe mode",
     "lead": "The config file has errors, so FalconView started in safe mode.",
-    "body": "Live view, recording and detection are stopped. Opening the classic config repair view.",
-    "open": "Open the config repair view"
+    "body": "Live view, recording and detection are stopped. Fix the YAML below, save it, then restart FalconView.",
+    "revert": "Reload from disk",
+    "saveOnly": "Save only",
+    "saveRestart": "Save & restart",
+    "saving": "Saving",
+    "savedOnly": "Saved to config.yml. Fix any remaining errors and restart when ready.",
+    "restarting": "Saved config.yml and started restart. Wait a moment, then reload FalconView.",
+    "reloadApp": "Reload FalconView",
+    "loadFailed": "Could not load config.yml. Try again.",
+    "adminRequired": "Only admins can read and repair config.yml in safe mode.",
+    "validationError": "YAML validation failed.",
+    "editorLabel": "config.yml editor"
+  },
+  "login": {
+    "title": "Sign in",
+    "username": "Username",
+    "password": "Password",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password",
+    "submit": "Sign in",
+    "signingIn": "Signing in",
+    "firstTimeTitle": "First time signing in?",
+    "firstTimeNote": "Find the initial admin password in the FalconView server startup logs.",
+    "firstTimeDocs": "Read authentication onboarding guide",
+    "openApp": "Open FalconView",
+    "errors": {
+      "usernameRequired": "Enter your username.",
+      "passwordRequired": "Enter your password.",
+      "invalidCredentials": "Incorrect username or password. Repeated attempts may be rate-limited.",
+      "rateLimited": "Too many failed sign-in attempts. Wait a moment before trying again.",
+      "authDisabled": "Authentication is disabled on this server.",
+      "unreachable": "Could not reach the server. Check your connection and try again."
+    }
   },
   "live": {
-    "intro_one": "{{count}} camera. The full live wall arrives in a later milestone.",
-    "intro_other": "{{count}} cameras. The full live wall arrives in a later milestone.",
     "listLabel": "Cameras",
     "empty": {
       "title": "No cameras yet",
@@ -216,23 +245,6 @@
     "detail": "Camera detail",
     "snapshotAlt": "Latest snapshot of {{camera}}"
   },
-  "placeholder": {
-    "comingIn": "{{page}} arrives in milestone {{milestone}}. Until then the classic UI shows it.",
-    "review": {
-      "title": "Alerts and detections"
-    },
-    "search": {
-      "title": "Search and cross camera tracking"
-    },
-    "exports": {
-      "title": "Exports and cases"
-    },
-    "params": {
-      "id": "Review item",
-      "event": "Tracked object",
-      "query": "Query"
-    }
-  },
   "unauthorized": {
     "title": "No access",
     "heading": "You don't have access to this page",
@@ -240,7 +252,7 @@
     "back": "Back to Live"
   },
   "notFound": {
-    "title": "Page not available",
-    "body": "{{path}} is not part of FalconView yet."
+    "title": "Page not found",
+    "body": "The page {{path}} could not be found."
   }
 }

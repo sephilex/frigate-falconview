@@ -196,11 +196,41 @@
   "safeMode": {
     "title": "安全模式",
     "lead": "配置文件有错误，FalconView 以安全模式启动。",
-    "body": "直播、录像与检测已停止。正在转接至经典版配置修复界面。",
-    "open": "进入配置修复界面"
+    "body": "直播、录像与检测已停止。请在下方修复 YAML 并保存，随后重启 FalconView。",
+    "revert": "从磁盘重新加载",
+    "saveOnly": "仅保存",
+    "saveRestart": "保存并重启",
+    "saving": "正在保存",
+    "savedOnly": "已保存至 config.yml。确认无误后点击保存并重启。",
+    "restarting": "已保存 config.yml 并触发重启。请稍候再刷新进入 FalconView。",
+    "reloadApp": "刷新进入 FalconView",
+    "loadFailed": "无法加载 config.yml，请重试。",
+    "adminRequired": "安全模式下仅管理员可读取和修复 config.yml。",
+    "validationError": "YAML 校验失败。",
+    "editorLabel": "config.yml 编辑器"
+  },
+  "login": {
+    "title": "登录 FalconView",
+    "username": "用户名",
+    "password": "密码",
+    "showPassword": "显示密码",
+    "hidePassword": "隐藏密码",
+    "submit": "登录",
+    "signingIn": "登录中",
+    "firstTimeTitle": "首次登录提示",
+    "firstTimeNote": "初始管理员密码请在 FalconView 服务启动日志中查看。",
+    "firstTimeDocs": "查看认证初始化说明",
+    "openApp": "打开 FalconView",
+    "errors": {
+      "usernameRequired": "请填写用户名。",
+      "passwordRequired": "请填写密码。",
+      "invalidCredentials": "用户名或密码不正确。多次失败后需要等待一段时间再试。",
+      "rateLimited": "尝试次数过多，已被暂时限制，请稍后再试。",
+      "authDisabled": "当前服务端未开启登录认证。",
+      "unreachable": "无法连接服务器，请检查网络后重试。"
+    }
   },
   "live": {
-    "intro_other": "共 {{count}} 路摄像头。完整监看墙将在后续里程碑提供。",
     "listLabel": "摄像头",
     "empty": {
       "title": "还没有摄像头",
@@ -213,23 +243,6 @@
     "detail": "单路详情",
     "snapshotAlt": "{{camera}} 的最新快照"
   },
-  "placeholder": {
-    "comingIn": "{{page}}将在里程碑 {{milestone}} 提供，在此之前可在经典版中查看。",
-    "review": {
-      "title": "告警与检测"
-    },
-    "search": {
-      "title": "搜索与跨镜追踪"
-    },
-    "exports": {
-      "title": "导出与合集"
-    },
-    "params": {
-      "id": "审核条目",
-      "event": "追踪对象",
-      "query": "查询"
-    }
-  },
   "unauthorized": {
     "title": "没有权限",
     "heading": "你没有权限查看这个页面",
@@ -237,7 +250,7 @@
     "back": "返回实时"
   },
   "notFound": {
-    "title": "页面尚未提供",
-    "body": "{{path}} 还不属于 FalconView。"
+    "title": "找不到页面",
+    "body": "找不到页面 {{path}}。"
   }
 }

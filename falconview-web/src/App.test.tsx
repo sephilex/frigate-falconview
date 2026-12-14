@@ -203,7 +203,7 @@ describe("route guards", () => {
       config: { status: 401, data: { message: "unauthorized" } },
     });
     expect(assign).toHaveBeenCalledTimes(1);
-    expect(assign).toHaveBeenCalledWith("/login");
+    expect(assign).toHaveBeenCalledWith("/fv/login");
     expect(container.querySelector("nav")).toBeNull();
     expect(FakeWebSocket.instances).toHaveLength(0);
     expect(container.querySelector('[role="status"]')).not.toBeNull();
@@ -216,6 +216,19 @@ describe("route guards", () => {
     });
     expect(assign).not.toHaveBeenCalled();
     expect(navIds(container)).toContain("system");
+  });
+  it("renders standalone login page on /fv/login without profile, config, or WebSocket", async () => {
+    const { container } = await renderApp("admin", "/fv/login", {
+      "auth/first_time_login": {
+        status: 200,
+        data: { admin_first_time_login: false },
+      },
+    });
+    expect(byTestId(container, "login-page")).not.toBeNull();
+    expect(container.querySelector("nav")).toBeNull();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(api.calls("GET", "profile")).toHaveLength(0);
+    expect(api.calls("GET", "config")).toHaveLength(0);
   });
 });
 
@@ -254,27 +267,81 @@ describe("legacy links", () => {
   });
 });
 
+async function typeTextarea(textarea: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    "value",
+  )!.set!;
+  await act(async () => {
+    setter.call(textarea, value);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await flush(2);
+}
+
 describe("safe mode", () => {
-  it("hands off to the classic config editor without shell or WebSocket", async () => {
+  it("renders native YAML recovery editor without shell, WebSocket, or admin polling", async () => {
     window.baseUrl = "/api/hassio_ingress/tok/";
+    let saveAttempt = 0;
+    let savedConfigPayload: unknown = null;
+    let savedSaveOption: unknown = null;
+    let savedContentType: unknown = null;
+
     const { container } = await renderApp(
       "admin",
       "/api/hassio_ingress/tok/fv/",
       {
         config: { status: 200, data: { safe_mode: true, cameras: {} } },
+        "config/raw": { status: 200, data: "mqtt:\n  enabled: false\n" },
+        "POST config/save": (reqConfig) => {
+          saveAttempt += 1;
+          savedConfigPayload = reqConfig.data;
+          savedSaveOption = reqConfig.params?.save_option;
+          savedContentType = reqConfig.headers.get("Content-Type");
+          if (saveAttempt === 1) {
+            return {
+              status: 400,
+              data: { success: false, message: "Line 2: invalid port" },
+            };
+          }
+          return { status: 200, data: { success: true } };
+        },
       },
     );
-    expect(replace).toHaveBeenCalledWith("/api/hassio_ingress/tok/config");
+
+    expect(replace).not.toHaveBeenCalled();
     expect(byTestId(container, "safe-mode")).not.toBeNull();
     expect(container.querySelector("nav")).toBeNull();
     expect(container.querySelector("[data-nav]")).toBeNull();
     expect(FakeWebSocket.instances).toHaveLength(0);
     expect(adminRequests()).toEqual([]);
-    const manual = byRoleName(container, "a", "Open the config repair view");
-    expect(manual?.getAttribute("href")).toBe("/api/hassio_ingress/tok/config");
-    // safe mode keeps the phone width usable
+    expect(
+      byRoleName(container, "button", "Open in classic UI"),
+    ).not.toBeNull();
+
     const meta = document.querySelector('meta[name="viewport"]');
     if (meta) expect(meta.getAttribute("content")).toContain("device-width");
+
+    const editor = byTestId<HTMLTextAreaElement>(container, "safe-mode-yaml")!;
+    expect(editor.value).toBe("mqtt:\n  enabled: false\n");
+
+    await typeTextarea(editor, "mqtt:\n  host: mqtt.local\n");
+    await click(byTestId(container, "safe-mode-save-restart"));
+
+    const errorEl = byTestId(container, "safe-mode-error")!;
+    expect(errorEl).not.toBeNull();
+    expect(errorEl.textContent).toContain("Line 2: invalid port");
+    expect(editor.value).toBe("mqtt:\n  host: mqtt.local\n");
+
+    await click(byTestId(container, "safe-mode-save-restart"));
+    expect(savedSaveOption).toBe("restart");
+    expect(savedContentType).toBe("text/plain");
+    expect(savedConfigPayload).toBe("mqtt:\n  host: mqtt.local\n");
+    expect(byTestId(container, "safe-mode-error")).toBeNull();
+    expect(byTestId(container, "safe-mode-saved")).not.toBeNull();
+    expect(byTestId(container, "safe-mode-reload")?.getAttribute("href")).toBe(
+      "/api/hassio_ingress/tok/fv/",
+    );
   });
 });
 
@@ -488,7 +555,7 @@ describe("account menu", () => {
     expect(byRoleName(panel, "button", "Switch to classic UI")).not.toBeNull();
     await click(byTestId(panel, "logout"));
     expect(api.calls("GET", "logout")).toHaveLength(1);
-    expect(assign).toHaveBeenCalledWith("/login");
+    expect(assign).toHaveBeenCalledWith("/fv/login");
   });
 
   it("hides sign out under Home Assistant Ingress", async () => {
