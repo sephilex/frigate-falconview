@@ -193,4 +193,17 @@
   .input {
     font-size: 16px;
   }
+
+  .passwordInput {
+    padding-inline-end: 48px;
+  }
+
+  .eyeButton {
+    inline-size: var(--ctl-h);
+    block-size: var(--ctl-h);
+  }
+
+  .langButton {
+    min-block-size: var(--ctl-h);
+  }
 }

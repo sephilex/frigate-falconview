@@ -17,6 +17,7 @@ import { getBasePath } from "@/api/baseUrl";
 import { apiClient } from "@/api/client";
 import { httpStatus } from "@/api/errors";
 import controls from "@/components/controls.module.css";
+import { Dialog } from "@/components/Dialog";
 import { normalizeRawYaml } from "@/features/settings/rawYaml";
 import { useUiStore } from "@/state/uiStore";
 import { switchToClassic } from "./classicUi";
@@ -33,6 +34,7 @@ export function SafeModeHandoff() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [forbidden, setForbidden] = useState(false);
+  const [revertConfirmOpen, setRevertConfirmOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saveOutcome, setSaveOutcome] = useState<SaveOutcome>(null);
 
@@ -86,9 +88,18 @@ export function SafeModeHandoff() {
         "response" in err &&
         (err as { response?: { data?: { message?: unknown } } }).response?.data
           ?.message;
-      setErrorMsg(
-        responseMsg ? String(responseMsg) : t("safeMode.validationError"),
-      );
+      if (responseMsg) {
+        setErrorMsg(String(responseMsg));
+      } else {
+        const code = httpStatus(err);
+        if (code === 403) {
+          setErrorMsg(t("safeMode.adminRequired"));
+        } else if (code === 400) {
+          setErrorMsg(t("safeMode.validationError"));
+        } else {
+          setErrorMsg(t("safeMode.saveFailed"));
+        }
+      }
     } finally {
       setSaving(false);
     }
@@ -116,7 +127,11 @@ export function SafeModeHandoff() {
             type="button"
             className={controls.button}
             disabled={loading || saving || forbidden}
-            onClick={() => void loadRaw()}
+            data-testid="safe-mode-revert"
+            onClick={() => {
+              if (dirty) setRevertConfirmOpen(true);
+              else void loadRaw();
+            }}
           >
             <Undo2 size={16} strokeWidth={1.75} aria-hidden />
             {t("safeMode.revert")}
@@ -212,6 +227,39 @@ export function SafeModeHandoff() {
           onChange={(e) => setDraftText(e.target.value)}
         />
       </div>
+
+      <Dialog
+        open={revertConfirmOpen}
+        onClose={() => setRevertConfirmOpen(false)}
+        size="confirm"
+        title={t("safeMode.confirmRevertTitle")}
+        footer={
+          <>
+            <button
+              type="button"
+              className={controls.button}
+              data-autofocus
+              data-testid="safe-mode-revert-cancel"
+              onClick={() => setRevertConfirmOpen(false)}
+            >
+              {t("actions.cancel")}
+            </button>
+            <button
+              type="button"
+              className={`${controls.button} ${controls.danger}`}
+              data-testid="safe-mode-revert-confirm"
+              onClick={() => {
+                setRevertConfirmOpen(false);
+                void loadRaw();
+              }}
+            >
+              {t("safeMode.revert")}
+            </button>
+          </>
+        }
+      >
+        <p>{t("safeMode.confirmRevertBody")}</p>
+      </Dialog>
     </main>
   );
 }

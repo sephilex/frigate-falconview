@@ -34,7 +34,19 @@ export function redirectToLogin(
 ): boolean {
   if (redirectingToLogin) return false;
   redirectingToLogin = true;
-  navigation.assign(getLoginUrl());
+  const basePath = getBasePath();
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const safeNext = resolvePostLoginUrl(
+    `?next=${encodeURIComponent(current)}`,
+    basePath,
+    window.location.origin,
+  );
+  const loginUrl = getLoginUrl();
+  const target =
+    safeNext !== `${basePath}fv/` && safeNext !== `${basePath}fv`
+      ? `${loginUrl}?next=${encodeURIComponent(safeNext)}`
+      : loginUrl;
+  navigation.assign(target);
   return true;
 }
 
@@ -74,13 +86,16 @@ export function resolvePostLoginUrl(
   if (parsed.origin !== origin) return fallback;
 
   const fvBase = `${basePath}fv`;
+  const normalizedFvBase = fvBase.toLowerCase().replace(/\/+$/, "");
+  const normalizedPath = parsed.pathname.toLowerCase().replace(/\/+$/, "");
   const inFvScope =
-    parsed.pathname === fvBase || parsed.pathname.startsWith(`${fvBase}/`);
+    normalizedPath === normalizedFvBase ||
+    normalizedPath.startsWith(`${normalizedFvBase}/`);
   if (!inFvScope) return fallback;
 
   if (
-    parsed.pathname === `${fvBase}/login` ||
-    parsed.pathname === `${fvBase}/login.html`
+    normalizedPath === `${normalizedFvBase}/login` ||
+    normalizedPath === `${normalizedFvBase}/login.html`
   ) {
     return fallback;
   }

@@ -927,6 +927,8 @@ def _restore_masked_camera_paths(
     config_data: dict,
     config: FrigateConfig,
     raw_camera_paths: dict[str, list[str | None]] | None = None,
+    *,
+    require_raw_yaml: bool = False,
 ) -> None:
     """Substitute incoming `*:*` masked credentials with the saved ones.
 
@@ -938,8 +940,9 @@ def _restore_masked_camera_paths(
     When `raw_camera_paths` is provided (file-backed config_set), any
     `{FRIGATE_*}` placeholder template in YAML that expands to the matched
     in-memory path is preserved rather than writing resolved secrets to disk.
-    Raises MaskedCameraPathError if an unresolved masked URL would otherwise be
-    written, and mutates `config_data` in place.
+    When `require_raw_yaml` is True, raises MaskedCameraPathError if the raw
+    YAML paths for that camera cannot be read from disk so expanded secrets are
+    never silently written back. Mutates `config_data` in place.
     """
     cameras = config_data.get("cameras")
     if not isinstance(cameras, dict):
@@ -1031,6 +1034,13 @@ def _restore_masked_camera_paths(
             if matched_index is None:
                 raise MaskedCameraPathError(
                     "Enter the stream credentials again when changing or cloning a masked camera path"
+                )
+
+            if require_raw_yaml and (
+                raw_camera_paths is None or camera_name not in raw_camera_paths
+            ):
+                raise MaskedCameraPathError(
+                    "Enter the stream credentials again because the saved camera config could not be read from disk"
                 )
 
             input_obj["path"] = (
@@ -1275,6 +1285,7 @@ def config_set(request: Request, body: AppConfigSetBody):
                             body.config_data,
                             request.app.frigate_config,
                             raw_camera_paths=_raw_camera_input_paths(old_raw_config),
+                            require_raw_yaml=True,
                         )
                     except MaskedCameraPathError:
                         logger.warning(

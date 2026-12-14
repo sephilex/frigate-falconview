@@ -7,7 +7,7 @@
  *  Step 3: Camera slug & display name -> PUT /api/config/set (config/cameras/<c>/add)
  */
 import { Plus, Radio } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
 import { getApiBase } from "@/api/baseUrl";
@@ -67,6 +67,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
   const [reolinkUser, setReolinkUser] = useState("");
   const [reolinkPass, setReolinkPass] = useState("");
   const [reolinkDetecting, setReolinkDetecting] = useState(false);
+  const reolinkDetectingRef = useRef(false);
   const [reolinkNote, setReolinkNote] = useState<string | null>(null);
 
   const [slug, setSlug] = useState("");
@@ -106,13 +107,14 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
 
   const runReolinkDetect = async () => {
     if (
-      reolinkDetecting ||
+      reolinkDetectingRef.current ||
       !reolinkHost.trim() ||
       !reolinkUser.trim() ||
       !reolinkPass
     ) {
       return;
     }
+    reolinkDetectingRef.current = true;
     setReolinkDetecting(true);
     try {
       const res = await apiClient.get<{
@@ -131,6 +133,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
     } catch {
       setReolinkNote(t("cameras.wizard.reolinkFailed"));
     } finally {
+      reolinkDetectingRef.current = false;
       setReolinkDetecting(false);
     }
   };

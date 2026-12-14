@@ -30,6 +30,7 @@ describe("login redirect guard", () => {
   afterEach(() => {
     resetAuthRedirectForTest();
     delete window.baseUrl;
+    window.history.replaceState({}, "", "/");
   });
 
   it("starts the full page login redirect only once", () => {
@@ -62,6 +63,15 @@ describe("login redirect guard", () => {
     for (let i = 0; i < 5; i++) handleSwrError(httpError(401));
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith("/fv/login");
+  });
+
+  it("preserves safe in-app deep link in ?next= on 401 redirect", () => {
+    const nav = { assign: vi.fn(), replace: vi.fn() };
+    window.history.pushState({}, "", "/fv/review?id=42#top");
+    expect(redirectToLogin(nav)).toBe(true);
+    expect(nav.assign).toHaveBeenCalledWith(
+      "/fv/login?next=%2Ffv%2Freview%3Fid%3D42%23top",
+    );
   });
 });
 

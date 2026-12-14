@@ -1160,6 +1160,78 @@ class TestMaskedCameraPathRestoration(BaseTestHttp):
         finally:
             os.unlink(config_path)
 
+    @patch("frigate.api.app.find_config_file")
+    def test_rejects_masked_camera_path_when_raw_yaml_missing_camera(
+        self, mock_find_config
+    ):
+        raw_cfg = {
+            **self.multi_input_config,
+            "cameras": {
+                "front_door": {
+                    "ffmpeg": {
+                        "inputs": [
+                            {
+                                "path": "rtsp://{FRIGATE_TEST_RTSP_USER}:{FRIGATE_TEST_RTSP_PASS}@10.0.0.50:554/stream",
+                                "roles": ["detect"],
+                            }
+                        ]
+                    },
+                    "detect": {"height": 720, "width": 1280, "fps": 5},
+                }
+            },
+        }
+        disk_without_camera = {**self.multi_input_config, "cameras": {}}
+        config_path = self._write_custom_config_file(disk_without_camera)
+        mock_find_config.return_value = config_path
+
+        try:
+            with patch.dict(
+                "frigate.config.env.FRIGATE_ENV_VARS",
+                {
+                    "FRIGATE_TEST_RTSP_USER": "envuser",
+                    "FRIGATE_TEST_RTSP_PASS": "envsecret",
+                },
+            ):
+                app = self._create_app(raw_cfg)
+                payload = {
+                    "config_data": {
+                        "cameras": {
+                            "front_door": {
+                                "ffmpeg": {
+                                    "hwaccel_args": "preset-vaapi",
+                                    "inputs": [
+                                        {
+                                            "path": "rtsp://*:*@10.0.0.50:554/stream",
+                                            "roles": ["detect"],
+                                        }
+                                    ],
+                                }
+                            }
+                        }
+                    },
+                    "requires_restart": 0,
+                    "update_topic": "config/cameras/front_door/ffmpeg",
+                }
+                with open(config_path) as f:
+                    initial_raw = f.read()
+
+                with AuthTestClient(app) as client:
+                    resp = client.put("/config/set", json=payload)
+                    self.assertEqual(resp.status_code, 400, resp.text)
+
+                    with open(config_path) as f:
+                        self.assertEqual(f.read(), initial_raw)
+
+                    # Unparseable YAML on disk must also fail closed instead of writing expanded secrets.
+                    with open(config_path, "w") as f:
+                        f.write("cameras: [broken")
+                    bad_yaml_resp = client.put("/config/set", json=payload)
+                    self.assertEqual(bad_yaml_resp.status_code, 400, bad_yaml_resp.text)
+                    with open(config_path) as f:
+                        self.assertEqual(f.read(), "cameras: [broken")
+        finally:
+            os.unlink(config_path)
+
 
 if __name__ == "__main__":
     unittest.main()

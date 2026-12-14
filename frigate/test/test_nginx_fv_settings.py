@@ -106,6 +106,10 @@ class TestNginxFvSettings(unittest.TestCase):
         self.assertIn("location ^~ /fv/fonts/ {", conf)
         self.assertIn("location ^~ /fv/locales/ {", conf)
         self.assertIn("location = /fv/site.webmanifest {", conf)
+        self.assertIn(
+            "sub_filter_types application/json application/manifest+json;",
+            conf,
+        )
         self.assertIn("try_files $uri $uri.html /fv/index.html;", conf)
         self.assertIn("sub_filter 'return\"/BASE_PATH/fv/\"'", conf)
         self.assertIn(

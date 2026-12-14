@@ -75,6 +75,9 @@ describe("resolvePostLoginUrl", () => {
       "?next=/\\evil.example",
       "?next=/config",
       "?next=/fv/login",
+      "?next=/fv/login/",
+      "?next=/fv/LOGIN",
+      "?next=/fv/Login.HTML",
       "?next=/fv/login.html?foo=1",
       "?next=/fv/../config",
     ]) {

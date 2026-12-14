@@ -290,12 +290,37 @@ export function extractPrimaryGpuNpuLoad(stats: FrigateStats | undefined): {
 
 const STREAM_USERINFO_SCHEMES =
   /^(?:rtsp|rtsps|rtmp|rtmps|rtspu|ffmpeg|mqtt|mqtts|postgres|postgresql|smtp|smtps):\/\/$/i;
+const HOST_AFTER_AT_RE =
+  /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*)(?::\d+)?(?:[/?#'"]|$)/;
+const HOST_PORT_SLASH_RE =
+  /^(?:\[[^\]]+\]|(?:\d{1,3}\.){3}\d{1,3}|[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+):\d+\//;
 
 /** Masks user:pass credentials inside stream URLs and query strings before rendering or downloading. */
 export function redactStreamUrl(line: string): string {
   const maskedUrls = line.replace(
-    /([a-zA-Z][a-zA-Z0-9+.-]{0,15}:\/\/)([^\s"'<>]+)/g,
+    /([a-zA-Z][a-zA-Z0-9+.-]{0,15}:\/\/)([^\s"<>]+)/g,
     (full, scheme: string, rest: string) => {
+      if (STREAM_USERINFO_SCHEMES.test(scheme)) {
+        for (
+          let pos = rest.indexOf("@");
+          pos !== -1;
+          pos = rest.indexOf("@", pos + 1)
+        ) {
+          if (pos === 0) continue;
+          const userInfo = rest.slice(0, pos);
+          const hostCandidate = rest.slice(pos + 1);
+          const hasQueryOrSlash = /[/?#]/.test(userInfo);
+          const looksLikeCreds =
+            !hasQueryOrSlash ||
+            (!HOST_PORT_SLASH_RE.test(userInfo) &&
+              /^[a-zA-Z0-9_.-]+:/.test(userInfo));
+          if (looksLikeCreds && HOST_AFTER_AT_RE.test(hostCandidate)) {
+            return `${scheme}***:***@${hostCandidate}`;
+          }
+        }
+        return full;
+      }
+
       const qIdx = rest.search(/[?#]/);
       const beforeQuery = qIdx === -1 ? rest : rest.slice(0, qIdx);
       const afterQuery = qIdx === -1 ? "" : rest.slice(qIdx);
@@ -304,19 +329,25 @@ export function redactStreamUrl(line: string): string {
 
       const userInfo = beforeQuery.slice(0, lastAt);
       const hostAndPath = beforeQuery.slice(lastAt + 1);
-      const canRedactWithSlash =
-        /^[a-zA-Z0-9_.-]+:/.test(userInfo) &&
-        STREAM_USERINFO_SCHEMES.test(scheme);
-      if (!userInfo.includes("/") || canRedactWithSlash) {
+      if (
+        !userInfo.includes("/") ||
+        (!HOST_PORT_SLASH_RE.test(userInfo) &&
+          /^[a-zA-Z0-9_.-]+:/.test(userInfo) &&
+          HOST_AFTER_AT_RE.test(hostAndPath))
+      ) {
         return `${scheme}***:***@${hostAndPath}${afterQuery}`;
       }
       return full;
     },
   );
-  return maskedUrls.replace(
-    /\b(user)=[a-zA-Z0-9_.-]+&(password)=[^\s&"'<>]+/gi,
-    "$1=*&$2=*",
-  );
+  return maskedUrls.replace(/\?[^\s"'<>#]+/g, (query) => {
+    if (!/[?&](?:password|pwd)=/i.test(query)) {
+      return query;
+    }
+    return query
+      .replace(/([?&](?:password|pwd)=)[^&]+/gi, "$1*")
+      .replace(/([?&](?:user|username)=)[^&]+/gi, "$1*");
+  });
 }
 
 /** Derives prioritized system health items without fabricating missing data. */

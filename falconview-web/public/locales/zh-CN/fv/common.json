@@ -207,6 +207,9 @@
     "loadFailed": "无法加载 config.yml，请重试。",
     "adminRequired": "安全模式下仅管理员可读取和修复 config.yml。",
     "validationError": "YAML 校验失败。",
+    "saveFailed": "保存 config.yml 失败，请重试。",
+    "confirmRevertTitle": "放弃未保存的 YAML 修改？",
+    "confirmRevertBody": "从磁盘重新加载会覆盖你在安全模式下所做的编辑。",
     "editorLabel": "config.yml 编辑器"
   },
   "login": {

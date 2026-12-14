@@ -106,14 +106,41 @@ describe("system formatting & compatibility helpers", () => {
     expect(redactStreamUrl("rtsp://admin:p/ss@10.0.0.1/live")).toBe(
       "rtsp://***:***@10.0.0.1/live",
     );
+    expect(redactStreamUrl("rtsp://admin:pa#ss@10.0.0.1/live")).toBe(
+      "rtsp://***:***@10.0.0.1/live",
+    );
+    expect(redactStreamUrl("rtsp://admin:pa?ss@10.0.0.1/live")).toBe(
+      "rtsp://***:***@10.0.0.1/live",
+    );
+    expect(redactStreamUrl("rtsp://admin:p'ss@10.0.0.1/live")).toBe(
+      "rtsp://***:***@10.0.0.1/live",
+    );
+    expect(
+      redactStreamUrl("rtsp://admin:pa?ss@10.0.0.1/live?email=a@b.com"),
+    ).toBe("rtsp://***:***@10.0.0.1/live?email=a@b.com");
+    expect(redactStreamUrl("http://admin:p/ss@10.0.0.1/snap.jpg")).toBe(
+      "http://***:***@10.0.0.1/snap.jpg",
+    );
     expect(
       redactStreamUrl("http://10.0.0.1/snap?user=admin&password=secret&ch=1"),
     ).toBe("http://10.0.0.1/snap?user=*&password=*&ch=1");
+    expect(
+      redactStreamUrl("http://10.0.0.1/snap?user=a@b.com&password=secret"),
+    ).toBe("http://10.0.0.1/snap?user=*&password=*");
+    expect(
+      redactStreamUrl("http://10.0.0.1/snap?password=secret&user=admin"),
+    ).toBe("http://10.0.0.1/snap?password=*&user=*");
+    expect(redactStreamUrl("http://10.0.0.1/snap?pwd=secret")).toBe(
+      "http://10.0.0.1/snap?pwd=*",
+    );
     expect(redactStreamUrl("http://10.0.0.1:8080/api?email=a@b.com")).toBe(
       "http://10.0.0.1:8080/api?email=a@b.com",
     );
     expect(redactStreamUrl("http://10.0.0.1:8080/users/a@b.com")).toBe(
       "http://10.0.0.1:8080/users/a@b.com",
+    );
+    expect(redactStreamUrl("rtsp://10.0.0.1:554/live?email=a@b.com")).toBe(
+      "rtsp://10.0.0.1:554/live?email=a@b.com",
     );
   });
 

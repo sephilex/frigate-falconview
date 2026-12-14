@@ -342,6 +342,23 @@ describe("safe mode", () => {
     expect(byTestId(container, "safe-mode-reload")?.getAttribute("href")).toBe(
       "/api/hassio_ingress/tok/fv/",
     );
+
+    // 500 error surfaces generic saveFailed rather than claiming validation failure
+    await typeTextarea(editor, "mqtt:\n  host: retry.local\n");
+    api.set("POST config/save", { status: 500, data: {} });
+    await click(byTestId(container, "safe-mode-save-only"));
+    expect(byTestId(container, "safe-mode-error")?.textContent).toContain(
+      "Could not save config.yml",
+    );
+
+    // Dirty revert confirms before discarding edits
+    await click(byTestId(container, "safe-mode-revert"));
+    await click(byTestId(container, "safe-mode-revert-cancel"));
+    expect(editor.value).toBe("mqtt:\n  host: retry.local\n");
+
+    await click(byTestId(container, "safe-mode-revert"));
+    await click(byTestId(container, "safe-mode-revert-confirm"));
+    expect(editor.value).toBe("mqtt:\n  enabled: false\n");
   });
 });
 

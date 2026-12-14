@@ -209,6 +209,9 @@
     "loadFailed": "Could not load config.yml. Try again.",
     "adminRequired": "Only admins can read and repair config.yml in safe mode.",
     "validationError": "YAML validation failed.",
+    "saveFailed": "Could not save config.yml. Try again.",
+    "confirmRevertTitle": "Discard unsaved YAML edits?",
+    "confirmRevertBody": "Reloading from disk replaces the edits you made in safe mode.",
     "editorLabel": "config.yml editor"
   },
   "login": {
