@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { installFakeApi, type FakeApi } from "@/test/fakeApi";
 import {
+  MASKED_CREDENTIAL_PLACEHOLDER,
   REDACTED_CREDENTIAL_SENTINEL,
   buildConfigSetBatches,
   commitConfigBatches,
@@ -243,6 +244,11 @@ describe("Zero-YAML Settings effect classification & batching", () => {
         previousValue: REDACTED_CREDENTIAL_SENTINEL,
         nextValue: REDACTED_CREDENTIAL_SENTINEL,
       },
+      {
+        path: "proxy.auth_secret",
+        previousValue: MASKED_CREDENTIAL_PLACEHOLDER,
+        nextValue: MASKED_CREDENTIAL_PLACEHOLDER,
+      },
     ]);
 
     expect(batches).toHaveLength(3);
@@ -330,6 +336,14 @@ describe("Zero-YAML Settings effect classification & batching", () => {
     ).toBe(false);
     expect(
       containsRedactedCredential([{ path: "rtsp://*:*@192.168.1.10/main" }]),
+    ).toBe(true);
+    expect(containsRedactedCredential("__FRIGATE_SAVED_CREDENTIAL__")).toBe(
+      true,
+    );
+    expect(
+      containsRedactedCredential(
+        "postgresql://frigate:*****@postgres:5432/frigate",
+      ),
     ).toBe(true);
     expect(containsRedactedCredential([{ path: "rtsp://admin:pw@h/m" }])).toBe(
       false,

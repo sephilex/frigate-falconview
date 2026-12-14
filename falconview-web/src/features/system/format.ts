@@ -84,7 +84,7 @@ export function stripAnsi(line: string): string {
  * Strips ANSI escape sequences first so colors never leak as escape tokens.
  */
 export function parseLogLine(rawLine: string, id: number): ParsedLogLine {
-  const clean = stripAnsi(rawLine).trimEnd();
+  const clean = redactStreamUrl(stripAnsi(rawLine).trimEnd());
   if (!clean) {
     return {
       id,

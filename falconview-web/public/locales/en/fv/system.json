@@ -126,6 +126,7 @@
       "bandwidth": "Bandwidth",
       "dailyBytes": "Last 24h written"
     },
+    "loadingStorage": "Calculating camera storage...",
     "noCameras": "No camera storage statistics available."
   },
   "memory": {

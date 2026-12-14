@@ -18,7 +18,7 @@ import { useAuth } from "@/auth/useAuth";
 import controls from "@/components/controls.module.css";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/toastContext";
-import { REDACTED_CREDENTIAL_SENTINEL } from "./configOps";
+import { MASKED_CREDENTIAL_PLACEHOLDER } from "./configOps";
 import { SectionEffectSummary } from "./EffectBadge";
 import {
   ConfigNumberField,
@@ -159,7 +159,7 @@ export function AdvancedSection() {
               path="database.url"
               type="password"
               label={t("advanced.fields.dbUrl")}
-              placeholder={REDACTED_CREDENTIAL_SENTINEL}
+              placeholder={MASKED_CREDENTIAL_PLACEHOLDER}
             />
             <ConfigNumberField
               path="database.pool.max_connections"
@@ -272,7 +272,9 @@ export function AdvancedSection() {
                   <tr key={k}>
                     <td className="mono">{k}</td>
                     <td className="mono">
-                      {SECRET_ENV_RE.test(k) ? REDACTED_CREDENTIAL_SENTINEL : v}
+                      {SECRET_ENV_RE.test(k)
+                        ? MASKED_CREDENTIAL_PLACEHOLDER
+                        : v}
                     </td>
                   </tr>
                 ))}

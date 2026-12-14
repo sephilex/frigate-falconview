@@ -13,7 +13,7 @@ import { httpStatus } from "@/api/errors";
 import { useAuth } from "@/auth/useAuth";
 import controls from "@/components/controls.module.css";
 import { useToast } from "@/components/toastContext";
-import { REDACTED_CREDENTIAL_SENTINEL } from "./configOps";
+import { MASKED_CREDENTIAL_PLACEHOLDER } from "./configOps";
 import { EffectBadge, SectionEffectSummary } from "./EffectBadge";
 import {
   ConfigNumberField,
@@ -411,7 +411,7 @@ export function AiSection() {
                       path={`genai.${key}.api_key`}
                       type="password"
                       label={t("ai.providerApiKey")}
-                      placeholder={REDACTED_CREDENTIAL_SENTINEL}
+                      placeholder={MASKED_CREDENTIAL_PLACEHOLDER}
                     />
                   </div>
                 </div>

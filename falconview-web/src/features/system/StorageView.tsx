@@ -190,7 +190,7 @@ export function StorageView({
           <h2 id="sys-cam-storage-heading">{t("storage.perCameraHeading")}</h2>
           {storageLoading ? (
             <span className={styles.pill} data-tone="info" role="status">
-              {t("meta.loading")}
+              {t("storage.loadingStorage")}
             </span>
           ) : null}
         </div>

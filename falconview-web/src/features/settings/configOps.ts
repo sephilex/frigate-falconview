@@ -8,7 +8,17 @@ import { httpStatus } from "@/api/errors";
 import { classifyEffect, resolveUpdateTopic } from "./effectMeta";
 import type { CanvasPoint, PendingPatch, SaveBatchResult } from "./types";
 
-export const REDACTED_CREDENTIAL_SENTINEL = "********";
+/** Matches REDACTED_CREDENTIAL_SENTINEL in frigate/const.py. */
+export const REDACTED_CREDENTIAL_SENTINEL = "__FRIGATE_SAVED_CREDENTIAL__";
+export const MASKED_CREDENTIAL_PLACEHOLDER = "********";
+
+/** Returns true when a value holds a backend or legacy redacted sentinel. */
+export function isRedactedCredentialValue(value: unknown): boolean {
+  return (
+    value === REDACTED_CREDENTIAL_SENTINEL ||
+    value === MASKED_CREDENTIAL_PLACEHOLDER
+  );
+}
 
 /** Returns true when a camera stream path contains backend-masked credentials. */
 export function hasMaskedStreamCredentials(path: string | undefined): boolean {
@@ -16,12 +26,13 @@ export function hasMaskedStreamCredentials(path: string | undefined): boolean {
   return path.includes("://*:*@") || path.includes("user=*&password=*");
 }
 
-/** Recursively detects redacted credential sentinels or masked RTSP URLs inside a value. */
+/** Recursively detects redacted credential sentinels or masked RTSP/DB URLs inside a value. */
 export function containsRedactedCredential(value: unknown): boolean {
   if (typeof value === "string") {
     return (
-      value === REDACTED_CREDENTIAL_SENTINEL ||
-      hasMaskedStreamCredentials(value)
+      isRedactedCredentialValue(value) ||
+      hasMaskedStreamCredentials(value) ||
+      value.includes(":*****@")
     );
   }
   if (Array.isArray(value)) {
@@ -78,7 +89,7 @@ export function filterEffectivePatches(
   patches: readonly PendingPatch[],
 ): PendingPatch[] {
   return patches.filter((patch) => {
-    if (patch.nextValue === REDACTED_CREDENTIAL_SENTINEL) return false;
+    if (isRedactedCredentialValue(patch.nextValue)) return false;
     if (valuesEqual(patch.previousValue, patch.nextValue)) return false;
     return true;
   });

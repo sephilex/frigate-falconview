@@ -585,7 +585,7 @@ export function CanvasSection() {
           <ConfigSwitchField
             path={`cameras.${activeCam}.motion.enabled`}
             globalPath="motion.enabled"
-            label={t("cameras.fields.enabled")}
+            label={t("canvas.motionEnabled")}
             fallback
           />
           <ConfigNumberField

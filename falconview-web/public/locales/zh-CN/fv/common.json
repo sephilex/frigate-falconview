@@ -47,15 +47,15 @@
       "debug": "调试回放"
     },
     "settings": {
-      "cameras": "摄像头管理",
-      "canvas": "视觉画布工作台",
-      "record": "录像、快照与审核",
-      "ai": "AI 与智能增强",
-      "profiles": "场景模式",
-      "users": "用户、角色与安全",
-      "network": "集成与网络",
-      "advanced": "维护与高级",
-      "yaml": "原始 YAML 编辑器"
+      "cameras": "摄像头",
+      "canvas": "画布",
+      "record": "录像与审核",
+      "ai": "AI 增强",
+      "profiles": "场景",
+      "users": "用户安全",
+      "network": "集成网络",
+      "advanced": "高级维护",
+      "yaml": "YAML"
     }
   },
   "shell": {

@@ -338,6 +338,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
             </span>
             <input
               type="text"
+              autoComplete="off"
               className={styles.input}
               placeholder="rtsp://user:password@192.168.1.50:554/stream1"
               value={primaryUrl}
@@ -351,6 +352,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
             </span>
             <input
               type="text"
+              autoComplete="off"
               className={styles.input}
               placeholder="rtsp://user:password@192.168.1.50:554/stream2"
               value={detectUrl}
@@ -362,12 +364,18 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
             <summary className={styles.metaText}>
               {t("cameras.wizard.reolinkHeading")}
             </summary>
-            <div
+            <form
+              autoComplete="off"
               className={styles.inlineGrid}
               style={{ marginBlockStart: "var(--space-2)" }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runReolinkDetect();
+              }}
             >
               <input
                 type="text"
+                autoComplete="off"
                 className={styles.input}
                 placeholder="Host"
                 value={reolinkHost}
@@ -375,6 +383,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
               />
               <input
                 type="text"
+                autoComplete="off"
                 className={styles.input}
                 placeholder="Username"
                 value={reolinkUser}
@@ -382,19 +391,16 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
               />
               <input
                 type="password"
+                autoComplete="new-password"
                 className={styles.input}
                 placeholder="Password"
                 value={reolinkPass}
                 onChange={(e) => setReolinkPass(e.target.value)}
               />
-              <button
-                type="button"
-                className={controls.button}
-                onClick={() => void runReolinkDetect()}
-              >
+              <button type="submit" className={controls.button}>
                 {t("cameras.wizard.reolinkDetectBtn")}
               </button>
-            </div>
+            </form>
             {reolinkNote ? (
               <p className={styles.metaText}>{reolinkNote}</p>
             ) : null}

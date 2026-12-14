@@ -5,7 +5,7 @@
  *  - Authentication, Proxy & TLS settings (restart-required clearly badged)
  */
 import { KeyRound, Plus, Shield, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
 import { apiClient } from "@/api/client";
@@ -13,7 +13,7 @@ import { useAuth } from "@/auth/useAuth";
 import controls from "@/components/controls.module.css";
 import { Dialog } from "@/components/Dialog";
 import { useToast } from "@/components/toastContext";
-import { REDACTED_CREDENTIAL_SENTINEL } from "./configOps";
+import { MASKED_CREDENTIAL_PLACEHOLDER } from "./configOps";
 import { EffectBadge, SectionEffectSummary } from "./EffectBadge";
 import {
   ConfigNumberField,
@@ -26,6 +26,7 @@ import styles from "./Settings.module.css";
 
 export function UsersSection() {
   const { t } = useTranslation(["fv/settings", "fv/common"]);
+  const pwFormId = useId();
   const { cameraLabel } = useAuth();
   const { config, getValue, stagePatch } = useSettingsContext();
   const toast = useToast();
@@ -213,51 +214,61 @@ export function UsersSection() {
           </table>
         </div>
 
-        <div className={styles.inlineGrid}>
-          <label className={styles.fieldControlWrap}>
-            <span className={styles.fieldLabel}>{t("users.username")}</span>
-            <input
-              type="text"
-              className={styles.input}
-              value={newUsername}
-              onChange={(e) => setNewUsername(e.target.value)}
-            />
-          </label>
-          <label className={styles.fieldControlWrap}>
-            <span className={styles.fieldLabel}>{t("users.password")}</span>
-            <input
-              type="password"
-              className={styles.input}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-            />
-          </label>
-          <label className={styles.fieldControlWrap}>
-            <span className={styles.fieldLabel}>{t("users.role")}</span>
-            <select
-              className={styles.select}
-              value={newUserRole}
-              onChange={(e) => setNewUserRole(e.target.value)}
+        <form
+          className={styles.fieldList}
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleCreateUser();
+          }}
+        >
+          <div className={styles.inlineGrid}>
+            <label className={styles.fieldControlWrap}>
+              <span className={styles.fieldLabel}>{t("users.username")}</span>
+              <input
+                type="text"
+                autoComplete="off"
+                className={styles.input}
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+              />
+            </label>
+            <label className={styles.fieldControlWrap}>
+              <span className={styles.fieldLabel}>{t("users.password")}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                className={styles.input}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+              />
+            </label>
+            <label className={styles.fieldControlWrap}>
+              <span className={styles.fieldLabel}>{t("users.role")}</span>
+              <select
+                className={styles.select}
+                value={newUserRole}
+                onChange={(e) => setNewUserRole(e.target.value)}
+              >
+                {roleNames.map((role) => (
+                  <option key={role} value={role}>
+                    {role}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div>
+            <button
+              type="submit"
+              className={`${controls.button} ${controls.primary}`}
+              disabled={busy || !newUsername.trim()}
             >
-              {roleNames.map((role) => (
-                <option key={role} value={role}>
-                  {role}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div>
-          <button
-            type="button"
-            className={`${controls.button} ${controls.primary}`}
-            disabled={busy || !newUsername.trim()}
-            onClick={() => void handleCreateUser()}
-          >
-            <Plus size={14} strokeWidth={1.75} aria-hidden />
-            {t("users.createUserBtn")}
-          </button>
-        </div>
+              <Plus size={14} strokeWidth={1.75} aria-hidden />
+              {t("users.createUserBtn")}
+            </button>
+          </div>
+        </form>
       </section>
 
       <section className={styles.card}>
@@ -368,7 +379,7 @@ export function UsersSection() {
           path="proxy.auth_secret"
           type="password"
           label={t("users.fields.proxyAuthSecret")}
-          placeholder={REDACTED_CREDENTIAL_SENTINEL}
+          placeholder={MASKED_CREDENTIAL_PLACEHOLDER}
         />
         <ConfigSwitchField
           path="tls.enabled"
@@ -391,25 +402,35 @@ export function UsersSection() {
               {t("fv/common:actions.cancel")}
             </button>
             <button
-              type="button"
+              type="submit"
+              form={pwFormId}
               className={`${controls.button} ${controls.primary}`}
               disabled={busy}
-              onClick={() => void handleSetPassword()}
             >
               {t("users.changePasswordBtn")}
             </button>
           </>
         }
       >
-        <label className={styles.fieldControlWrap}>
-          <span className={styles.fieldLabel}>{t("users.password")}</span>
-          <input
-            type="password"
-            className={styles.input}
-            value={pwValue}
-            onChange={(e) => setPwValue(e.target.value)}
-          />
-        </label>
+        <form
+          id={pwFormId}
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSetPassword();
+          }}
+        >
+          <label className={styles.fieldControlWrap}>
+            <span className={styles.fieldLabel}>{t("users.password")}</span>
+            <input
+              type="password"
+              autoComplete="new-password"
+              className={styles.input}
+              value={pwValue}
+              onChange={(e) => setPwValue(e.target.value)}
+            />
+          </label>
+        </form>
       </Dialog>
 
       <Dialog

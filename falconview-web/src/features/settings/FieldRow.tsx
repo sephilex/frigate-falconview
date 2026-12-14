@@ -3,7 +3,12 @@
  */
 import { useId, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { getConfigPath, resolveInheritance } from "./configOps";
+import {
+  getConfigPath,
+  isRedactedCredentialValue,
+  MASKED_CREDENTIAL_PLACEHOLDER,
+  resolveInheritance,
+} from "./configOps";
 import { EffectBadge } from "./EffectBadge";
 import { InheritanceChip } from "./InheritanceChip";
 import { useSettingsContext } from "./SettingsContext";
@@ -151,12 +156,18 @@ export function ConfigTextField({
   fallback?: string;
 }) {
   const id = useId();
-  const { config, getValue, stagePatch } = useSettingsContext();
+  const { config, getValue, getSavedValue, stagePatch } = useSettingsContext();
   const effectiveFallback = globalPath
     ? String(getConfigPath(config, globalPath) ?? fallback)
     : fallback;
   const raw = getValue<string | null | undefined>(path, undefined);
-  const display = raw === undefined || raw === null ? "" : String(raw);
+  const isRedacted = type === "password" && isRedactedCredentialValue(raw);
+  const display =
+    raw === undefined || raw === null || isRedacted ? "" : String(raw);
+  const resolvedPlaceholder =
+    (isRedacted ? MASKED_CREDENTIAL_PLACEHOLDER : placeholder) ||
+    effectiveFallback ||
+    undefined;
 
   return (
     <FieldRow
@@ -169,17 +180,30 @@ export function ConfigTextField({
       <input
         id={id}
         type={type}
+        autoComplete={type === "password" ? "new-password" : "off"}
         className={styles.input}
         aria-label={label}
-        placeholder={placeholder || effectiveFallback || undefined}
+        placeholder={resolvedPlaceholder}
         value={display}
-        onChange={(e) =>
-          stagePatch(
-            path,
-            e.target.value === "" && globalPath ? undefined : e.target.value,
-            { explicitTopic, explicitRequiresRestart },
-          )
-        }
+        onChange={(e) => {
+          const val = e.target.value;
+          const savedRaw = getSavedValue(path);
+          if (
+            type === "password" &&
+            val === "" &&
+            isRedactedCredentialValue(savedRaw)
+          ) {
+            stagePatch(path, savedRaw, {
+              explicitTopic,
+              explicitRequiresRestart,
+            });
+            return;
+          }
+          stagePatch(path, val === "" && globalPath ? undefined : val, {
+            explicitTopic,
+            explicitRequiresRestart,
+          });
+        }}
       />
     </FieldRow>
   );

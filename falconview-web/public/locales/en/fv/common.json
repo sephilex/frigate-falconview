@@ -47,15 +47,15 @@
       "debug": "Debug replay"
     },
     "settings": {
-      "cameras": "Camera management",
-      "canvas": "Visual canvas",
-      "record": "Recording, snapshots and review",
-      "ai": "AI and enrichments",
-      "profiles": "Scene modes",
-      "users": "Users, roles and security",
-      "network": "Integrations and network",
-      "advanced": "Maintenance and advanced",
-      "yaml": "Raw YAML editor"
+      "cameras": "Cameras",
+      "canvas": "Canvas",
+      "record": "Recording",
+      "ai": "AI",
+      "profiles": "Profiles",
+      "users": "Users & Auth",
+      "network": "Network",
+      "advanced": "Advanced",
+      "yaml": "YAML"
     }
   },
   "shell": {

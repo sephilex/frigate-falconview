@@ -53,6 +53,14 @@ describe("system formatting & compatibility helpers", () => {
     );
     expect(openCvLine.timestamp).toBe("2026-12-14 15:42:34");
     expect(openCvLine.severity).toBe("warning");
+
+    const go2rtcCredLine = parseLogLine(
+      '20:11:44.142 WRN github.com/AlexxIT/go2rtc/internal/streams/producer.go:170 > error="start from CONN state" url=rtsp://admin:supersecret@10.1.2.31:554/stream1',
+      5,
+    );
+    expect(go2rtcCredLine.message).not.toContain("supersecret");
+    expect(go2rtcCredLine.message).toContain("rtsp://***:***@10.1.2.31:554");
+    expect(go2rtcCredLine.raw).not.toContain("supersecret");
   });
 
   it("normalizes placeholder dash percents safely", async () => {

@@ -126,6 +126,7 @@
       "bandwidth": "实时码率",
       "dailyBytes": "近 24 小时写入"
     },
+    "loadingStorage": "正在统计录像存储...",
     "noCameras": "暂无摄像头存储统计。"
   },
   "memory": {

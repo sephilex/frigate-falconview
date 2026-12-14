@@ -166,6 +166,7 @@
     "objectsLabel": "区域触发目标类别",
     "inertiaLabel": "区域确认帧数 (inertia)",
     "filterObjectLabel": "遮罩限定对象类别",
+    "motionEnabled": "启用运动检测",
     "motionThreshold": "运动像素阈值",
     "motionContourArea": "最小轮廓面积",
     "motionImproveContrast": "增强画面对比度",

@@ -117,6 +117,11 @@
 
 .errorPill {
   white-space: normal;
+  border-radius: var(--radius-sm);
+  padding: var(--space-1) var(--space-2);
+  max-block-size: calc(100% - 40px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
   color: var(--media-text);
   box-shadow: inset 0 0 0 1px var(--media-alert);
 }

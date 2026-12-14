@@ -46,7 +46,7 @@ const FULL_CONFIG = {
     deepseek: {
       provider: "openai",
       model: "deepseek-v4-pro",
-      api_key: "********",
+      api_key: "__FRIGATE_SAVED_CREDENTIAL__",
     },
   },
   logger: { default: "info", logs: {} },
@@ -243,6 +243,11 @@ describe("Zero-YAML Settings (F5b)", () => {
       },
     });
     expect(byTestId(aiView.container, "genai-deepseek")).not.toBeNull();
+    const apiKeyInput = aiView.container.querySelector<HTMLInputElement>(
+      '[data-path="genai.deepseek.api_key"] input',
+    )!;
+    expect(apiKeyInput.value).toBe("");
+    expect(apiKeyInput.placeholder).toBe("********");
     await click(
       byRoleName(aiView.container, "button", "Test provider models")!,
     );

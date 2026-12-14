@@ -166,6 +166,7 @@
     "objectsLabel": "Tracked objects for zone",
     "inertiaLabel": "Zone inertia (frames)",
     "filterObjectLabel": "Mask target object",
+    "motionEnabled": "Enable motion detection",
     "motionThreshold": "Motion threshold",
     "motionContourArea": "Minimum contour area",
     "motionImproveContrast": "Improve contrast",

@@ -19,7 +19,7 @@ import { useToast } from "@/components/toastContext";
 import { redactStreamUrl } from "@/features/system/format";
 import { setLanguage, type FvLanguage } from "@/i18n";
 import { useUiStore } from "@/state/uiStore";
-import { REDACTED_CREDENTIAL_SENTINEL } from "./configOps";
+import { MASKED_CREDENTIAL_PLACEHOLDER } from "./configOps";
 import { EffectBadge, SectionEffectSummary } from "./EffectBadge";
 import {
   ConfigNumberField,
@@ -228,7 +228,7 @@ export function NetworkSection() {
           path="mqtt.password"
           type="password"
           label={t("network.fields.mqttPassword")}
-          placeholder={REDACTED_CREDENTIAL_SENTINEL}
+          placeholder={MASKED_CREDENTIAL_PLACEHOLDER}
         />
 
         {activeCam ? (
