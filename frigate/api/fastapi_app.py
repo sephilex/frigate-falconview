@@ -29,6 +29,7 @@ from frigate.api import (
     event,
     export,
     falconview,
+    falconview_discover,
     falconview_notify,
     falconview_search,
     media,
@@ -266,6 +267,7 @@ def create_fastapi_app(
     app.include_router(record.router)
     app.include_router(debug_replay.router)
     app.include_router(falconview.router)
+    app.include_router(falconview_discover.router)
     app.include_router(falconview_notify.router)
     app.include_router(falconview_search.router)
 

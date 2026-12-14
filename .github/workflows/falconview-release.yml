@@ -280,8 +280,10 @@ jobs:
                 frigate/embeddings/onnx/jina_v2_embedding.py \
                 frigate/data_processing/post/semantic_trigger.py \
                 frigate/util/memory.py \
+                frigate/util/onvif_discovery.py \
                 frigate/util/restart_state.py \
                 frigate/api/falconview.py \
+                frigate/api/falconview_discover.py \
                 frigate/api/falconview_notify.py \
                 frigate/api/falconview_search.py \
                 frigate/notifications \
@@ -314,6 +316,7 @@ jobs:
             frigate.test.test_post_processing \
             frigate.test.test_ws_outbound_filter \
             frigate.test.test_falconview_telemetry \
+            frigate.test.test_falconview_discover \
             frigate.test.test_falconview_hot_reload \
             frigate.test.test_falconview_notify \
             frigate.test.test_falconview_notify_engine \
@@ -357,6 +360,7 @@ jobs:
             frigate.test.test_storage \
             frigate.test.test_record_retention \
             frigate.test.test_falconview_telemetry \
+            frigate.test.test_falconview_discover \
             frigate.test.test_falconview_hot_reload \
             frigate.test.test_falconview_notify \
             frigate.test.test_falconview_notify_engine \

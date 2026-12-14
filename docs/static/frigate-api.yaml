@@ -7283,6 +7283,39 @@ paths:
       security:
         - frigateAdminAuth: []
       x-required-role: admin
+  /falconview/cameras/discover:
+    post:
+      tags:
+        - FalconView
+      summary: Discover ONVIF and RTSP cameras on the LAN
+      description: |-
+        **Access:** Admin role required.
+
+        Runs 3-tier camera discovery (UDP multicast WS-Discovery, optional validated RFC1918 subnet unicast WS-Discovery, and bounded TCP/ONVIF port probing) and cross-references configured Frigate cameras without exposing credentials.
+      operationId: discover_cameras_falconview_cameras_discover_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+                - $ref: '#/components/schemas/DiscoverCamerasBody'
+                - type: 'null'
+              title: Body
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
   /falconview/notifications/channels:
     get:
       tags:
@@ -8366,6 +8399,27 @@ components:
       required:
         - ids
       title: DeleteFaceImagesBody
+    DiscoverCamerasBody:
+      properties:
+        subnet:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Subnet
+        timeout_seconds:
+          type: number
+          maximum: 5.0
+          minimum: 0.5
+          title: Timeout Seconds
+          default: 2.0
+        include_port_scan:
+          type: boolean
+          title: Include Port Scan
+          default: false
+      additionalProperties: false
+      type: object
+      title: DiscoverCamerasBody
+      description: Request parameters for LAN camera discovery.
     EventCreateResponse:
       properties:
         success:

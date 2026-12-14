@@ -57,6 +57,7 @@ from frigate.api import (
     event,
     export,
     falconview,
+    falconview_discover,
     falconview_notify,
     falconview_search,
     media,
@@ -161,6 +162,7 @@ def build_app() -> FastAPI:
         record.router,
         debug_replay.router,
         falconview.router,
+        falconview_discover.router,
         falconview_notify.router,
         falconview_search.router,
     ]
