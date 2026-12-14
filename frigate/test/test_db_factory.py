@@ -3,8 +3,12 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import peewee
+import psycopg2
+import psycopg2.errors
+from playhouse.pool import PooledPostgresqlExtDatabase
 from playhouse.sqlite_ext import SqliteExtDatabase
 
 from frigate.config.database import DatabaseConfig, SqliteConfig
@@ -13,8 +17,11 @@ from frigate.db.factory import (
     DbRole,
     create_database,
     create_migration_database,
+    is_postgres_database,
+    is_query_canceled,
     maintenance_timeout,
 )
+from frigate.db.postgres import _wrap_psycopg2_error
 from frigate.db.sqlite import FrigateSqliteDatabase, build_sqlite_pragmas
 
 # the pragmas every process hardcoded before the factory existed
@@ -162,3 +169,96 @@ class TestMaintenanceTimeout(unittest.TestCase):
         self.assertEqual(
             calls, [("SELECT set_config('statement_timeout', %s, true)", ("1234",))]
         )
+
+
+class TestPostgresErrorWrapping(unittest.TestCase):
+    def test_wrap_psycopg2_error_maps_sqlstate_subclasses(self) -> None:
+        cases = [
+            (psycopg2.errors.QueryCanceled("timeout"), peewee.OperationalError),
+            (psycopg2.errors.DeadlockDetected("deadlock"), peewee.OperationalError),
+            (psycopg2.errors.ForeignKeyViolation("fk"), peewee.IntegrityError),
+            (psycopg2.errors.UndefinedTable("missing"), peewee.ProgrammingError),
+            (psycopg2.errors.InvalidTextRepresentation("bad"), peewee.DataError),
+            (psycopg2.InterfaceError("closed"), peewee.InterfaceError),
+        ]
+
+        for source, expected_type in cases:
+            wrapped = _wrap_psycopg2_error(source)
+            self.assertIsInstance(wrapped, expected_type)
+            self.assertIsInstance(wrapped, peewee.PeeweeException)
+            self.assertIs(wrapped.orig, source)
+            self.assertEqual(wrapped.args, source.args)
+
+    def test_peewee_exception_wrapper_wraps_query_canceled_and_preserves_orig(
+        self,
+    ) -> None:
+        canceled = psycopg2.errors.QueryCanceled(
+            "canceling statement due to statement timeout"
+        )
+
+        with self.assertRaises(peewee.OperationalError) as ctx:
+            with peewee.__exception_wrapper__:  # type: ignore[attr-defined]
+                raise canceled
+
+        self.assertIsInstance(ctx.exception, peewee.DatabaseError)
+        self.assertIs(ctx.exception.orig, canceled)
+        self.assertTrue(is_query_canceled(ctx.exception))
+        self.assertTrue(is_query_canceled(canceled))
+        self.assertFalse(
+            is_query_canceled(peewee.OperationalError("connection refused"))
+        )
+
+    def test_is_postgres_database_rejects_mocks_and_recognizes_postgres_pool(
+        self,
+    ) -> None:
+        cfg = DatabaseConfig(engine="postgresql", url="postgresql://u:pw@db/frigate")
+        pg_db = create_database(cfg, DbRole.MAIN)
+
+        self.assertTrue(is_postgres_database(pg_db))
+        self.assertFalse(is_postgres_database(MagicMock()))
+        self.assertFalse(is_postgres_database(object()))
+
+    def test_query_canceled_raises_operational_error_without_reconnect(self) -> None:
+        cfg = DatabaseConfig(engine="postgresql", url="postgresql://u:pw@db/frigate")
+        db = create_database(cfg, DbRole.MAIN)
+        canceled = psycopg2.errors.QueryCanceled(
+            "canceling statement due to statement timeout"
+        )
+        conn = MagicMock()
+        db._state.conn = conn
+
+        with (
+            patch.object(
+                PooledPostgresqlExtDatabase, "execute_sql", side_effect=canceled
+            ) as super_exec,
+            patch.object(db, "_connection_is_broken", return_value=False),
+            patch.object(db, "_discard_state_connection") as discard,
+        ):
+            with self.assertRaises(peewee.OperationalError) as ctx:
+                db.execute_sql("SELECT 1")
+
+        self.assertIsInstance(ctx.exception, peewee.DatabaseError)
+        self.assertIs(ctx.exception.__cause__, canceled)
+        super_exec.assert_called_once()
+        discard.assert_not_called()
+
+    def test_broken_sqlstate_subclass_still_triggers_reconnect(self) -> None:
+        cfg = DatabaseConfig(engine="postgresql", url="postgresql://u:pw@db/frigate")
+        db = create_database(cfg, DbRole.MAIN)
+        shutdown = psycopg2.errors.AdminShutdown("terminating connection")
+        db._state.conn = MagicMock()
+
+        with (
+            patch.object(
+                PooledPostgresqlExtDatabase,
+                "execute_sql",
+                side_effect=[shutdown, "ok"],
+            ) as super_exec,
+            patch.object(db, "_connection_is_broken", return_value=True),
+            patch.object(db, "_discard_state_connection") as discard,
+        ):
+            result = db.execute_sql("SELECT 1")
+
+        self.assertEqual(result, "ok")
+        self.assertEqual(super_exec.call_count, 2)
+        discard.assert_called_once_with()

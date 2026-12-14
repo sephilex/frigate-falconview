@@ -8,9 +8,12 @@ import logging
 import os
 import shutil
 import sqlite3
+import threading
 import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from enum import Enum
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
@@ -23,6 +26,7 @@ from frigate.config import FrigateConfig
 from frigate.config.classification import SemanticSearchModelEnum
 from frigate.config.database import DatabaseEngineEnum
 from frigate.const import CONFIG_DIR, RECORD_DIR, REPLAY_CAMERA_PREFIX
+from frigate.db.factory import is_postgres_database, is_query_canceled
 from frigate.db.maintenance import read_last_vacuum_at
 from frigate.embeddings import EmbeddingsContext
 from frigate.embeddings.embeddings import (
@@ -40,6 +44,26 @@ router = APIRouter(tags=[Tags.falconview])
 DAY_SECONDS = 86400
 # Recordings.segment_size is stored in MiB
 MIB = 1 << 20
+RECORDINGS_BYTES_CACHE_TTL_SECONDS = 300.0
+# PostgreSQL deployments can hold tens of millions of segments; refresh less
+# frequently to avoid competing with recording writes for disk I/O and cache.
+RECORDINGS_BYTES_PG_CACHE_TTL_SECONDS = 1800.0
+RECORDINGS_BYTES_RETRY_BACKOFF_SECONDS = 60.0
+# Consecutive background statement timeouts double the retry backoff up to this
+# cap, so a table that cannot be summed within the hard timeout is not rescanned
+# back to back.
+RECORDINGS_BYTES_MAX_RETRY_BACKOFF_SECONDS = 1800.0
+# Bound the first cold inline sum on PostgreSQL so small databases answer
+# synchronously while multi-million row tables hand off to a background
+# refresh under maintenance_timeout.
+RECORDINGS_BYTES_INLINE_TIMEOUT_MS = 1500
+# Hard non-zero server-side timeout for background refreshes, so a query that
+# keeps running with maintenance_statement_timeout_ms=0 cannot hold _refreshing
+# forever. It does not cover a half-open TCP connection, which only libpq
+# keepalives or tcp_user_timeout can detect.
+RECORDINGS_BYTES_BACKGROUND_TIMEOUT_MS = 120_000
+
+_CACHE_INIT_LOCK = threading.Lock()
 
 AUTO_VACUUM_MODES = {0: "none", 1: "full", 2: "incremental"}
 
@@ -150,22 +174,278 @@ def _recorded_cameras(config: FrigateConfig) -> list[str]:
     ]
 
 
-def _recordings_bytes() -> int | None:
-    """Return the size of every recording segment in the database."""
-    # the query only touches segment_size, so it is answered from the
-    # (camera, segment_size) index without reading the table rows, the same
-    # sum /recordings/storage computes per camera
-    try:
+# Loose index scan over recordings_camera feeds camera = ANY(...) so
+# PostgreSQL can use Parallel Index Only Scan on recordings_camera_segment_size
+# instead of a full heap scan, while still covering cameras removed from config.
+_POSTGRES_RECORDINGS_BYTES_SQL = """
+WITH RECURSIVE cams AS (
+    (SELECT camera FROM recordings ORDER BY camera LIMIT 1)
+    UNION ALL
+    SELECT (
+        SELECT r.camera
+        FROM recordings r
+        WHERE r.camera > cams.camera
+        ORDER BY r.camera
+        LIMIT 1
+    )
+    FROM cams
+    WHERE cams.camera IS NOT NULL
+)
+SELECT SUM(segment_size)
+FROM recordings
+WHERE camera = ANY(ARRAY(SELECT camera FROM cams WHERE camera IS NOT NULL))
+  AND segment_size > 0
+"""
+
+
+class _TelemetryPostgresDb(Protocol):
+    maintenance_statement_timeout_ms: int
+
+    def maintenance_timeout(
+        self, timeout_ms: int | None = None
+    ) -> AbstractContextManager[None]: ...
+
+    def execute_sql(self, sql: str, params: Any = None) -> Any: ...
+    def is_closed(self) -> bool: ...
+    def in_transaction(self) -> bool: ...
+    def close(self) -> Any: ...
+
+
+def _query_recordings_bytes(db: Any = None) -> int:
+    target_db = Recordings._meta.database if db is None else db
+
+    if is_postgres_database(target_db):
+        row = target_db.execute_sql(_POSTGRES_RECORDINGS_BYTES_SQL).fetchone()
+        total_mib = row[0] if row else 0
+    else:
         total_mib = (
             Recordings.select(fn.SUM(Recordings.segment_size))
             .where(Recordings.segment_size > 0)
             .scalar()
         )
+
+    return int(round(float(total_mib or 0) * MIB))
+
+
+def _recordings_bytes() -> int | None:
+    """Return the size of every recording segment in the database."""
+    try:
+        return _query_recordings_bytes()
     except (DatabaseError, InterfaceError, sqlite3.Error):
         logger.warning("Unable to sum the recordings size")
         return None
 
-    return int(round(float(total_mib or 0) * MIB))
+
+class _RecordingsBytesCache:
+    """Thread-safe TTL cache with background refresh for total recordings size."""
+
+    def __init__(
+        self,
+        *,
+        ttl_seconds: float = RECORDINGS_BYTES_CACHE_TTL_SECONDS,
+        pg_ttl_seconds: float = RECORDINGS_BYTES_PG_CACHE_TTL_SECONDS,
+        retry_backoff_seconds: float = RECORDINGS_BYTES_RETRY_BACKOFF_SECONDS,
+        max_retry_backoff_seconds: float = RECORDINGS_BYTES_MAX_RETRY_BACKOFF_SECONDS,
+        inline_timeout_ms: int = RECORDINGS_BYTES_INLINE_TIMEOUT_MS,
+        background_timeout_ms: int = RECORDINGS_BYTES_BACKGROUND_TIMEOUT_MS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._ttl_seconds = ttl_seconds
+        self._pg_ttl_seconds = pg_ttl_seconds
+        self._retry_backoff_seconds = retry_backoff_seconds
+        self._max_retry_backoff_seconds = max_retry_backoff_seconds
+        self._inline_timeout_ms = inline_timeout_ms
+        self._background_timeout_ms = background_timeout_ms
+        self._clock = clock
+        self._value: int | None = None
+        self._fetched_at: float | None = None
+        self._retry_after = 0.0
+        self._refreshing = False
+        self._prefer_background = False
+        self._background_timeouts = 0
+
+    def _timeout_backoff_seconds(self) -> float:
+        """Return the retry backoff after consecutive background timeouts.
+
+        Must be called with self._lock held.
+        """
+        exponent = min(self._background_timeouts - 1, 16)
+        return min(
+            self._retry_backoff_seconds * (2**exponent),
+            self._max_retry_backoff_seconds,
+        )
+
+    def _background_timeout_ms_for(self, db: _TelemetryPostgresDb) -> int:
+        configured = getattr(db, "maintenance_statement_timeout_ms", None)
+        if isinstance(configured, int) and configured > 0:
+            return min(configured, self._background_timeout_ms)
+
+        return self._background_timeout_ms
+
+    def get(self) -> int | None:
+        """Return the cached total recordings size in bytes, refreshing as needed."""
+        db = Recordings._meta.database
+        is_pg = is_postgres_database(db)
+        ttl_seconds = self._pg_ttl_seconds if is_pg else self._ttl_seconds
+        dispatch_background = False
+        cached_value: int | None = None
+
+        with self._lock:
+            now = self._clock()
+
+            if self._fetched_at is not None and (now - self._fetched_at) < ttl_seconds:
+                return self._value
+
+            if self._refreshing or now < self._retry_after:
+                return self._value
+
+            self._refreshing = True
+
+            if is_pg and (self._fetched_at is not None or self._prefer_background):
+                dispatch_background = True
+                cached_value = self._value
+
+        if dispatch_background:
+            self._start_background_refresh(db)
+            return cached_value
+
+        if is_pg:
+            return self._refresh_postgres_cold(db)
+
+        return self._refresh_inline()
+
+    def _refresh_inline(self) -> int | None:
+        try:
+            value = _query_recordings_bytes()
+        except (DatabaseError, InterfaceError, sqlite3.Error):
+            logger.warning("Unable to sum the recordings size")
+            with self._lock:
+                self._retry_after = self._clock() + self._retry_backoff_seconds
+                self._refreshing = False
+                return self._value
+        except BaseException:
+            with self._lock:
+                self._refreshing = False
+            raise
+
+        with self._lock:
+            self._value = value
+            self._fetched_at = self._clock()
+            self._retry_after = 0.0
+            self._refreshing = False
+
+        return value
+
+    def _refresh_postgres_cold(self, db: _TelemetryPostgresDb) -> int | None:
+        try:
+            with db.maintenance_timeout(timeout_ms=self._inline_timeout_ms):
+                value = _query_recordings_bytes(db)
+        except (DatabaseError, InterfaceError, sqlite3.Error) as exc:
+            if is_query_canceled(exc):
+                logger.debug(
+                    "Cold recordings size query timed out (%s after %d ms), "
+                    "refreshing in background",
+                    type(exc).__name__,
+                    self._inline_timeout_ms,
+                )
+                with self._lock:
+                    self._prefer_background = True
+                self._start_background_refresh(db)
+                return None
+
+            logger.warning("Unable to sum the recordings size (%s)", type(exc).__name__)
+            with self._lock:
+                self._retry_after = self._clock() + self._retry_backoff_seconds
+                self._refreshing = False
+            return None
+        except BaseException:
+            with self._lock:
+                self._refreshing = False
+            raise
+
+        with self._lock:
+            self._value = value
+            self._fetched_at = self._clock()
+            self._retry_after = 0.0
+            self._refreshing = False
+
+        return value
+
+    def _start_background_refresh(self, db: _TelemetryPostgresDb) -> None:
+        thread = threading.Thread(
+            target=self._background_refresh,
+            args=(db,),
+            name="fv-recordings-bytes",
+            daemon=True,
+        )
+        try:
+            thread.start()
+        except RuntimeError:
+            with self._lock:
+                self._retry_after = self._clock() + self._retry_backoff_seconds
+                self._refreshing = False
+            logger.warning("Unable to start background recordings size refresh")
+        except BaseException:
+            with self._lock:
+                self._refreshing = False
+            raise
+
+    def _background_refresh(self, db: _TelemetryPostgresDb) -> None:
+        timeout_ms = self._background_timeout_ms_for(db)
+        try:
+            with db.maintenance_timeout(timeout_ms=timeout_ms):
+                value = _query_recordings_bytes(db)
+        except (DatabaseError, InterfaceError, sqlite3.Error) as exc:
+            timed_out = is_query_canceled(exc)
+            with self._lock:
+                if timed_out:
+                    self._background_timeouts += 1
+                    backoff = self._timeout_backoff_seconds()
+                else:
+                    backoff = self._retry_backoff_seconds
+                self._retry_after = self._clock() + backoff
+                self._refreshing = False
+            logger.warning(
+                "Unable to sum the recordings size (%s), retrying in %d s",
+                type(exc).__name__,
+                backoff,
+            )
+        except BaseException:
+            with self._lock:
+                self._refreshing = False
+            raise
+        else:
+            with self._lock:
+                self._value = value
+                self._fetched_at = self._clock()
+                self._retry_after = 0.0
+                self._background_timeouts = 0
+                self._refreshing = False
+        finally:
+            try:
+                if not db.is_closed() and not db.in_transaction():
+                    db.close()
+            except (DatabaseError, InterfaceError, sqlite3.Error):
+                logger.debug(
+                    "Ignoring an error while releasing background recordings connection"
+                )
+
+
+def _recordings_bytes_cache(request: Request) -> _RecordingsBytesCache:
+    cache: _RecordingsBytesCache | None = getattr(
+        request.app, "_recordings_bytes_cache", None
+    )
+    if cache is not None:
+        return cache
+
+    with _CACHE_INIT_LOCK:
+        cache = getattr(request.app, "_recordings_bytes_cache", None)
+        if cache is None:
+            cache = _RecordingsBytesCache()
+            request.app._recordings_bytes_cache = cache
+
+    return cache
 
 
 def daily_bytes_query(cameras: list[str], now: float) -> Any:
@@ -213,7 +493,10 @@ def _daily_bytes_by_camera(cameras: list[str], now: float) -> dict[str, int] | N
     return daily
 
 
-def _storage_telemetry(config: FrigateConfig) -> dict[str, Any]:
+def _storage_telemetry(
+    config: FrigateConfig,
+    recordings_cache: _RecordingsBytesCache | None = None,
+) -> dict[str, Any]:
     total_bytes: int | None = None
     free_bytes: int | None = None
 
@@ -233,8 +516,12 @@ def _storage_telemetry(config: FrigateConfig) -> dict[str, Any]:
     if daily is not None and daily_total > 0 and free_bytes is not None:
         estimated_days_remaining = round(free_bytes / daily_total, 2)
 
+    recordings_bytes = (
+        recordings_cache.get() if recordings_cache is not None else _recordings_bytes()
+    )
+
     return {
-        "recordings_bytes": _recordings_bytes(),
+        "recordings_bytes": recordings_bytes,
         "total_bytes": total_bytes,
         "free_bytes": free_bytes,
         "per_camera_daily_bytes": daily if daily is not None else {},
@@ -333,7 +620,12 @@ def get_restart_state(request: Request) -> JSONResponse:
     "that are unavailable are null.",
 )
 def get_system_telemetry(request: Request) -> JSONResponse:
-    """Return the FalconView system telemetry."""
+    """Return the FalconView system telemetry.
+
+    storage.recordings_bytes is TTL-cached (300 s on SQLite, 1800 s on
+    PostgreSQL) and may be None while an initial PostgreSQL background
+    aggregation is running or when the database is unavailable.
+    """
     config: FrigateConfig = request.app.frigate_config
     database = getattr(request.app, "frigate_database", None)
 
@@ -341,7 +633,7 @@ def get_system_telemetry(request: Request) -> JSONResponse:
         content={
             "restart_state": _restart_state_snapshot(request),
             "database": _database_telemetry(config, database),
-            "storage": _storage_telemetry(config),
+            "storage": _storage_telemetry(config, _recordings_bytes_cache(request)),
             "memory": {
                 "malloc_arena_max": os.environ.get("MALLOC_ARENA_MAX"),
                 "semantic_text_model": _semantic_text_model(

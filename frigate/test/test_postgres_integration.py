@@ -23,7 +23,7 @@ from array import array
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from peewee import fn
+from peewee import DatabaseError, OperationalError, fn
 from playhouse import sqlite_ext
 
 from frigate.api.defs.query.recordings_query_parameters import (
@@ -37,7 +37,7 @@ from frigate.api.record import (
 )
 from frigate.api.review import review_summary
 from frigate.config.database import DatabaseConfig, PostgresPoolConfig
-from frigate.db.factory import DbRole, create_database
+from frigate.db.factory import DbRole, create_database, is_query_canceled
 from frigate.db.fields import JSONField
 from frigate.db.maintenance import run_migrations
 from frigate.db.pg_schema.schema import (
@@ -1221,6 +1221,33 @@ class TestPostgresReviewFixes(PostgresTestCase):
         migrate = create_migration_database(self.cfg)
         self.addCleanup(migrate.close_all)
         self.assertEqual(timeout(migrate), "0")
+
+    def test_statement_timeout_raises_peewee_operational_error(self):
+        with self.assertRaises(OperationalError) as ctx:
+            with self.db.maintenance_timeout(timeout_ms=50):
+                self.db.execute_sql("SELECT pg_sleep(1)")
+
+        self.assertIsInstance(ctx.exception, DatabaseError)
+        self.assertTrue(is_query_canceled(ctx.exception))
+        self.assertEqual(self.db.execute_sql("SELECT 1").fetchone(), (1,))
+
+    def test_autocommit_statement_timeout_raises_operational_error_without_reconnect(
+        self,
+    ):
+        pid = self.db.execute_sql("SELECT pg_backend_pid()").fetchone()[0]
+        self.addCleanup(lambda: self.db.execute_sql("RESET statement_timeout"))
+        self.db.execute_sql("SET statement_timeout = 50")
+
+        with self.assertNoLogs("frigate.db.postgres", level="WARNING"):
+            with self.assertRaises(OperationalError) as ctx:
+                self.db.execute_sql("SELECT pg_sleep(1)")
+
+        self.assertIsInstance(ctx.exception, DatabaseError)
+        self.assertTrue(is_query_canceled(ctx.exception))
+        self.assertEqual(
+            self.db.execute_sql("SELECT pg_backend_pid()").fetchone()[0], pid
+        )
+        self.assertEqual(self.db.execute_sql("SELECT 1").fetchone(), (1,))
 
 
 if __name__ == "__main__":

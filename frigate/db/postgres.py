@@ -11,10 +11,22 @@ from contextlib import contextmanager
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+import peewee
 import psycopg2
 import psycopg2.extensions
 import psycopg2.extras
-from peewee import DatabaseError, Insert, InterfaceError, OperationalError
+from peewee import (
+    DatabaseError,
+    DataError,
+    Insert,
+    IntegrityError,
+    InterfaceError,
+    InternalError,
+    NotSupportedError,
+    OperationalError,
+    PeeweeException,
+    ProgrammingError,
+)
 from playhouse.pool import PooledPostgresqlExtDatabase
 
 from frigate.config.database import PostgresPoolConfig
@@ -32,9 +44,17 @@ __all__ = [
     "FrigatePostgresDatabase",
     "build_session_options",
     "hnsw_index_name",
+    "is_query_canceled",
     "parse_db_url",
     "role_statement_timeout_ms",
 ]
+
+# psycopg2.errors.QueryCanceled inherits from psycopg2.extensions.QueryCanceledError,
+# which is absent from peewee's EXCEPTIONS table. Registering it globally covers
+# commit(), rollback(), begin(), and connect() alongside execute_sql().
+peewee.__exception_wrapper__.exceptions.setdefault(  # type: ignore[attr-defined]
+    "QueryCanceledError", OperationalError
+)
 
 EMBEDDING_DIMENSIONS = 768
 
@@ -263,6 +283,37 @@ def _after_fork_in_child(
 _MIN_HNSW_EF_SEARCH = 1
 _MAX_HNSW_EF_SEARCH = 1000
 
+# Defense-in-depth for any multi-hop psycopg2.Error subclass whose immediate
+# base is not registered in peewee's single-hop ExceptionWrapper lookup.
+_PSYCOPG2_ERROR_MAP: tuple[tuple[type[BaseException], type[PeeweeException]], ...] = (
+    (psycopg2.DataError, DataError),
+    (psycopg2.IntegrityError, IntegrityError),
+    (psycopg2.InternalError, InternalError),
+    (psycopg2.NotSupportedError, NotSupportedError),
+    (psycopg2.OperationalError, OperationalError),
+    (psycopg2.ProgrammingError, ProgrammingError),
+    (psycopg2.InterfaceError, InterfaceError),
+    (psycopg2.DatabaseError, DatabaseError),
+)
+
+
+def _wrap_psycopg2_error(exc: psycopg2.Error) -> PeeweeException:
+    """Translate an unwrapped psycopg2 error to its matching peewee class."""
+    for pg_type, peewee_type in _PSYCOPG2_ERROR_MAP:
+        if isinstance(exc, pg_type):
+            return peewee_type(exc, *exc.args)
+
+    return DatabaseError(exc, *exc.args)
+
+
+def is_query_canceled(exc: BaseException) -> bool:
+    """Return whether an exception wraps a PostgreSQL statement cancel or timeout."""
+    for candidate in (exc, getattr(exc, "orig", None), exc.__cause__):
+        if isinstance(candidate, psycopg2.extensions.QueryCanceledError):
+            return True
+
+    return False
+
 
 class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
     """Pooled PostgreSQL database that also implements the VectorStore protocol."""
@@ -482,6 +533,14 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
         except psycopg2.Error:
             return False
 
+    def _execute_sql_wrapped(
+        self, sql: str, params: Any = None, *args: Any, **kwargs: Any
+    ) -> Any:
+        try:
+            return super().execute_sql(sql, params, *args, **kwargs)
+        except psycopg2.Error as exc:
+            raise _wrap_psycopg2_error(exc) from exc
+
     def execute_sql(
         self, sql: str, params: Any = None, *args: Any, **kwargs: Any
     ) -> Any:
@@ -494,7 +553,7 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
         in the transaction is gone.
         """
         try:
-            return super().execute_sql(sql, params, *args, **kwargs)
+            return self._execute_sql_wrapped(sql, params, *args, **kwargs)
         except (OperationalError, InterfaceError):
             conn = self._state.conn
 
@@ -508,7 +567,7 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
             logger.warning("Lost the PostgreSQL connection, reconnecting")
             self._discard_state_connection()
 
-        return super().execute_sql(sql, params, *args, **kwargs)
+        return self._execute_sql_wrapped(sql, params, *args, **kwargs)
 
     @contextmanager
     def maintenance_timeout(self, timeout_ms: int | None = None) -> Iterator[None]:

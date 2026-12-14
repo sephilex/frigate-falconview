@@ -1,11 +1,12 @@
 """Single place where Frigate opens its database connections."""
 
 import logging
+import sys
 from contextlib import AbstractContextManager, nullcontext
 from enum import Enum
 from typing import TYPE_CHECKING, TypeAlias
 
-from peewee import Database
+from peewee import Database, Proxy
 from playhouse.sqlite_ext import SqliteExtDatabase
 
 from frigate.config.database import DatabaseConfig, DatabaseEngineEnum
@@ -21,6 +22,8 @@ __all__ = [
     "DbRole",
     "FrigateDatabase",
     "is_postgres",
+    "is_postgres_database",
+    "is_query_canceled",
     "create_database",
     "create_migration_database",
     "maintenance_timeout",
@@ -157,3 +160,27 @@ def maintenance_timeout(db: Database | None) -> AbstractContextManager[None]:
         return nullcontext()
 
     return timeout()  # type: ignore[no-any-return]
+
+
+def is_postgres_database(db: object) -> bool:
+    """Return whether db is a FrigatePostgresDatabase without importing psycopg2."""
+    postgres_mod = sys.modules.get("frigate.db.postgres")
+    if postgres_mod is None:
+        return False
+
+    target = db.obj if isinstance(db, Proxy) else db
+    return isinstance(target, postgres_mod.FrigatePostgresDatabase)
+
+
+def is_query_canceled(exc: BaseException) -> bool:
+    """Return whether exc wraps a PostgreSQL statement timeout or cancel."""
+    postgres_mod = sys.modules.get("frigate.db.postgres")
+    if postgres_mod is not None:
+        return bool(postgres_mod.is_query_canceled(exc))
+
+    try:
+        from frigate.db import postgres
+    except ImportError:
+        return False
+
+    return bool(postgres.is_query_canceled(exc))

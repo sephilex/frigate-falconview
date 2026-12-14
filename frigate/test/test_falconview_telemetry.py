@@ -5,15 +5,19 @@ import os
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from collections import namedtuple
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import psycopg2.errors
 import ruamel.yaml
 from fastapi.testclient import TestClient
+from peewee import OperationalError
 from playhouse.pool import PooledPostgresqlDatabase
 
 from frigate.api import falconview
@@ -787,6 +791,28 @@ class TestTelemetrySqlite(FalconViewHttpTestCase):
 
         self.assertEqual(body["database"]["sqlite"]["last_vacuum_at"], 1700000000.0)
 
+    def test_query_canceled_returns_200_with_null_recordings_bytes(self) -> None:
+        app = self.make_app()
+        canceled = OperationalError(
+            psycopg2.errors.QueryCanceled(
+                "canceling statement due to statement timeout"
+            )
+        )
+
+        with (
+            patch(
+                "frigate.api.falconview._query_recordings_bytes",
+                side_effect=canceled,
+            ),
+            AuthTestClient(app) as client,
+        ):
+            resp = client.get("/falconview/system/telemetry")
+
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        assert_telemetry_shape(self, body)
+        self.assertIsNone(body["storage"]["recordings_bytes"])
+
     def test_daily_query_uses_an_index(self) -> None:
         sql, params = falconview.daily_bytes_query(
             ["front_door", "back"], time.time()
@@ -852,6 +878,467 @@ class TestTelemetrySqlite(FalconViewHttpTestCase):
             self.assertIsNone(model["supported"])
             self.assertIsNone(model["loaded"])
             self.assertIsNone(model["idle_seconds"])
+
+
+class _FakePostgresDb:
+    """Minimal PostgreSQL-like database stub supporting maintenance_timeout."""
+
+    def __init__(
+        self,
+        *,
+        maintenance_statement_timeout_ms: int = 600_000,
+        in_transaction_value: bool = False,
+    ) -> None:
+        self.maintenance_statement_timeout_ms = maintenance_statement_timeout_ms
+        self.in_transaction_value = in_transaction_value
+        self.timeouts: list[int | None] = []
+        self.closed_calls = 0
+
+    @contextmanager
+    def maintenance_timeout(self, timeout_ms: int | None = None):
+        self.timeouts.append(timeout_ms)
+        yield
+
+    def execute_sql(self, sql: str, params: Any = None) -> Any:
+        raise AssertionError(f"Unexpected SQL call: {sql}")
+
+    def is_closed(self) -> bool:
+        return False
+
+    def in_transaction(self) -> bool:
+        return self.in_transaction_value
+
+    def close(self) -> None:
+        self.closed_calls += 1
+
+
+class TestRecordingsBytesCache(unittest.TestCase):
+    def test_sqlite_inline_ttl_and_backoff(self) -> None:
+        now = [100.0]
+        cache = falconview._RecordingsBytesCache(
+            ttl_seconds=300.0,
+            retry_backoff_seconds=60.0,
+            clock=lambda: now[0],
+        )
+        sqlite_db = object()
+
+        with (
+            patch.object(Recordings._meta, "database", sqlite_db),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes",
+                side_effect=[
+                    12 << 20,
+                    15 << 20,
+                    sqlite3.OperationalError("database is locked"),
+                    18 << 20,
+                ],
+            ) as query,
+        ):
+            self.assertEqual(cache.get(), 12 << 20)
+            self.assertEqual(cache.get(), 12 << 20)
+            self.assertEqual(query.call_count, 1)
+
+            now[0] += 301.0
+            self.assertEqual(cache.get(), 15 << 20)
+            self.assertEqual(query.call_count, 2)
+
+            # query error keeps the last value and applies retry backoff
+            now[0] += 301.0
+            self.assertEqual(cache.get(), 15 << 20)
+            self.assertEqual(query.call_count, 3)
+
+            now[0] += 30.0
+            self.assertEqual(cache.get(), 15 << 20)
+            self.assertEqual(query.call_count, 3)
+
+            now[0] += 31.0
+            self.assertEqual(cache.get(), 18 << 20)
+            self.assertEqual(query.call_count, 4)
+
+    def test_mock_database_uses_inline_path_without_background_thread(self) -> None:
+        cache = falconview._RecordingsBytesCache()
+        mock_db = MagicMock()
+
+        with (
+            patch.object(Recordings._meta, "database", mock_db),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes", return_value=5 << 20
+            ),
+            patch("frigate.api.falconview.threading.Thread") as thread_cls,
+        ):
+            self.assertEqual(cache.get(), 5 << 20)
+
+        thread_cls.assert_not_called()
+
+    def test_postgres_cold_inline_success_skips_background_thread(self) -> None:
+        now = [100.0]
+        cache = falconview._RecordingsBytesCache(
+            pg_ttl_seconds=1800.0,
+            inline_timeout_ms=1500,
+            clock=lambda: now[0],
+        )
+        pg_db = _FakePostgresDb()
+
+        with (
+            patch.object(Recordings._meta, "database", pg_db),
+            patch(
+                "frigate.api.falconview.is_postgres_database",
+                side_effect=lambda db: db is pg_db,
+            ),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes", return_value=8 << 20
+            ) as query,
+            patch("frigate.api.falconview.threading.Thread") as thread_cls,
+        ):
+            self.assertEqual(cache.get(), 8 << 20)
+            # still cached well past the 300s SQLite TTL
+            now[0] += 600.0
+            self.assertEqual(cache.get(), 8 << 20)
+
+        query.assert_called_once_with(pg_db)
+        thread_cls.assert_not_called()
+        self.assertEqual(pg_db.timeouts, [1500])
+
+    def test_postgres_cold_timeout_hands_off_and_deduplicates_background(self) -> None:
+        now = [100.0]
+        cache = falconview._RecordingsBytesCache(
+            pg_ttl_seconds=1800.0,
+            inline_timeout_ms=1500,
+            background_timeout_ms=120_000,
+            clock=lambda: now[0],
+        )
+        pg_db = _FakePostgresDb(maintenance_statement_timeout_ms=600_000)
+        bg_started = threading.Event()
+        bg_release = threading.Event()
+        spawned: list[threading.Thread] = []
+        orig_thread = threading.Thread
+
+        def capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
+            thread = orig_thread(*args, **kwargs)
+            spawned.append(thread)
+            return thread
+
+        def fake_query(_db: Any = None) -> int:
+            if len(pg_db.timeouts) == 1:
+                raise OperationalError(
+                    psycopg2.errors.QueryCanceled(
+                        "canceling statement due to statement timeout"
+                    )
+                )
+            bg_started.set()
+            bg_release.wait(timeout=5)
+            return 42 << 20
+
+        with (
+            patch.object(Recordings._meta, "database", pg_db),
+            patch(
+                "frigate.api.falconview.is_postgres_database",
+                side_effect=lambda db: db is pg_db,
+            ),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes", side_effect=fake_query
+            ),
+            patch(
+                "frigate.api.falconview.threading.Thread", side_effect=capture_thread
+            ),
+        ):
+            self.assertIsNone(cache.get())
+            self.assertTrue(bg_started.wait(timeout=5))
+            # concurrent or repeated calls while refreshing never start a second thread
+            self.assertIsNone(cache.get())
+            self.assertEqual(len(spawned), 1)
+            bg_release.set()
+            spawned[0].join(timeout=5)
+            self.assertFalse(spawned[0].is_alive())
+            self.assertEqual(cache.get(), 42 << 20)
+
+        self.assertEqual(pg_db.timeouts, [1500, 120_000])
+        self.assertEqual(pg_db.closed_calls, 1)
+
+    def test_postgres_stale_cache_returns_stale_while_refreshing(self) -> None:
+        now = [100.0]
+        cache = falconview._RecordingsBytesCache(
+            pg_ttl_seconds=1800.0,
+            background_timeout_ms=120_000,
+            clock=lambda: now[0],
+        )
+        pg_db = _FakePostgresDb(maintenance_statement_timeout_ms=45_000)
+        bg_started = threading.Event()
+        bg_release = threading.Event()
+        spawned: list[threading.Thread] = []
+        orig_thread = threading.Thread
+
+        def capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
+            thread = orig_thread(*args, **kwargs)
+            spawned.append(thread)
+            return thread
+
+        def fake_query(_db: Any = None) -> int:
+            if len(pg_db.timeouts) == 1:
+                return 10 << 20
+            bg_started.set()
+            bg_release.wait(timeout=5)
+            return 20 << 20
+
+        with (
+            patch.object(Recordings._meta, "database", pg_db),
+            patch(
+                "frigate.api.falconview.is_postgres_database",
+                side_effect=lambda db: db is pg_db,
+            ),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes", side_effect=fake_query
+            ),
+            patch(
+                "frigate.api.falconview.threading.Thread", side_effect=capture_thread
+            ),
+        ):
+            self.assertEqual(cache.get(), 10 << 20)
+            now[0] += 1801.0
+            self.assertEqual(cache.get(), 10 << 20)
+            self.assertTrue(bg_started.wait(timeout=5))
+            self.assertEqual(len(spawned), 1)
+            bg_release.set()
+            spawned[0].join(timeout=5)
+            self.assertFalse(spawned[0].is_alive())
+            self.assertEqual(cache.get(), 20 << 20)
+
+        self.assertEqual(pg_db.timeouts, [1500, 45_000])
+        self.assertEqual(pg_db.closed_calls, 1)
+
+    def test_postgres_non_timeout_cold_error_applies_backoff_without_thread(
+        self,
+    ) -> None:
+        now = [100.0]
+        cache = falconview._RecordingsBytesCache(
+            retry_backoff_seconds=60.0,
+            clock=lambda: now[0],
+        )
+        pg_db = _FakePostgresDb()
+
+        with (
+            patch.object(Recordings._meta, "database", pg_db),
+            patch(
+                "frigate.api.falconview.is_postgres_database",
+                side_effect=lambda db: db is pg_db,
+            ),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes",
+                side_effect=[OperationalError("connection refused"), 16 << 20],
+            ) as query,
+            patch("frigate.api.falconview.threading.Thread") as thread_cls,
+        ):
+            self.assertIsNone(cache.get())
+            thread_cls.assert_not_called()
+
+            now[0] += 30.0
+            self.assertIsNone(cache.get())
+            self.assertEqual(query.call_count, 1)
+
+            now[0] += 31.0
+            self.assertEqual(cache.get(), 16 << 20)
+            self.assertEqual(query.call_count, 2)
+
+    def test_postgres_background_failure_keeps_prefer_background_and_caps_zero_timeout(
+        self,
+    ) -> None:
+        now = [100.0]
+        cache = falconview._RecordingsBytesCache(
+            pg_ttl_seconds=1800.0,
+            retry_backoff_seconds=60.0,
+            background_timeout_ms=120_000,
+            clock=lambda: now[0],
+        )
+        # maintenance_statement_timeout_ms=0 must still get a non-zero background cap
+        pg_db = _FakePostgresDb(maintenance_statement_timeout_ms=0)
+        spawned: list[threading.Thread] = []
+        orig_thread = threading.Thread
+
+        def capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
+            thread = orig_thread(*args, **kwargs)
+            spawned.append(thread)
+            return thread
+
+        with (
+            patch.object(Recordings._meta, "database", pg_db),
+            patch(
+                "frigate.api.falconview.is_postgres_database",
+                side_effect=lambda db: db is pg_db,
+            ),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes",
+                side_effect=[
+                    OperationalError(psycopg2.errors.QueryCanceled("inline timeout")),
+                    OperationalError(
+                        psycopg2.errors.QueryCanceled("background timeout")
+                    ),
+                    99 << 20,
+                ],
+            ) as query,
+            patch(
+                "frigate.api.falconview.threading.Thread", side_effect=capture_thread
+            ),
+        ):
+            self.assertIsNone(cache.get())
+            self.assertEqual(len(spawned), 1)
+            spawned[0].join(timeout=5)
+            self.assertFalse(spawned[0].is_alive())
+
+            # inside retry backoff window: does not hit DB again
+            now[0] += 30.0
+            self.assertIsNone(cache.get())
+            self.assertEqual(query.call_count, 2)
+
+            # after retry backoff: sticky _prefer_background skips the 1.5s inline wait
+            now[0] += 31.0
+            self.assertIsNone(cache.get())
+            self.assertEqual(len(spawned), 2)
+            spawned[1].join(timeout=5)
+            self.assertFalse(spawned[1].is_alive())
+            self.assertEqual(cache.get(), 99 << 20)
+
+        self.assertEqual(pg_db.timeouts, [1500, 120_000, 120_000])
+        self.assertEqual(pg_db.closed_calls, 2)
+
+    def test_postgres_background_timeouts_back_off_exponentially_and_reset(
+        self,
+    ) -> None:
+        now = [100.0]
+        cache = falconview._RecordingsBytesCache(
+            pg_ttl_seconds=1800.0,
+            retry_backoff_seconds=60.0,
+            max_retry_backoff_seconds=240.0,
+            clock=lambda: now[0],
+        )
+        pg_db = _FakePostgresDb()
+        spawned: list[threading.Thread] = []
+        orig_thread = threading.Thread
+
+        def capture_thread(*args: Any, **kwargs: Any) -> threading.Thread:
+            thread = orig_thread(*args, **kwargs)
+            spawned.append(thread)
+            return thread
+
+        def canceled(message: str) -> OperationalError:
+            return OperationalError(psycopg2.errors.QueryCanceled(message))
+
+        def refresh_in_background() -> int | None:
+            started = len(spawned)
+            result = cache.get()
+            self.assertEqual(len(spawned), started + 1)
+            spawned[-1].join(timeout=5)
+            self.assertFalse(spawned[-1].is_alive())
+            return result
+
+        def assert_waits_until(retry_at: float) -> None:
+            calls = query.call_count
+            now[0] = retry_at - 1.0
+            self.assertEqual(cache.get(), cache._value)
+            self.assertEqual(query.call_count, calls)
+            now[0] = retry_at
+
+        with (
+            patch.object(Recordings._meta, "database", pg_db),
+            patch(
+                "frigate.api.falconview.is_postgres_database",
+                side_effect=lambda db: db is pg_db,
+            ),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes",
+                side_effect=[
+                    canceled("inline"),
+                    canceled("background 1"),
+                    canceled("background 2"),
+                    canceled("background 3"),
+                    canceled("background 4"),
+                    OperationalError("connection refused"),
+                    5 << 20,
+                    canceled("background after success"),
+                    6 << 20,
+                ],
+            ) as query,
+            patch(
+                "frigate.api.falconview.threading.Thread", side_effect=capture_thread
+            ),
+        ):
+            # inline timeout hands off, first background timeout waits 60 s
+            self.assertIsNone(refresh_in_background())
+            assert_waits_until(160.0)
+
+            # consecutive timeouts double the wait: 120 s, then 240 s
+            self.assertIsNone(refresh_in_background())
+            assert_waits_until(280.0)
+            self.assertIsNone(refresh_in_background())
+            assert_waits_until(520.0)
+
+            # the wait is capped at max_retry_backoff_seconds
+            self.assertIsNone(refresh_in_background())
+            assert_waits_until(760.0)
+
+            # a non-timeout failure uses the base backoff
+            self.assertIsNone(refresh_in_background())
+            assert_waits_until(820.0)
+
+            # success resets the timeout streak
+            self.assertIsNone(refresh_in_background())
+            self.assertEqual(cache.get(), 5 << 20)
+
+            # stale-while-revalidate: the next timeout starts again at 60 s
+            now[0] += 1800.0
+            self.assertEqual(refresh_in_background(), 5 << 20)
+            assert_waits_until(now[0] + 60.0)
+            self.assertEqual(refresh_in_background(), 5 << 20)
+            self.assertEqual(cache.get(), 6 << 20)
+
+        self.assertEqual(query.call_count, 9)
+
+    def test_start_background_refresh_handles_thread_errors_and_transaction_close(
+        self,
+    ) -> None:
+        now = [100.0]
+        cache = falconview._RecordingsBytesCache(
+            retry_backoff_seconds=60.0,
+            clock=lambda: now[0],
+        )
+        pg_db = _FakePostgresDb(in_transaction_value=True)
+
+        with (
+            patch.object(Recordings._meta, "database", pg_db),
+            patch(
+                "frigate.api.falconview.is_postgres_database",
+                side_effect=lambda db: db is pg_db,
+            ),
+            patch(
+                "frigate.api.falconview._query_recordings_bytes",
+                side_effect=[
+                    OperationalError(psycopg2.errors.QueryCanceled("timeout")),
+                    OperationalError(psycopg2.errors.QueryCanceled("timeout")),
+                    77 << 20,
+                ],
+            ),
+            patch.object(
+                threading.Thread, "start", side_effect=RuntimeError("cannot start")
+            ),
+        ):
+            self.assertIsNone(cache.get())
+            self.assertFalse(cache._refreshing)
+
+            # after backoff, an unexpected BaseException also resets _refreshing
+            now[0] += 61.0
+            with patch.object(
+                threading.Thread, "start", side_effect=MemoryError("oom")
+            ):
+                with self.assertRaises(MemoryError):
+                    cache.get()
+            self.assertFalse(cache._refreshing)
+
+        # verify _background_refresh does not close when in_transaction() is True
+        with patch(
+            "frigate.api.falconview._query_recordings_bytes", return_value=77 << 20
+        ):
+            cache._background_refresh(pg_db)
+        self.assertEqual(pg_db.closed_calls, 0)
+        self.assertEqual(cache._value, 77 << 20)
 
 
 class TestTelemetryEngineParity(FalconViewHttpTestCase):
@@ -1284,6 +1771,98 @@ if _real_pg_url():
             text = "\n".join(plan)
             self.assertNotIn("Seq Scan on recordings", text)
             self.assertIn("Index", text)
+
+        def test_recordings_bytes_query_can_use_index(self) -> None:
+            with self.db.atomic():
+                self.db.execute_sql("SET LOCAL enable_seqscan = off")
+                plan = [
+                    row[0]
+                    for row in self.db.execute_sql(
+                        f"EXPLAIN {falconview._POSTGRES_RECORDINGS_BYTES_SQL}"
+                    ).fetchall()
+                ]
+
+            text = "\n".join(plan)
+            self.assertNotIn("Seq Scan on recordings", text)
+            self.assertIn("recordings_camera_segment_size", text)
+
+        def test_telemetry_returns_200_on_inline_timeout_and_populates_in_background(
+            self,
+        ) -> None:
+            now = time.time()
+            for rec_id, start, size in (
+                ("t1", now - 100, 3.0),
+                ("t2", now - 200, 5.0),
+            ):
+                Recordings.insert(
+                    id=rec_id,
+                    path=f"/media/{rec_id}.mp4",
+                    camera="front_door",
+                    start_time=start,
+                    end_time=start + 10,
+                    duration=10,
+                    motion=0,
+                    segment_size=size,
+                ).execute()
+
+            app = self._app()
+            app._recordings_bytes_cache = falconview._RecordingsBytesCache(
+                inline_timeout_ms=50
+            )
+            real_query = falconview._query_recordings_bytes
+            calls = 0
+            # patching threading.Thread globally would also replace the thread
+            # TestClient starts for its anyio portal and hang the client, so
+            # track the background refresh method instead
+            orig_background = falconview._RecordingsBytesCache._background_refresh
+            background_runs: list[str] = []
+            background_done = threading.Event()
+
+            def tracked_background(
+                cache: falconview._RecordingsBytesCache, db: Any
+            ) -> None:
+                background_runs.append(threading.current_thread().name)
+                try:
+                    orig_background(cache, db)
+                finally:
+                    background_done.set()
+
+            def slow_then_real(db: Any = None) -> int:
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    db.execute_sql("SELECT pg_sleep(0.3)")
+                return real_query(db)
+
+            with (
+                patch(
+                    "frigate.api.falconview.shutil.disk_usage",
+                    return_value=DiskUsage(100 << 30, 0, 30 << 20),
+                ),
+                patch(
+                    "frigate.api.falconview._query_recordings_bytes",
+                    side_effect=slow_then_real,
+                ),
+                patch.object(
+                    falconview._RecordingsBytesCache,
+                    "_background_refresh",
+                    tracked_background,
+                ),
+                AuthTestClient(app) as client,
+            ):
+                first = client.get("/falconview/system/telemetry")
+                self.assertEqual(first.status_code, 200)
+                first_body = first.json()
+                assert_telemetry_shape(self, first_body)
+                self.assertEqual(first_body["database"]["engine"], "postgresql")
+                self.assertIsNone(first_body["storage"]["recordings_bytes"])
+
+                self.assertTrue(background_done.wait(timeout=5))
+                self.assertEqual(background_runs, ["fv-recordings-bytes"])
+
+                second = client.get("/falconview/system/telemetry")
+                self.assertEqual(second.status_code, 200)
+                self.assertEqual(second.json()["storage"]["recordings_bytes"], 8 << 20)
 
 
 def urlparse_password(url: str | None) -> str:
