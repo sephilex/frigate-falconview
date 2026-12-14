@@ -224,7 +224,13 @@ describe("route guards", () => {
         data: { admin_first_time_login: false },
       },
     });
-    expect(byTestId(container, "login-page")).not.toBeNull();
+    await vi.waitFor(
+      async () => {
+        await flush(2);
+        expect(byTestId(container, "login-page")).not.toBeNull();
+      },
+      { timeout: 5000 },
+    );
     expect(container.querySelector("nav")).toBeNull();
     expect(FakeWebSocket.instances).toHaveLength(0);
     expect(api.calls("GET", "profile")).toHaveLength(0);
