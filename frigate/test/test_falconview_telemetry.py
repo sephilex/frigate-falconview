@@ -817,10 +817,8 @@ class TestTelemetrySqlite(FalconViewHttpTestCase):
         sql, params = falconview.daily_bytes_query(
             ["front_door", "back"], time.time()
         ).sql()
-        conn = sqlite3.connect(TEST_DB)
-        self.addCleanup(conn.close)
-
-        plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
+        rows = self.db.execute_sql(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+        plan = [row[3] for row in rows]
 
         self.assertTrue(any("INDEX" in detail for detail in plan), plan)
         self.assertFalse(
