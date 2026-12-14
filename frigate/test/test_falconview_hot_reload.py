@@ -1154,10 +1154,15 @@ class TestConfigSetHotReloadEndpoint(BaseTestHttp):
     def test_frontend_camera_update_enum_matches_backend(self) -> None:
         from frigate.config.camera.updater import CameraConfigUpdateEnum
 
-        effect_meta = (
+        effect_meta_path = (
             Path(__file__).resolve().parents[2]
             / "falconview-web/src/features/settings/effectMeta.ts"
-        ).read_text(encoding="utf-8")
+        )
+        if not effect_meta_path.is_file():
+            self.skipTest(
+                "falconview-web sources are not present in this runtime container"
+            )
+        effect_meta = effect_meta_path.read_text(encoding="utf-8")
 
         cam_match = re.search(
             r"export const BACKEND_CAMERA_UPDATE_ENUMS:\s*ReadonlySet<string>\s*=\s*new Set\(\[(.*?)\]\);",

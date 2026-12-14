@@ -8,7 +8,6 @@ import os
 import platform
 import traceback
 import urllib
-from collections import Counter
 from datetime import datetime, timedelta
 from functools import reduce
 from io import StringIO
@@ -885,22 +884,25 @@ def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> No
         if not isinstance(inputs, list):
             continue
         existing = config.cameras.get(camera_name)
-        existing_paths = (
-            [inp.path for inp in existing.ffmpeg.inputs] if existing is not None else []
-        )
+        existing_inputs = existing.ffmpeg.inputs if existing is not None else []
+        existing_paths = [inp.path for inp in existing_inputs]
         existing_masked = [clean_camera_user_pass(p) for p in existing_paths]
-        existing_masked_counts = Counter(existing_masked)
-        incoming_masked_positions = [
-            (idx, inp["path"])
-            for idx, inp in enumerate(inputs)
-            if isinstance(inp, dict)
-            and isinstance(inp.get("path"), str)
-            and _has_masked_camera_credentials(inp["path"])
+        existing_roles = [
+            frozenset(str(getattr(r, "value", r)) for r in inp.roles)
+            for inp in existing_inputs
         ]
-        same_length_and_positions = len(inputs) == len(existing_masked) and all(
-            idx < len(existing_masked) and existing_masked[idx] == m_path
-            for idx, m_path in incoming_masked_positions
-        )
+        existing_dup_indices: dict[str, list[int]] = {}
+        for orig_idx, masked_candidate in enumerate(existing_masked):
+            existing_dup_indices.setdefault(masked_candidate, []).append(orig_idx)
+
+        incoming_dup_indices: dict[str, list[int]] = {}
+        for idx, inp in enumerate(inputs):
+            if not isinstance(inp, dict):
+                continue
+            cand_path = inp.get("path")
+            if isinstance(cand_path, str) and _has_masked_camera_credentials(cand_path):
+                incoming_dup_indices.setdefault(cand_path, []).append(idx)
+
         used_indices: set[int] = set()
         for index, input_obj in enumerate(inputs):
             if not isinstance(input_obj, dict):
@@ -911,13 +913,39 @@ def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> No
             if not _has_masked_camera_credentials(path):
                 continue
 
-            if existing_masked_counts[path] > 1 and not same_length_and_positions:
-                raise MaskedCameraPathError(
-                    "Enter the stream credentials again when removing or reordering duplicate masked camera paths"
-                )
-
             matched_index: int | None = None
-            if (
+            dup_orig_indices = existing_dup_indices.get(path, [])
+            if len(dup_orig_indices) > 1:
+                if len(incoming_dup_indices.get(path, [])) != len(dup_orig_indices):
+                    raise MaskedCameraPathError(
+                        "Enter the stream credentials again when removing or adding duplicate masked camera paths"
+                    )
+                raw_roles = input_obj.get("roles")
+                incoming_roles = (
+                    frozenset(str(r) for r in raw_roles)
+                    if isinstance(raw_roles, list)
+                    else None
+                )
+                role_matches = [
+                    i
+                    for i in dup_orig_indices
+                    if incoming_roles is not None
+                    and existing_roles[i] == incoming_roles
+                ]
+                if len(role_matches) == 1 and role_matches[0] not in used_indices:
+                    matched_index = role_matches[0]
+                elif (
+                    len(role_matches) > 1
+                    and incoming_dup_indices.get(path) == dup_orig_indices
+                    and index in role_matches
+                    and index not in used_indices
+                ):
+                    matched_index = index
+                else:
+                    raise MaskedCameraPathError(
+                        "Enter the stream credentials again when changing roles or reordering duplicate masked camera paths"
+                    )
+            elif (
                 index < len(existing_masked)
                 and index not in used_indices
                 and existing_masked[index] == path

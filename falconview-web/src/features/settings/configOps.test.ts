@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { installFakeApi, type FakeApi } from "@/test/fakeApi";
 import {
@@ -205,6 +207,26 @@ describe("Zero-YAML Settings effect classification & batching", () => {
         "config/cameras/front_door/remove",
       ),
     ).toBe("config/cameras/front_door/remove");
+
+    // Bidirectional parity check against backend CameraConfigUpdateEnum (runs in PR and release CI)
+    const updaterPath = [
+      resolve(process.cwd(), "../frigate/config/camera/updater.py"),
+      resolve(process.cwd(), "frigate/config/camera/updater.py"),
+    ].find((p) => existsSync(p));
+    expect(updaterPath).toBeDefined();
+    const updaterSource = readFileSync(updaterPath!, "utf-8");
+    const enumBlock = updaterSource.match(
+      /class CameraConfigUpdateEnum\([^)]*\):([\s\S]*?)(?:\r?\n@|\r?\nclass |\r?\ndef |$)/,
+    )?.[1];
+    expect(enumBlock).toBeDefined();
+    const backendEnums = new Set(
+      Array.from(
+        enumBlock!.matchAll(/^\s+[a-z_]+\s*=\s*"([^"]+)"/gm),
+        (m) => m[1],
+      ),
+    );
+    expect(backendEnums.size).toBeGreaterThan(0);
+    expect(BACKEND_CAMERA_UPDATE_ENUMS).toEqual(backendEnums);
   });
 
   it("groups batches by (requires_restart, update_topic) cleanly", () => {
