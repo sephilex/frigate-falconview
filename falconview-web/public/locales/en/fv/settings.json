@@ -161,6 +161,8 @@
     "clickHint": "Click canvas to append vertices (0-1 normalized), drag vertices to adjust, or select a vertex and use arrow keys (Shift for larger steps) and numeric X/Y inputs.",
     "vertices": "Vertices",
     "nudgeHint": "Selected vertex #{{index}}: arrow keys nudge 0.005 (Shift 0.02), Delete removes vertex.",
+    "pixelCoordsReadOnly": "Legacy pixel coordinates are read-only here until detect width and height are configured; edit them in Raw YAML.",
+    "pixelCoordsNormalizedHint": "Converted legacy pixel coordinates using {{width}}x{{height}} detect resolution. Saving will write normalized coordinates.",
     "objectsLabel": "Tracked objects for zone",
     "inertiaLabel": "Zone inertia (frames)",
     "filterObjectLabel": "Mask target object",

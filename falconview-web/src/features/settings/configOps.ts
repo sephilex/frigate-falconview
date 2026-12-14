@@ -16,6 +16,23 @@ export function hasMaskedStreamCredentials(path: string | undefined): boolean {
   return path.includes("://*:*@") || path.includes("user=*&password=*");
 }
 
+/** Recursively detects redacted credential sentinels or masked RTSP URLs inside a value. */
+export function containsRedactedCredential(value: unknown): boolean {
+  if (typeof value === "string") {
+    return (
+      value === REDACTED_CREDENTIAL_SENTINEL ||
+      hasMaskedStreamCredentials(value)
+    );
+  }
+  if (Array.isArray(value)) {
+    return value.some(containsRedactedCredential);
+  }
+  if (value && typeof value === "object") {
+    return Object.values(value).some(containsRedactedCredential);
+  }
+  return false;
+}
+
 /** Reads a value at a dot-delimited config path safely. */
 export function getConfigPath(obj: unknown, path: string): unknown {
   if (!obj || typeof obj !== "object") return undefined;
@@ -165,7 +182,7 @@ export async function commitConfigBatches(
       if (batch.requires_restart === 1) anyRestartRequired = true;
       for (const patch of batch.patches) {
         succeededPaths.push(patch.path);
-        if (patch.previousValue === REDACTED_CREDENTIAL_SENTINEL) {
+        if (containsRedactedCredential(patch.previousValue)) {
           skippedCredentialUndoCount += 1;
           continue;
         }
@@ -214,19 +231,48 @@ export function resolveInheritance(
   return "inherited";
 }
 
-/** Parses "0.1,0.2,0.8,0.2,0.8,0.9" normalized coordinates into points. */
-export function parseCoordinateString(
-  coords: string | undefined,
-): CanvasPoint[] {
+function parseFiniteCoordinateNumbers(coords: string | undefined): number[] {
   if (!coords) return [];
-  const nums = coords
+  return coords
     .split(",")
     .map((part) => parseFloat(part.trim()))
     .filter((n) => Number.isFinite(n));
+}
+
+/** Returns true when a zone/mask coordinate string uses >1 legacy pixel coordinates. */
+export function hasPixelCoordinates(coords: string | undefined): boolean {
+  return parseFiniteCoordinateNumbers(coords).some((n) => n > 1);
+}
+
+/** Parses normalized [0..1] (or pixel with detect width/height) coordinates into points. */
+export function parseCoordinateString(
+  coords: string | undefined,
+  dimensions?: { width?: number | null; height?: number | null },
+): CanvasPoint[] {
+  const nums = parseFiniteCoordinateNumbers(coords);
+  if (nums.length < 2) return [];
+  const hasPixel = nums.some((n) => n > 1);
+  let width = 1;
+  let height = 1;
+  if (hasPixel) {
+    if (
+      typeof dimensions?.width === "number" &&
+      dimensions.width > 0 &&
+      typeof dimensions?.height === "number" &&
+      dimensions.height > 0
+    ) {
+      width = dimensions.width;
+      height = dimensions.height;
+    } else {
+      return [];
+    }
+  }
   const points: CanvasPoint[] = [];
   for (let i = 0; i + 1 < nums.length; i += 2) {
-    const x = Math.min(1, Math.max(0, Number(nums[i].toFixed(3))));
-    const y = Math.min(1, Math.max(0, Number(nums[i + 1].toFixed(3))));
+    const nx = nums[i] / width;
+    const ny = nums[i + 1] / height;
+    const x = Math.min(1, Math.max(0, Number(nx.toFixed(3))));
+    const y = Math.min(1, Math.max(0, Number(ny.toFixed(3))));
     points.push([x, y]);
   }
   return points;

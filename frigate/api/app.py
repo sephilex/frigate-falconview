@@ -8,6 +8,7 @@ import os
 import platform
 import traceback
 import urllib
+from collections import Counter
 from datetime import datetime, timedelta
 from functools import reduce
 from io import StringIO
@@ -888,6 +889,18 @@ def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> No
             [inp.path for inp in existing.ffmpeg.inputs] if existing is not None else []
         )
         existing_masked = [clean_camera_user_pass(p) for p in existing_paths]
+        existing_masked_counts = Counter(existing_masked)
+        incoming_masked_positions = [
+            (idx, inp["path"])
+            for idx, inp in enumerate(inputs)
+            if isinstance(inp, dict)
+            and isinstance(inp.get("path"), str)
+            and _has_masked_camera_credentials(inp["path"])
+        ]
+        same_length_and_positions = len(inputs) == len(existing_masked) and all(
+            idx < len(existing_masked) and existing_masked[idx] == m_path
+            for idx, m_path in incoming_masked_positions
+        )
         used_indices: set[int] = set()
         for index, input_obj in enumerate(inputs):
             if not isinstance(input_obj, dict):
@@ -897,6 +910,11 @@ def _restore_masked_camera_paths(config_data: dict, config: FrigateConfig) -> No
                 continue
             if not _has_masked_camera_credentials(path):
                 continue
+
+            if existing_masked_counts[path] > 1 and not same_length_and_positions:
+                raise MaskedCameraPathError(
+                    "Enter the stream credentials again when removing or reordering duplicate masked camera paths"
+                )
 
             matched_index: int | None = None
             if (

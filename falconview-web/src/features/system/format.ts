@@ -496,13 +496,23 @@ export function buildHealthRows(
       section: "memory",
     });
   } else if (textModel.loaded === true) {
-    items.push({
-      id: "memory",
-      severity: "ok",
-      summaryKey: "health.items.memory.loaded",
-      summaryParams: { idle: Math.round(textModel.idle_seconds ?? 0) },
-      section: "memory",
-    });
+    const idleSeconds = textModel.idle_seconds;
+    if (idleSeconds != null && Number.isFinite(idleSeconds)) {
+      items.push({
+        id: "memory",
+        severity: "ok",
+        summaryKey: "health.items.memory.loaded",
+        summaryParams: { idle: Math.round(idleSeconds) },
+        section: "memory",
+      });
+    } else {
+      items.push({
+        id: "memory",
+        severity: "ok",
+        summaryKey: "health.items.memory.loadedNoIdle",
+        section: "memory",
+      });
+    }
   } else {
     items.push({
       id: "memory",

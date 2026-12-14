@@ -1056,6 +1056,34 @@ class TestNotifyRules(NotifyHttpTestCase):
 
         self.assertEqual(final["name"], "renamed")
 
+    def test_legacy_clip_rule_can_be_listed_and_updated(self) -> None:
+        with self.client() as client:
+            rule = self.create_rule(client, name="Legacy clip", media_mode="snapshot")
+            FvNotifyRule.update(media_mode="clip").where(
+                FvNotifyRule.id == rule["id"]
+            ).execute()
+
+            listed = client.get(RULES_URL).json()
+            self.assertEqual(listed[0]["media_mode"], "snapshot")
+            fetched = client.get(f"{RULES_URL}/{rule['id']}").json()
+            self.assertEqual(fetched["media_mode"], "snapshot")
+
+            disable_resp = client.put(
+                f"{RULES_URL}/{rule['id']}", json={"enabled": False}
+            )
+            self.assertEqual(disable_resp.status_code, 200, disable_resp.text)
+            self.assertFalse(disable_resp.json()["enabled"])
+            self.assertEqual(disable_resp.json()["media_mode"], "snapshot")
+
+            stored = FvNotifyRule.get_by_id(rule["id"])
+            self.assertEqual(stored.media_mode, "snapshot")
+            self.assertFalse(bool(stored.enabled))
+
+            self.assert_422(
+                client.put(f"{RULES_URL}/{rule['id']}", json={"media_mode": "clip"}),
+                ["body", "media_mode"],
+            )
+
     def test_delete_rule(self) -> None:
         with self.client() as client:
             rule = self.create_rule(client)

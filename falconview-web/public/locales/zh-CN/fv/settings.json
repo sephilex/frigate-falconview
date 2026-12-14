@@ -161,6 +161,8 @@
     "clickHint": "点击画面添加归一化顶点 (0-1)，拖动顶点调整位置，或选中顶点后使用方向键微调（按住 Shift 步长更大）及下方 X/Y 坐标输入。",
     "vertices": "顶点列表",
     "nudgeHint": "当前选中第 #{{index}} 个顶点：方向键微调 0.005（Shift 为 0.02），Delete 删除顶点。",
+    "pixelCoordsReadOnly": "当前遮罩/区域使用旧版像素坐标，在未配置检测分辨率前为只读状态，避免保存时被截断；请使用“原始 YAML”编辑。",
+    "pixelCoordsNormalizedHint": "已按检测分辨率 {{width}}x{{height}} 自动换算为归一化坐标，保存后将写入归一化格式。",
     "objectsLabel": "区域触发目标类别",
     "inertiaLabel": "区域确认帧数 (inertia)",
     "filterObjectLabel": "遮罩限定对象类别",

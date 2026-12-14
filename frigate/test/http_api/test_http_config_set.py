@@ -719,6 +719,192 @@ class TestMaskedCameraPathRestoration(BaseTestHttp):
         finally:
             os.unlink(config_path)
 
+    def _duplicate_masked_config(self) -> dict:
+        return {
+            **self.multi_input_config,
+            "cameras": {
+                "front_door": {
+                    "ffmpeg": {
+                        "inputs": [
+                            {
+                                "path": "rtsp://alice:p1@10.0.0.10:554/stream",
+                                "roles": ["detect"],
+                            },
+                            {
+                                "path": "rtsp://bob:p2@10.0.0.10:554/stream",
+                                "roles": ["record"],
+                            },
+                            {
+                                "path": "rtsp://cam:p3@10.0.0.10:554/aux",
+                                "roles": ["audio"],
+                            },
+                        ]
+                    },
+                    "detect": {"height": 720, "width": 1280, "fps": 5},
+                }
+            },
+        }
+
+    def _write_custom_config_file(self, data: dict) -> str:
+        yaml = ruamel.yaml.YAML()
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yml", delete=False) as f:
+            yaml.dump(data, f)
+            return f.name
+
+    @patch("frigate.api.app.find_config_file")
+    def test_duplicate_masked_urls_reject_delete_or_reorder_and_preserve_in_place_edits(
+        self, mock_find_config
+    ):
+        from fastapi import Request
+
+        from frigate.api.auth import get_allowed_cameras_for_filter, get_current_user
+        from frigate.api.fastapi_app import create_fastapi_app
+
+        raw_cfg = self._duplicate_masked_config()
+        config_path = self._write_custom_config_file(raw_cfg)
+        mock_find_config.return_value = config_path
+
+        try:
+            with open(config_path) as f:
+                initial_raw = f.read()
+
+            mock_publisher = Mock(spec=CameraConfigUpdatePublisher)
+            mock_publisher.publisher = MagicMock()
+            app = create_fastapi_app(
+                FrigateConfig(**raw_cfg),
+                self.db,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                mock_publisher,
+                None,
+                enforce_default_admin=False,
+            )
+
+            async def mock_user(request: Request):
+                return {"username": "admin", "role": "admin"}
+
+            async def mock_cams(request: Request):
+                return ["front_door"]
+
+            app.dependency_overrides[get_current_user] = mock_user
+            app.dependency_overrides[get_allowed_cameras_for_filter] = mock_cams
+
+            with AuthTestClient(app) as client:
+                # Deleting one of two duplicate masked inputs is ambiguous -> 400
+                del_resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
+                            "cameras": {
+                                "front_door": {
+                                    "ffmpeg": {
+                                        "inputs": [
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/stream",
+                                                "roles": ["record"],
+                                            },
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/aux",
+                                                "roles": ["audio"],
+                                            },
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "requires_restart": 0,
+                        "update_topic": "config/cameras/front_door/ffmpeg",
+                    },
+                )
+                self.assertEqual(del_resp.status_code, 400, del_resp.text)
+
+                # Shifting duplicate masked inputs to different indices is also ambiguous -> 400
+                shift_resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
+                            "cameras": {
+                                "front_door": {
+                                    "ffmpeg": {
+                                        "inputs": [
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/aux",
+                                                "roles": ["audio"],
+                                            },
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/stream",
+                                                "roles": ["detect"],
+                                            },
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/stream",
+                                                "roles": ["record"],
+                                            },
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "requires_restart": 0,
+                        "update_topic": "config/cameras/front_door/ffmpeg",
+                    },
+                )
+                self.assertEqual(shift_resp.status_code, 400, shift_resp.text)
+
+                with open(config_path) as f:
+                    self.assertEqual(f.read(), initial_raw)
+
+                # Preserving exact positions lets sibling edits (roles) keep both secrets intact
+                ok_resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
+                            "cameras": {
+                                "front_door": {
+                                    "ffmpeg": {
+                                        "inputs": [
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/stream",
+                                                "roles": ["record"],
+                                            },
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/stream",
+                                                "roles": ["detect"],
+                                            },
+                                            {
+                                                "path": "rtsp://*:*@10.0.0.10:554/aux",
+                                                "roles": ["audio"],
+                                            },
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "requires_restart": 0,
+                        "update_topic": "config/cameras/front_door/ffmpeg",
+                    },
+                )
+                self.assertEqual(ok_resp.status_code, 200, ok_resp.text)
+
+            with open(config_path) as f:
+                saved = ruamel.yaml.YAML(typ="safe").load(f)
+            inputs = saved["cameras"]["front_door"]["ffmpeg"]["inputs"]
+            self.assertEqual(inputs[0]["roles"], ["record"])
+            self.assertEqual(inputs[1]["roles"], ["detect"])
+            self.assertEqual(
+                [i["path"] for i in inputs],
+                [
+                    "rtsp://alice:p1@10.0.0.10:554/stream",
+                    "rtsp://bob:p2@10.0.0.10:554/stream",
+                    "rtsp://cam:p3@10.0.0.10:554/aux",
+                ],
+            )
+        finally:
+            os.unlink(config_path)
+
 
 if __name__ == "__main__":
     unittest.main()

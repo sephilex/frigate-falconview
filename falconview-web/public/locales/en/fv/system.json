@@ -64,6 +64,7 @@
       "memory": {
         "name": "Semantic text model",
         "loaded": "Loaded in memory (idle {{idle}} s)",
+        "loadedNoIdle": "Loaded in memory",
         "unloaded": "Unloaded when idle",
         "disabled": "Semantic search disabled",
         "unavailable": "Text model telemetry not provided"

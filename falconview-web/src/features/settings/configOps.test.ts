@@ -4,8 +4,10 @@ import {
   REDACTED_CREDENTIAL_SENTINEL,
   buildConfigSetBatches,
   commitConfigBatches,
+  containsRedactedCredential,
   formatCoordinateString,
   hasMaskedStreamCredentials,
+  hasPixelCoordinates,
   parseCoordinateString,
   resolveInheritance,
 } from "./configOps";
@@ -180,6 +182,29 @@ describe("Zero-YAML Settings effect classification & batching", () => {
     expect(resolveUpdateTopic("detect.enabled")).toBe(
       "config/cameras/*/detect",
     );
+
+    // Ensure every backend camera update enum value can be emitted and matched
+    const coveredCamEnums = new Set<string>();
+    for (const p of samplePaths) {
+      const topic = resolveUpdateTopic(p);
+      const m = topic?.match(/^config\/cameras\/front_door\/([^/]+)$/);
+      if (m) coveredCamEnums.add(m[1]);
+    }
+    expect(coveredCamEnums).toContain("ffmpeg");
+    expect(coveredCamEnums).toContain("record");
+    expect(coveredCamEnums).toContain("autotracking");
+    expect(coveredCamEnums).toContain("object_genai");
+    expect(coveredCamEnums).toContain("review_genai");
+    expect(
+      BACKEND_CAMERA_UPDATE_ENUMS.size - coveredCamEnums.size,
+    ).toBeLessThanOrEqual(2);
+    // "remove" is dispatched explicitly on camera deletion
+    expect(
+      resolveUpdateTopic(
+        "cameras.front_door",
+        "config/cameras/front_door/remove",
+      ),
+    ).toBe("config/cameras/front_door/remove");
   });
 
   it("groups batches by (requires_restart, update_topic) cleanly", () => {
@@ -221,12 +246,12 @@ describe("Zero-YAML Settings effect classification & batching", () => {
     expect(globalReconnect.reconnectCameras).toEqual([]);
   });
 
-  it("handles 503 lock contention, partial failures, and excludes redacted secrets from undo", async () => {
+  it("handles 503 lock contention, partial failures, and excludes redacted secrets and masked URLs from undo", async () => {
     let callIdx = 0;
     api = installFakeApi({
       "PUT config/set": () => {
         callIdx += 1;
-        if (callIdx <= 2) return { status: 200, data: { success: true } };
+        if (callIdx <= 3) return { status: 200, data: { success: true } };
         return {
           status: 503,
           data: { success: false, message: "Config locked" },
@@ -241,21 +266,37 @@ describe("Zero-YAML Settings effect classification & batching", () => {
         previousValue: REDACTED_CREDENTIAL_SENTINEL,
         nextValue: "new-secret",
       },
+      {
+        path: "cameras.front_door.ffmpeg.inputs",
+        previousValue: [
+          {
+            path: "rtsp://*:*@192.168.1.10:554/stream",
+            roles: ["detect"],
+          },
+        ],
+        nextValue: [
+          {
+            path: "rtsp://admin:newpw@192.168.1.10:554/stream",
+            roles: ["detect"],
+          },
+        ],
+      },
       { path: "detect.fps", previousValue: 5, nextValue: 10 },
     ]);
 
     expect(result.succeededPaths).toEqual([
       "logger.default",
       "cameras.front_door.onvif.password",
+      "cameras.front_door.ffmpeg.inputs",
     ]);
-    expect(result.skippedCredentialUndoCount).toBe(1);
+    expect(result.skippedCredentialUndoCount).toBe(2);
     expect(result.undoPatches).toHaveLength(1);
     expect(result.undoPatches[0].path).toBe("logger.default");
     expect(result.lockContention503).toBe(true);
     expect(result.failedErrors["detect.fps"]).toBe("Config locked");
   });
 
-  it("detects masked camera URLs and handles inheritance and polygon coords cleanly", () => {
+  it("detects masked camera URLs, legacy pixel coords, and handles inheritance cleanly", () => {
     expect(
       hasMaskedStreamCredentials("rtsp://*:*@192.168.1.10:554/stream"),
     ).toBe(true);
@@ -265,6 +306,12 @@ describe("Zero-YAML Settings effect classification & batching", () => {
     expect(
       hasMaskedStreamCredentials("rtsp://admin:pass@192.168.1.10:554/stream"),
     ).toBe(false);
+    expect(
+      containsRedactedCredential([{ path: "rtsp://*:*@192.168.1.10/main" }]),
+    ).toBe(true);
+    expect(containsRedactedCredential([{ path: "rtsp://admin:pw@h/m" }])).toBe(
+      false,
+    );
 
     expect(resolveInheritance(undefined, 30)).toBe("inherited");
     expect(resolveInheritance(30, 30)).toBe("inherited");
@@ -280,5 +327,15 @@ describe("Zero-YAML Settings effect classification & batching", () => {
     expect(formatCoordinateString(pts)).toBe(
       "0.100,0.200,0.800,0.200,0.800,0.900",
     );
+
+    expect(hasPixelCoordinates("640,360,1280,720")).toBe(true);
+    expect(hasPixelCoordinates("0.5,0.5,1.0,1.0")).toBe(false);
+    expect(parseCoordinateString("640,360,1280,720")).toEqual([]);
+    expect(
+      parseCoordinateString("640,360,1280,720", { width: 1280, height: 720 }),
+    ).toEqual([
+      [0.5, 0.5],
+      [1, 1],
+    ]);
   });
 });

@@ -64,6 +64,7 @@
       "memory": {
         "name": "语义文本编码器",
         "loaded": "已加载至内存（空闲 {{idle}} 秒）",
+        "loadedNoIdle": "已加载至内存",
         "unloaded": "已按空闲策略卸载",
         "disabled": "语义搜索未启用",
         "unavailable": "当前版本未提供文本模型遥测"

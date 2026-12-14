@@ -716,6 +716,11 @@ def _serialize_channel(channel: FvNotifyChannel) -> dict[str, Any]:
     }
 
 
+def _normalize_legacy_media_mode(value: Any) -> Any:
+    """Normalize removed legacy media_mode values for stored rules."""
+    return "snapshot" if value == "clip" else value
+
+
 def _serialize_rule(rule: FvNotifyRule) -> dict[str, Any]:
     return {
         "id": rule.id,
@@ -734,7 +739,7 @@ def _serialize_rule(rule: FvNotifyRule) -> dict[str, Any]:
         "profiles": rule.profiles,
         "channel_ids": rule.channel_ids,
         "cooldown_seconds": rule.cooldown_seconds,
-        "media_mode": rule.media_mode,
+        "media_mode": _normalize_legacy_media_mode(rule.media_mode),
         "created_at": rule.created_at,
         "updated_at": rule.updated_at,
     }
@@ -1138,6 +1143,9 @@ def update_rule(request: Request, rule_id: str, body: RuleUpdateBody) -> JSONRes
         return _error(404, RULE_NOT_FOUND)
 
     current = {name: getattr(rule, name) for name in RULE_FIELDS}
+    legacy_clip = current.get("media_mode") == "clip"
+    if legacy_clip:
+        current["media_mode"] = "snapshot"
 
     try:
         merged = RuleBody.model_validate(
@@ -1154,6 +1162,8 @@ def update_rule(request: Request, rule_id: str, body: RuleUpdateBody) -> JSONRes
             return _unknown_channels_error(missing)
 
     changes = merged.model_dump(include=body.model_fields_set)
+    if legacy_clip and "media_mode" not in changes:
+        changes["media_mode"] = merged.media_mode
 
     if changes:
         FvNotifyRule.update(updated_at=time.time(), **changes).where(

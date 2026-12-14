@@ -161,5 +161,24 @@ describe("system formatting & compatibility helpers", () => {
     expect(sqliteNullRows.find((r) => r.id === "database")?.severity).toBe(
       "unavailable",
     );
+
+    const memNoIdleRows = buildHealthRows(
+      undefined,
+      {
+        memory: {
+          semantic_text_model: {
+            enabled: true,
+            loaded: true,
+            idle_seconds: null as unknown as number,
+          },
+        },
+      },
+      false,
+      { cameras: {} },
+    );
+    const memRow = memNoIdleRows.find((r) => r.id === "memory");
+    expect(memRow?.severity).toBe("ok");
+    expect(memRow?.summaryKey).toBe("health.items.memory.loadedNoIdle");
+    expect(memRow?.summaryParams).toBeUndefined();
   });
 });

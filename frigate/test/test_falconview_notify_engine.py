@@ -1470,6 +1470,74 @@ class TestRuleMatchingAndEngine(unittest.TestCase):
         self.assertLessEqual(max_concurrent, 2)
         self.assertEqual(FvNotifyDelivery.select().count(), 9)
 
+    def test_legacy_clip_rule_normalized_on_engine_reload(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        db = SqliteQueueDatabase(os.path.join(tmp.name, "legacy_clip.db"))
+        db.bind(NOTIFY_MODELS)
+        db.create_tables(NOTIFY_MODELS)
+        self.addCleanup(db.stop)
+
+        with _env_key(_new_key()):
+            FvNotifyChannel.create(
+                id="ch-clip",
+                name="Webhook",
+                channel_type="webhook",
+                enabled=True,
+                config={"url": "https://hooks.example/clip", "headers": {}},
+                secrets_encrypted=encrypt_secrets({}),
+                created_at=1.0,
+                updated_at=1.0,
+            )
+            FvNotifyRule.create(
+                id="r-clip",
+                name="Legacy Clip Rule",
+                enabled=True,
+                cameras=[],
+                zones=[],
+                labels=[],
+                severity="all",
+                days=[0, 1, 2, 3, 4, 5, 6],
+                time_from="00:00",
+                time_to="24:00",
+                quiet_enabled=False,
+                quiet_from="23:00",
+                quiet_to="06:30",
+                profiles=[],
+                channel_ids=["ch-clip"],
+                cooldown_seconds=0,
+                media_mode="clip",
+                created_at=1.0,
+                updated_at=1.0,
+            )
+
+        engine = NotificationEngine(_minimal_config())
+        delivered_modes: list[str] = []
+
+        async def fake_send(**kwargs: Any) -> SendResult:
+            delivered_modes.append(kwargs["message"].media_mode)
+            return SendResult(success=True, status="success", http_status=200)
+
+        async def run() -> None:
+            await engine.reload_from_db()
+            msg = NotificationMessage(
+                title="Alert",
+                summary="Person detected",
+                camera="front_door",
+                severity="alert",
+                labels=("person",),
+                image_path="/tmp/snap.jpg",
+            )
+            async with create_ssrf_session() as session:
+                with patch(
+                    "frigate.notifications.engine.send_channel_notification",
+                    side_effect=fake_send,
+                ):
+                    await engine.process_message(session, msg)
+
+        asyncio.run(run())
+        self.assertEqual(delivered_modes, ["snapshot"])
+
     def test_review_lifecycle_dedupe_genai_and_bounded_eviction(self) -> None:
         now_holder = [1000.0]
         engine = NotificationEngine(

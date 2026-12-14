@@ -12,7 +12,11 @@ import { useTranslation } from "react-i18next";
 import { getApiBase } from "@/api/baseUrl";
 import { useAuth } from "@/auth/useAuth";
 import controls from "@/components/controls.module.css";
-import { formatCoordinateString, parseCoordinateString } from "./configOps";
+import {
+  formatCoordinateString,
+  hasPixelCoordinates,
+  parseCoordinateString,
+} from "./configOps";
 import { EffectBadge } from "./EffectBadge";
 import {
   ConfigNumberField,
@@ -134,9 +138,29 @@ export function CanvasSection() {
     return "";
   })();
 
-  const activePoints = parseCoordinateString(activeCoords);
+  const detectWidth =
+    getValue<number>(`cameras.${activeCam}.detect.width`) ??
+    getValue<number>("detect.width");
+  const detectHeight =
+    getValue<number>(`cameras.${activeCam}.detect.height`) ??
+    getValue<number>("detect.height");
+  const isLegacyPixelCoords = hasPixelCoordinates(activeCoords);
+  const canNormalizePixelCoords =
+    typeof detectWidth === "number" &&
+    detectWidth > 0 &&
+    typeof detectHeight === "number" &&
+    detectHeight > 0;
+  const coordsReadOnly = isLegacyPixelCoords && !canNormalizePixelCoords;
+
+  const activePoints = parseCoordinateString(
+    activeCoords,
+    canNormalizePixelCoords
+      ? { width: detectWidth, height: detectHeight }
+      : undefined,
+  );
 
   const commitPoints = (points: CanvasPoint[]) => {
+    if (coordsReadOnly) return;
     const serialized = formatCoordinateString(points);
     if (tab === "zones" && resolvedZoneKey) {
       stagePatch(
@@ -157,7 +181,7 @@ export function CanvasSection() {
   };
 
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!polygonMode) return;
+    if (!polygonMode || coordsReadOnly) return;
     if (tab === "zones" && !resolvedZoneKey) return;
     if (tab === "motionMasks" && !resolvedMotionKey) return;
     if (tab === "objectMasks" && !resolvedObjectKey) return;
@@ -176,6 +200,7 @@ export function CanvasSection() {
   };
 
   const nudgeVertex = (dx: number, dy: number) => {
+    if (coordsReadOnly) return;
     const pt = activePoints[selectedVertex];
     if (!pt) return;
     const next = activePoints.map((item, idx) =>
@@ -190,6 +215,7 @@ export function CanvasSection() {
   };
 
   const handleVertexKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    if (coordsReadOnly) return;
     const step = e.shiftKey ? 0.02 : 0.005;
     if (e.key === "ArrowLeft") {
       e.preventDefault();
@@ -468,6 +494,19 @@ export function CanvasSection() {
               </div>
             ) : null}
 
+            {coordsReadOnly ? (
+              <p className={styles.fieldError} role="alert">
+                {t("canvas.pixelCoordsReadOnly")}
+              </p>
+            ) : isLegacyPixelCoords && canNormalizePixelCoords ? (
+              <p className={styles.notice} role="status">
+                {t("canvas.pixelCoordsNormalizedHint", {
+                  width: detectWidth,
+                  height: detectHeight,
+                })}
+              </p>
+            ) : null}
+
             {activePoints.length > 0 ? (
               <div className={styles.fieldList}>
                 <span className={styles.metaText}>
@@ -486,7 +525,9 @@ export function CanvasSection() {
                       aria-label={`#${idx + 1} X`}
                       className={`${styles.input} tabular`}
                       value={px}
+                      disabled={coordsReadOnly}
                       onChange={(e) => {
+                        if (coordsReadOnly) return;
                         const v = Number(e.target.value);
                         if (!Number.isFinite(v)) return;
                         const next = activePoints.map((item, i) =>
@@ -503,7 +544,9 @@ export function CanvasSection() {
                       aria-label={`#${idx + 1} Y`}
                       className={`${styles.input} tabular`}
                       value={py}
+                      disabled={coordsReadOnly}
                       onChange={(e) => {
+                        if (coordsReadOnly) return;
                         const v = Number(e.target.value);
                         if (!Number.isFinite(v)) return;
                         const next = activePoints.map((item, i) =>
@@ -516,6 +559,7 @@ export function CanvasSection() {
                       type="button"
                       className={controls.button}
                       aria-label={`${t("canvas.deletePolygon")} #${idx + 1}`}
+                      disabled={coordsReadOnly}
                       onClick={() =>
                         commitPoints(activePoints.filter((_, i) => i !== idx))
                       }

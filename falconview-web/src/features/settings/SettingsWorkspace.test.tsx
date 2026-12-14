@@ -382,4 +382,30 @@ describe("Zero-YAML Settings (F5b)", () => {
     expect(document.body.textContent).not.toContain("Changes reverted");
     expect(document.body.textContent).toContain("Another process is updating");
   });
+
+  it("protects legacy pixel-coordinate masks when detect dimensions are absent", async () => {
+    const legacyView = await renderSettings("/fv/settings/canvas", {
+      config: {
+        status: 200,
+        data: {
+          ...FULL_CONFIG,
+          cameras: {
+            ...FULL_CONFIG.cameras,
+            front_door: {
+              ...FULL_CONFIG.cameras.front_door,
+              zones: {
+                legacy: { coordinates: "640,360,1280,360,1280,720" },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(legacyView.container.textContent).toContain(
+      "Legacy pixel coordinates are read-only",
+    );
+    expect(
+      byTestId(legacyView.container, "canvas-svg")?.querySelectorAll("circle"),
+    ).toHaveLength(0);
+  });
 });

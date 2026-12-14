@@ -371,7 +371,11 @@ def _load_snapshot_sync() -> tuple[dict[str, ChannelSnapshot], list[RuleSnapshot
                         if isinstance(cid, str)
                     ),
                     cooldown_seconds=max(0, int(row.cooldown_seconds or 0)),
-                    media_mode=str(row.media_mode or "snapshot"),
+                    media_mode=(
+                        "snapshot"
+                        if str(row.media_mode or "snapshot") == "clip"
+                        else str(row.media_mode or "snapshot")
+                    ),
                 )
             )
 
