@@ -5,7 +5,6 @@
  * tour rotation, Liquid Glass blur budget (<= 3 overlays), fullscreen fallback,
  * WS-backed solo PTZ/instant switches, 3-track TimelineDock, and EventInspector.
  */
-import { ChevronLeft } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -16,7 +15,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import useSWR from "swr";
 import { REPLAY_CAMERA_PREFIX } from "@/auth/types";
 import { useAuth } from "@/auth/useAuth";
@@ -966,15 +965,6 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
 
   return (
     <div className={styles.page}>
-      {isSolo && (
-        <div className={styles.soloBackBar}>
-          <Link to="/" className={styles.soloBackLink}>
-            <ChevronLeft size={16} aria-hidden="true" />
-            <span>{t("fv/common:actions.backToLive")}</span>
-          </Link>
-        </div>
-      )}
-
       {showToolbarInSlot && topbarSlot
         ? createPortal(toolbarNode, topbarSlot)
         : null}
@@ -1018,6 +1008,7 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
                   className={[
                     styles.wallGrid,
                     packing.oneCol && styles.wallOneCol,
+                    packing.oneCol && mode === "rec" && styles.wallOneColRec,
                   ]
                     .filter(Boolean)
                     .join(" ")}

@@ -6,7 +6,7 @@
  * prefixed with "fv/" belong to FalconView and are served from
  * `${window.baseUrl}fv/locales/` (falconview-web/public/locales).
  */
-import i18n from "i18next";
+import i18n, { type InitOptions } from "i18next";
 import HttpBackend from "i18next-http-backend";
 import { initReactI18next } from "react-i18next";
 import { getBasePath } from "@/api/baseUrl";
@@ -14,6 +14,7 @@ import { getBasePath } from "@/api/baseUrl";
 export const FV_NAMESPACE_PREFIX = "fv/";
 export const FV_LANGUAGES = ["en", "zh-CN"] as const;
 export const DEFAULT_NAMESPACE = "fv/common";
+export const I18N_LOAD_MODE = "currentOnly" as const;
 
 /** Builds the dictionary URL for one language and namespace. */
 export function resolveLoadPath(
@@ -79,6 +80,24 @@ export function currentLanguage(lng: string | undefined): FvLanguage {
   return pickLanguage(lng ? [lng] : []) as FvLanguage;
 }
 
+export function buildI18nOptions(lng: string): InitOptions {
+  return {
+    lng,
+    load: I18N_LOAD_MODE,
+    fallbackLng: "en",
+    ns: [DEFAULT_NAMESPACE],
+    defaultNS: DEFAULT_NAMESPACE,
+    // Namespaces contain "/" so ":" keeps the default separator usable.
+    nsSeparator: ":",
+    interpolation: { escapeValue: false },
+    backend: {
+      loadPath: (lngs: string[], namespaces: string[]) =>
+        resolveLoadPath(lngs[0], namespaces[0]),
+    },
+    react: { useSuspense: true },
+  };
+}
+
 export function initI18n() {
   const lng =
     readStoredLanguage(safeStorage()) ??
@@ -88,20 +107,7 @@ export function initI18n() {
   return i18n
     .use(HttpBackend)
     .use(initReactI18next)
-    .init({
-      lng,
-      fallbackLng: "en",
-      ns: [DEFAULT_NAMESPACE],
-      defaultNS: DEFAULT_NAMESPACE,
-      // Namespaces contain "/" so ":" keeps the default separator usable.
-      nsSeparator: ":",
-      interpolation: { escapeValue: false },
-      backend: {
-        loadPath: (lngs: string[], namespaces: string[]) =>
-          resolveLoadPath(lngs[0], namespaces[0]),
-      },
-      react: { useSuspense: true },
-    });
+    .init(buildI18nOptions(lng));
 }
 
 export default i18n;

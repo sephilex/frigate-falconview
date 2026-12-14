@@ -10,7 +10,8 @@
  * polling. Removed: VideoControls, zoom, toasts, SWR config and overlays,
  * which belong to the F2 playback view. Added: hls.js fatal error recovery
  * (startLoad for network errors, recoverMediaError for media errors, once
- * each before reporting "startup").
+ * each before reporting "startup") and eager hls.js initialization when native
+ * HLS is disabled so initial mount does not trigger a throwaway video.load().
  */
 import Hls from "hls.js";
 import {
@@ -71,7 +72,9 @@ export function HlsPlayer({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const setVideoRef = useForwardedRef(videoRef, externalVideoRef);
   const hlsRef = useRef<Hls | undefined>(undefined);
-  const [useHlsCompat, setUseHlsCompat] = useState(false);
+  const [useHlsCompat, setUseHlsCompat] = useState(
+    () => !USE_NATIVE_HLS && Hls.isSupported(),
+  );
   const bufferTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );

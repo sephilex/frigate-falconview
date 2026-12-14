@@ -87,8 +87,16 @@ export function readImageAsBase64(
   });
 }
 
-export function distanceToSimilarity(distance: unknown): number | null {
+export type DistanceScoreMode = "zscore" | "cosine";
+
+export function distanceToSimilarity(
+  distance: unknown,
+  mode: DistanceScoreMode = "cosine",
+): number | null {
   if (typeof distance !== "number" || !Number.isFinite(distance)) return null;
+  if (mode === "zscore") {
+    return Math.max(0, Math.min(1, 1 / (1 + Math.exp(distance))));
+  }
   if (distance <= 1) return Math.max(0, Math.min(1, 1 - distance));
   return Math.max(0, Math.min(1, 1 / (1 + distance)));
 }
@@ -102,12 +110,18 @@ export function normalizeEngineBadge(
   return engine || "SQLite";
 }
 
-export function backendEventToDeskItem(ev: BackendEventRecord): EventDeskItem {
+export function backendEventToDeskItem(
+  ev: BackendEventRecord,
+  options?: { distanceMode?: DistanceScoreMode },
+): EventDeskItem {
   const startTime = parseTimestamp(ev.start_time);
   const endTime = ev.end_time != null ? parseTimestamp(ev.end_time) : null;
   const zones = Array.isArray(ev.zones) ? ev.zones : [];
   const score = ev.top_score ?? ev.data?.top_score ?? ev.data?.score ?? null;
-  const similarity = distanceToSimilarity(ev.search_distance);
+  const similarity = distanceToSimilarity(
+    ev.search_distance,
+    options?.distanceMode ?? "cosine",
+  );
 
   return {
     id: ev.id,

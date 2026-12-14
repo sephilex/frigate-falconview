@@ -629,6 +629,10 @@ export function LiveTile({
               type="button"
               className={`${styles.ctl} ${styles.ctlTxt} ${solo ? "" : styles.w480}`}
               aria-label={`${t("tile.protocolMenuTitle")}: ${protocolDisplay}`}
+              title={
+                fallbackReason ??
+                `${t("tile.protocolMenuTitle")}: ${protocolDisplay}`
+              }
               aria-haspopup="menu"
               aria-expanded={openMenu === "protocol"}
               onClick={() =>
@@ -916,7 +920,9 @@ export function LiveTile({
         {visualState === "connecting" ? (
           <span>{t("tile.status.connecting")}</span>
         ) : null}
-        {visualState === "live" && fallbackReason ? (
+        {visualState === "live" &&
+        fallbackReason &&
+        activeProtocol === "jsmpeg" ? (
           <span
             className={styles.warnBadge}
             title={fallbackReason}

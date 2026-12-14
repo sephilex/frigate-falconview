@@ -2,6 +2,19 @@
 
 export type TimeFormatSetting = "browser" | "12hour" | "24hour" | undefined;
 
+/** Resolves the configured IANA timezone, defaulting to browser local time when unset. */
+export function resolveUiTimeZone(timeZone?: string | null): string {
+  const trimmed = timeZone?.trim();
+  if (trimmed) return trimmed;
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (resolved) return resolved;
+  } catch {
+    // Ignore Intl errors in restricted environments.
+  }
+  return "UTC";
+}
+
 export function formatTimeHms(
   epochSeconds: number,
   options: { timeZone?: string; timeFormat?: TimeFormatSetting } = {},

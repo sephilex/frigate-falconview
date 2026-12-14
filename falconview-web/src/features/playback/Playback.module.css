@@ -90,8 +90,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
-  padding: 8px 12px;
+  gap: 4px 6px;
+  padding: 6px 10px;
   border-block-end: 1px solid var(--border-hairline);
 }
 
@@ -139,9 +139,9 @@
 }
 
 .clockReadout {
-  font-size: 17px;
-  line-height: 24px;
-  min-inline-size: 82px;
+  font-size: 15px;
+  line-height: 22px;
+  min-inline-size: 72px;
 }
 
 .dateNav {
@@ -154,10 +154,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   min-inline-size: var(--ctl-h-sm);
   min-block-size: var(--ctl-h-sm);
-  padding-inline: 10px;
+  padding-inline: 8px;
   border-radius: var(--radius-full);
   color: var(--text-primary);
   font-size: 13px;
@@ -199,7 +199,7 @@
 }
 
 .zoomLabel {
-  min-inline-size: 62px;
+  min-inline-size: 48px;
   text-align: center;
   font-size: 12px;
 }

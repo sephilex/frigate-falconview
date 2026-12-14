@@ -1166,4 +1166,46 @@ describe("Additional channel types, rule toggles/delete, and zh-CN rendering", (
       await initTestI18n("en");
     }
   });
+
+  it("disables primary create actions and shows unavailable explanation when alerts API returns 404", async () => {
+    const unavailableOverrides: Record<string, FakeRoute> = {
+      "falconview/notifications/channels": { status: 404, data: {} },
+      "falconview/notifications/rules": { status: 404, data: {} },
+      "falconview/notifications/mute": { status: 404, data: {} },
+      "falconview/notifications/history": { status: 404, data: {} },
+    };
+
+    const chView = await renderAlertsApp(
+      "admin",
+      "/fv/alerts/channels",
+      unavailableOverrides,
+    );
+    expect(chView.container.textContent).toContain(
+      "This server version does not expose the FalconView notifications API.",
+    );
+    expect(
+      (
+        byRoleName(chView.container, "button", "Add channel") as
+          HTMLButtonElement | undefined
+      )?.disabled,
+    ).toBe(true);
+
+    await click(byRoleName(chView.container, "a", "Rules")!);
+    await flush(6);
+    expect(chView.container.textContent).toContain(
+      "This server version does not expose the FalconView notifications API.",
+    );
+    expect(
+      (
+        byRoleName(chView.container, "button", "New rule") as
+          HTMLButtonElement | undefined
+      )?.disabled,
+    ).toBe(true);
+
+    await click(byRoleName(chView.container, "a", "Delivery history")!);
+    await flush(6);
+    expect(chView.container.textContent).toContain(
+      "This server version does not expose the FalconView notifications API.",
+    );
+  });
 });

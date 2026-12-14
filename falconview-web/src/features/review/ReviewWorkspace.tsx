@@ -60,6 +60,7 @@ import {
   formatDayHeading,
   formatTimestamp,
   isSameDayInTimeZone,
+  resolveUiTimeZone,
 } from "./time";
 import type {
   EventDeskItem,
@@ -226,7 +227,7 @@ export function ReviewWorkspace() {
             cameras: camerasParam,
             labels: labelsParam,
             zones: zonesParam,
-            timezone: timeZone || "UTC",
+            timezone: resolveUiTimeZone(timeZone),
           }).catch(() => null),
         ]);
 

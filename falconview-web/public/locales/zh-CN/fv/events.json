@@ -234,6 +234,7 @@
       "emptyBody": "这段时间内没有找到可能匹配，请尝试放宽时间窗口或降低相似度阈值。",
       "errorTitle": "跨镜追踪不可用",
       "errorDisabled": "服务器未启用语义搜索，启用后即可在摄像头间追踪相似外观。",
+      "errorUnsupported": "当前服务端版本未启用跨镜追踪扩展接口。",
       "errorUnreachable": "无法连接跨镜追踪服务，请检查连接后重试。",
       "pickSeedTitle": "开始跨镜追踪",
       "pickSeedBody": "通过文字、人脸、车牌、上传图片，或在任意事件详情中点击「跨镜追踪」。"

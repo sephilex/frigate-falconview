@@ -2,8 +2,10 @@ import { Plus } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { httpStatus } from "@/api/errors";
 import { useTopbarSlot } from "@/shell/topbarSlot";
 import { ActiveMuteBanner } from "./ActiveMuteBanner";
+import { useChannels, useRules } from "./api";
 import { ChannelsView } from "./ChannelsView";
 import { HistoryView } from "./HistoryView";
 import { QuickMutePopover } from "./QuickMutePopover";
@@ -20,6 +22,10 @@ import styles from "./Alerts.module.css";
 export function AlertsWorkspace({ section }: { section: AlertsSection }) {
   const { t } = useTranslation(["fv/alerts", "fv/common"]);
   const topbarSlot = useTopbarSlot();
+  const { error: channelsError } = useChannels();
+  const { error: rulesError } = useRules();
+  const channelsUnavailable = httpStatus(channelsError) === 404;
+  const rulesUnavailable = httpStatus(rulesError) === 404;
 
   // Channel dialog state
   const [channelDialogOpen, setChannelDialogOpen] = useState(false);
@@ -72,6 +78,7 @@ export function AlertsWorkspace({ section }: { section: AlertsSection }) {
           <button
             type="button"
             className={styles.topbarPrimary}
+            disabled={channelsUnavailable}
             onClick={openCreateChannel}
           >
             <Plus size={16} strokeWidth={1.75} aria-hidden />
@@ -83,6 +90,7 @@ export function AlertsWorkspace({ section }: { section: AlertsSection }) {
           <button
             type="button"
             className={styles.topbarPrimary}
+            disabled={rulesUnavailable}
             onClick={openCreateRule}
           >
             <Plus size={16} strokeWidth={1.75} aria-hidden />

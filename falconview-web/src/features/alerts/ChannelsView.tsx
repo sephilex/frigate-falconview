@@ -10,6 +10,7 @@ import {
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSWRConfig } from "swr";
+import { httpStatus } from "@/api/errors";
 import { Dialog } from "@/components/Dialog";
 import { LoadingState } from "@/components/LoadingState";
 import controls from "@/components/controls.module.css";
@@ -255,6 +256,11 @@ export function ChannelsView({
           <CircleAlert size={22} strokeWidth={1.75} />
         </span>
         <h2>{t("channels.loadError")}</h2>
+        {httpStatus(error) === 404 ? (
+          <p className={styles.emptyBody}>
+            {t("common.serviceUnavailableBody")}
+          </p>
+        ) : null}
         <button
           type="button"
           className={controls.button}

@@ -234,6 +234,7 @@
       "emptyBody": "No matching appearances were found in this window. Try widening the time window or lowering minimum similarity.",
       "errorTitle": "Trajectory search unavailable",
       "errorDisabled": "Semantic search is disabled on the server. Enable semantic search to trace appearances across cameras.",
+      "errorUnsupported": "Cross-camera trajectory search is not enabled on this server version.",
       "errorUnreachable": "Could not reach the trajectory search service. Check the server connection and try again.",
       "pickSeedTitle": "Start cross-camera trajectory",
       "pickSeedBody": "Search by text, face, plate, upload an image, or click Track trajectory on any event."

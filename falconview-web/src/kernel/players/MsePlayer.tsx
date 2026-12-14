@@ -5,10 +5,10 @@
  * go2rtc MSE over WebSocket. Kept from upstream: codec negotiation, the
  * ManagedMediaSource path for iOS and Safari, the 2 MiB append buffer with
  * live seekable trimming, adaptive playback rate (jump to live on WebKit),
- * stall and buffer overrun detection, and intentional-disconnect handling.
- * Removed: Tailwind classes, user persistence (now the fallbackTimeout prop),
- * react-device-detect (see browser.ts) and console logging (errors are passed
- * to onError with a description instead).
+ * stall and buffer overrun detection, intentional-disconnect handling, and
+ * non-Safari MEDIA_ERR_DECODE reconnect recovery. Removed: Tailwind classes, user
+ * persistence (now the fallbackTimeout prop), react-device-detect (see browser.ts)
+ * and console logging (errors are passed to onError with a description instead).
  */
 import {
   useCallback,
@@ -83,7 +83,7 @@ export function MsePlayer({
   const [connectTS, setConnectTS] = useState<number>(0);
   const [bufferTimeout, setBufferTimeout] =
     useState<ReturnType<typeof setTimeout>>();
-  const [errorCount, setErrorCount] = useState<number>(0);
+  const errorCountRef = useRef<number>(0);
   const totalBytesLoaded = useRef(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -796,6 +796,7 @@ export function MsePlayer({
       playsInline
       preload="auto"
       onLoadedData={() => {
+        errorCountRef.current = 0;
         handleLoadedMetadata();
         onPlaying?.();
         statusRef.current?.("playing");
@@ -822,14 +823,20 @@ export function MsePlayer({
           handleError("mse-decode", "Safari reported decoding errors.");
         }
 
-        setErrorCount((prevCount) => prevCount + 1);
+        const nextErrorCount = errorCountRef.current + 1;
+        errorCountRef.current = nextErrorCount;
 
         if (wsRef.current) {
           onDisconnect();
-          if (errorCount >= 3) {
+          if (nextErrorCount >= 3) {
             // too many mse errors, the caller should fall back
-            handleError("startup", `Max error count ${errorCount} exceeded.`);
+            handleError(
+              "startup",
+              `Max error count ${nextErrorCount} exceeded.`,
+            );
           } else {
+            // Clear the intentional disconnect flag set by onDisconnect so reconnect proceeds.
+            intentionalDisconnectRef.current = false;
             reconnect(5000);
           }
         }

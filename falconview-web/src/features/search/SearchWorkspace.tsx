@@ -423,9 +423,10 @@ export function SearchWorkspace() {
     submitTextSearch(draftQuery);
   };
 
+  const distanceMode = qParam && !likeParam ? "zscore" : "cosine";
   const deskItems = useMemo<EventDeskItem[]>(
-    () => results.map(backendEventToDeskItem),
-    [results],
+    () => results.map((ev) => backendEventToDeskItem(ev, { distanceMode })),
+    [results, distanceMode],
   );
 
   const resultsHeading = useMemo(() => {

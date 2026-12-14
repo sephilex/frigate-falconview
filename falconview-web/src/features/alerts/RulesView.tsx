@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { httpStatus } from "@/api/errors";
 import { useAuth } from "@/auth/useAuth";
 import { Dialog } from "@/components/Dialog";
 import { LoadingState } from "@/components/LoadingState";
@@ -175,6 +176,11 @@ export function RulesView({
           <CircleAlert size={22} strokeWidth={1.75} />
         </span>
         <h2>{t("rules.loadError")}</h2>
+        {httpStatus(error) === 404 ? (
+          <p className={styles.emptyBody}>
+            {t("common.serviceUnavailableBody")}
+          </p>
+        ) : null}
         <button
           type="button"
           className={controls.button}

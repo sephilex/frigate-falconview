@@ -13,6 +13,7 @@ import {
 import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
+import { httpStatus } from "@/api/errors";
 import { useAuth } from "@/auth/useAuth";
 import { LoadingState } from "@/components/LoadingState";
 import controls from "@/components/controls.module.css";
@@ -230,6 +231,11 @@ export function HistoryView({
             <CircleAlert size={22} strokeWidth={1.75} />
           </span>
           <h2>{t("history.loadError")}</h2>
+          {httpStatus(error) === 404 ? (
+            <p className={styles.emptyBody}>
+              {t("common.serviceUnavailableBody")}
+            </p>
+          ) : null}
           <button
             type="button"
             className={controls.button}

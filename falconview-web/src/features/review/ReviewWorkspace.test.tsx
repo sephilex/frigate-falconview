@@ -18,7 +18,7 @@ import {
   type FakeApi,
   type FakeRoute,
 } from "@/test/fakeApi";
-import { apiRoutes, type PROFILES } from "@/test/fixtures";
+import { CONFIG, apiRoutes, type PROFILES } from "@/test/fixtures";
 import { initTestI18n } from "@/test/i18n";
 import {
   byRoleName,
@@ -28,6 +28,7 @@ import {
   keyDown,
   render,
 } from "@/test/render";
+import { resolveUiTimeZone } from "./time";
 
 let api: FakeApi | undefined;
 
@@ -312,5 +313,38 @@ describe("ReviewWorkspace", () => {
 
     expect(loadSpy.mock.calls.length).toBe(initialLoadCount);
     loadSpy.mockRestore();
+  });
+
+  it("resolves browser timezone for review summary when ui.timezone is unset", async () => {
+    const getSpy = vi.spyOn(apiClient, "get");
+    const expectedTz = resolveUiTimeZone(null);
+    await mountReview("admin", "/fv/review", {
+      config: {
+        status: 200,
+        data: {
+          ...CONFIG,
+          ui: { timezone: undefined, time_format: "browser" },
+        },
+      },
+    });
+
+    const summaryCall = getSpy.mock.calls.find(
+      ([url]) => url === "review/summary",
+    );
+    expect(summaryCall?.[1]).toMatchObject({
+      params: { timezone: expectedTz },
+    });
+
+    const origDtf = Intl.DateTimeFormat;
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(
+      () =>
+        ({
+          resolvedOptions: () => ({ timeZone: "Asia/Shanghai" }),
+        }) as unknown as Intl.DateTimeFormat,
+    );
+    expect(resolveUiTimeZone(null)).toBe("Asia/Shanghai");
+    expect(resolveUiTimeZone("America/New_York")).toBe("America/New_York");
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(origDtf);
+    getSpy.mockRestore();
   });
 });

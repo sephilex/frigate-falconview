@@ -12,6 +12,9 @@
     "rules": "Rules control which events route to which channels. Changes apply immediately.",
     "history": "Every delivery attempt is recorded here. Failed deliveries can be retried."
   },
+  "common": {
+    "serviceUnavailableBody": "This server version does not expose the FalconView notifications API."
+  },
   "mute": {
     "bannerTitle": "Notifications are paused.",
     "allCameras": "All cameras",

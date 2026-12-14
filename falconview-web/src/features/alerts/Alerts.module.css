@@ -59,8 +59,17 @@
   transform: scale(0.98);
 }
 
+.topbarPrimary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.topbarPrimary:disabled:active {
+  transform: none;
+}
+
 @media (hover: hover) {
-  .topbarPrimary:hover {
+  .topbarPrimary:not(:disabled):hover {
     background: var(--accent-hover);
   }
 }

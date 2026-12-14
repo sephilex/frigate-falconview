@@ -220,6 +220,24 @@ describe("Library pages", () => {
     expect(container.textContent).toContain("XYZ789");
   });
 
+  it("skips querying recognized_license_plates automatically when LPR is disabled", async () => {
+    const { container } = await mountLibrary("admin", "/fv/library/plates", {
+      config: {
+        status: 200,
+        data: {
+          ...LIBRARY_CONFIG,
+          lpr: { enabled: false },
+        },
+      },
+    });
+
+    expect(api!.calls("GET", "recognized_license_plates")).toHaveLength(0);
+    expect(container.textContent).toContain(
+      "License plate recognition is disabled",
+    );
+    expect(container.textContent).toContain("No recognized license plates");
+  });
+
   it("lists custom classification models, browses dataset, categorizes pending images, and triggers training", async () => {
     const { container } = await mountLibrary("admin", "/fv/library/classify");
 

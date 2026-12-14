@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { pickLanguage, resolveLoadPath } from "./index";
+import { buildI18nOptions, pickLanguage, resolveLoadPath } from "./index";
 
 describe("dictionary paths", () => {
   afterEach(() => {
@@ -35,5 +35,11 @@ describe("dictionary paths", () => {
     expect(pickLanguage(["zh-TW"])).toBe("zh-CN");
     expect(pickLanguage(["de-DE", "en-US"])).toBe("en");
     expect(pickLanguage(["fr"])).toBe("en");
+  });
+
+  it("uses currentOnly loading to avoid probing missing base-language folders", () => {
+    const opts = buildI18nOptions("zh-CN");
+    expect(opts.load).toBe("currentOnly");
+    expect(opts.fallbackLng).toBe("en");
   });
 });

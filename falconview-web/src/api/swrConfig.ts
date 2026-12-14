@@ -2,7 +2,7 @@
 import type { SWRConfiguration } from "swr";
 import { redirectToLogin } from "./authRedirect";
 import { swrFetcher } from "./client";
-import { isUnauthorizedError } from "./errors";
+import { isUnauthorizedError, shouldRetryHttpError } from "./errors";
 
 /** Global SWR error handler: 401 only, never 403 (signed in, no access). */
 export function handleSwrError(error: unknown): void {
@@ -12,4 +12,5 @@ export function handleSwrError(error: unknown): void {
 export const SWR_OPTIONS: SWRConfiguration = {
   fetcher: swrFetcher,
   onError: handleSwrError,
+  shouldRetryOnError: shouldRetryHttpError,
 };

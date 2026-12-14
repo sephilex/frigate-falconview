@@ -13,6 +13,8 @@
 
 .toolbar {
   display: flex;
+  flex: 1 1 auto;
+  inline-size: 100%;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);

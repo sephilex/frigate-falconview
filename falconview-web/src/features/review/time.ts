@@ -3,10 +3,11 @@ import type { TFunction } from "i18next";
 import {
   dayStartInTimeZone,
   formatTimeHms,
+  resolveUiTimeZone,
   type TimeFormatSetting,
 } from "@/features/playback/timeFormat";
 
-export { dayStartInTimeZone, formatTimeHms };
+export { dayStartInTimeZone, formatTimeHms, resolveUiTimeZone };
 
 export function formatShortDate(
   epochSeconds: number,

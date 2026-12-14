@@ -11,3 +11,12 @@ export function httpStatus(error: unknown): number | undefined {
 export function isUnauthorizedError(error: unknown): boolean {
   return httpStatus(error) === 401;
 }
+
+/** Returns false for deterministic 4xx client errors (except 408/429). */
+export function shouldRetryHttpError(error: unknown): boolean {
+  const status = httpStatus(error);
+  if (status !== undefined && status >= 400 && status < 500) {
+    return status === 408 || status === 429;
+  }
+  return true;
+}

@@ -22,7 +22,7 @@ export function PlatesSection() {
 
   const [plates, setPlates] = useState<RecognizedPlateItem[]>([]);
   const [filterText, setFilterText] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(lprEnabled);
   const [loadError, setLoadError] = useState(false);
 
   const loadPlates = useCallback(async () => {
@@ -39,8 +39,12 @@ export function PlatesSection() {
   }, [allowedCameras]);
 
   useEffect(() => {
+    if (!lprEnabled) {
+      setLoading(false);
+      return;
+    }
     void loadPlates();
-  }, [loadPlates]);
+  }, [lprEnabled, loadPlates]);
 
   const filteredPlates = useMemo(() => {
     const q = filterText.trim().toLowerCase();

@@ -8,37 +8,11 @@
   min-block-size: 0;
 }
 
-.soloBackBar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-}
-
-.soloBackLink {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-  text-decoration: none;
-  min-block-size: var(--ctl-h-sm);
-  padding-inline: var(--space-2);
-  border-radius: var(--radius-full);
-}
-
-@media (hover: hover) {
-  .soloBackLink:hover {
-    background: var(--surface-2);
-    color: var(--text-primary);
-  }
-}
-
 /* Toolbar */
 .toolbar {
   display: flex;
+  flex: 1 1 auto;
+  inline-size: 100%;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
@@ -334,7 +308,22 @@
 .wallOneCol {
   margin-inline: auto;
   inline-size: 100%;
-  max-inline-size: 1120px;
+  max-inline-size: min(
+    1120px,
+    calc(max(240px, 100dvh - var(--top-h) - 96px) * 16 / 9)
+  );
+}
+
+.wallOneColRec {
+  max-inline-size: min(
+    1120px,
+    calc(max(220px, 100dvh - var(--top-h) - 216px) * 16 / 9)
+  );
+}
+
+.wallBoxFs .wallOneCol,
+.wallBoxFs .wallOneColRec {
+  max-inline-size: none;
 }
 
 .wallPad {

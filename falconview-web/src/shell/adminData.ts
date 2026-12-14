@@ -3,7 +3,10 @@
  * auth is ready and the user is an admin, so viewers and custom roles never
  * send these requests (they would only answer 403).
  */
+import { useEffect, useState } from "react";
 import useSWR from "swr";
+import { httpStatus } from "@/api/errors";
+import { handleSwrError } from "@/api/swrConfig";
 import { useAuth } from "@/auth/useAuth";
 import type { AuthState } from "@/auth/types";
 
@@ -60,8 +63,20 @@ export const RESTART_STATE_REFRESH_MS = 30000;
 
 export function useRestartState() {
   const auth = useAuth();
-  return useSWR<RestartState>(adminKey(auth, RESTART_STATE_KEY), {
-    refreshInterval: RESTART_STATE_REFRESH_MS,
+  const key = adminKey(auth, RESTART_STATE_KEY);
+  const [unsupported, setUnsupported] = useState(false);
+
+  useEffect(() => {
+    if (!key) setUnsupported(false);
+  }, [key]);
+
+  return useSWR<RestartState>(key, {
+    refreshInterval: unsupported ? 0 : RESTART_STATE_REFRESH_MS,
+    onSuccess: () => setUnsupported(false),
+    onError: (err) => {
+      if (httpStatus(err) === 404) setUnsupported(true);
+      handleSwrError(err);
+    },
   });
 }
 

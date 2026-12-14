@@ -336,6 +336,7 @@ export function TrajectoryView({
         renderListContent={(ctx) => {
           if (errorState) {
             const isDisabled = errorState.status === 400;
+            const isUnsupported = errorState.status === 404;
             return (
               <div className={deskStyles.emptyCenter} role="alert">
                 <h3>{t("fv/events:search.trajectory.errorTitle")}</h3>
@@ -343,7 +344,9 @@ export function TrajectoryView({
                   {isDisabled
                     ? errorState.message ||
                       t("fv/events:search.trajectory.errorDisabled")
-                    : errorState.message}
+                    : isUnsupported
+                      ? t("fv/events:search.trajectory.errorUnsupported")
+                      : errorState.message}
                 </p>
                 {isDisabled && isAdmin ? (
                   <Link

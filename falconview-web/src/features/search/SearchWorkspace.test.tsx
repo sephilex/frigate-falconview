@@ -27,6 +27,7 @@ import {
   render,
   typeInto,
 } from "@/test/render";
+import { distanceToSimilarity } from "./api";
 
 let api: FakeApi | undefined;
 
@@ -279,5 +280,34 @@ describe("SearchWorkspace", () => {
     await click(byRoleName(container, "button", "Cross-camera trajectory")!);
     await flush(8);
     expect(window.location.search).toBe("?mode=trajectory");
+  });
+
+  it("maps Z-score and cosine search distances accurately and localizes Trajectory 404 errors", async () => {
+    expect(distanceToSimilarity(-1.5, "zscore")).toBeCloseTo(
+      1 / (1 + Math.exp(-1.5)),
+      4,
+    );
+    expect(distanceToSimilarity(0, "zscore")).toBeCloseTo(0.5, 4);
+    expect(distanceToSimilarity(1.5, "zscore")).toBeCloseTo(
+      1 / (1 + Math.exp(1.5)),
+      4,
+    );
+    expect(distanceToSimilarity(0.15, "cosine")).toBeCloseTo(0.85, 4);
+
+    const { container } = await mountSearch(
+      "admin",
+      "/fv/search?mode=trajectory&q=person",
+      {
+        "POST falconview/search/trajectory": {
+          status: 404,
+          data: { detail: "Not Found" },
+        },
+      },
+    );
+
+    expect(container.textContent).toContain(
+      "Cross-camera trajectory search is not enabled on this server version.",
+    );
+    expect(container.textContent).not.toContain("Not Found");
   });
 });

@@ -1,4 +1,5 @@
 import type { AxiosAdapter, InternalAxiosRequestConfig } from "axios";
+import { AxiosError, AxiosHeaders } from "axios";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   getApiBase,
@@ -14,6 +15,8 @@ import {
   REQUIRED_HEADERS,
   swrFetcher,
 } from "./client";
+import { shouldRetryHttpError } from "./errors";
+import { SWR_OPTIONS } from "./swrConfig";
 
 function captureAdapter(seen: InternalAxiosRequestConfig[]): AxiosAdapter {
   return async (config) => {
@@ -115,5 +118,37 @@ describe("api client", () => {
     other.defaults.adapter = captureAdapter(seen);
     await other.get("version");
     expect(seen[0].headers.get("X-CACHE-BYPASS")).toBe("1");
+  });
+});
+
+describe("SWR HTTP retry policy", () => {
+  function axiosStatusError(status?: number): AxiosError {
+    const headers = new AxiosHeaders();
+    return new AxiosError(
+      "Request failed",
+      status !== undefined ? "ERR_BAD_REQUEST" : "ERR_NETWORK",
+      undefined,
+      undefined,
+      status !== undefined
+        ? {
+            status,
+            statusText: String(status),
+            headers,
+            config: { headers },
+            data: {},
+          }
+        : undefined,
+    );
+  }
+
+  it("disables retries for deterministic 4xx statuses and retries transient/5xx errors", () => {
+    expect(SWR_OPTIONS.shouldRetryOnError).toBe(shouldRetryHttpError);
+    for (const status of [400, 401, 403, 404, 422]) {
+      expect(shouldRetryHttpError(axiosStatusError(status))).toBe(false);
+    }
+    for (const status of [408, 429, 500, 503]) {
+      expect(shouldRetryHttpError(axiosStatusError(status))).toBe(true);
+    }
+    expect(shouldRetryHttpError(axiosStatusError(undefined))).toBe(true);
   });
 });

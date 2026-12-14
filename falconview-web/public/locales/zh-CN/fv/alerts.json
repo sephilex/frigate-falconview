@@ -12,6 +12,9 @@
     "rules": "规则决定哪些事件发送到哪个渠道，修改后立即生效。",
     "history": "每次通知投递结果都会记录在这里，失败的可以重试。"
   },
+  "common": {
+    "serviceUnavailableBody": "当前服务端版本未提供 FalconView 通知扩展接口。"
+  },
   "mute": {
     "bannerTitle": "部分通知已静音。",
     "allCameras": "全部摄像头",
