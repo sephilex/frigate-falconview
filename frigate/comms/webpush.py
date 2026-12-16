@@ -1,15 +1,22 @@
 """Handle sending notifications for Frigate via Firebase."""
 
+import contextlib
 import datetime
+import hashlib
 import json
 import logging
+import math
 import os
 import queue
 import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from multiprocessing.synchronize import Event as MpEvent
 from typing import Any
+from urllib.parse import urlparse
 
 from py_vapid import Vapid01
 from pywebpush import WebPusher
@@ -24,9 +31,46 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateSubscriber,
 )
 from frigate.const import BASE_DIR, CONFIG_DIR
+from frigate.db.connection import release_pooled_connection
 from frigate.models import User
 
 logger = logging.getLogger(__name__)
+
+# Delivery workers per push service host, created lazily as load requires
+DEFAULT_PER_HOST_WORKERS = 6
+# Pending deliveries buffered per host before the oldest one is dropped
+DEFAULT_HOST_QUEUE_SIZE = 64
+# Distinct push hosts that get a dedicated lane, the rest share one overflow lane
+DEFAULT_MAX_HOST_LANES = 32
+# (connect, read) timeout handed to requests for a single push
+DEFAULT_SEND_TIMEOUT: tuple[float, float] = (3.05, 7.0)
+# A realtime (ttl == 0) notification older than this is no longer useful
+DEFAULT_REALTIME_MAX_AGE_SECONDS = 60.0
+# Upper bound on how long a ttl > 0 notification may wait for delivery
+DEFAULT_MAX_TTL_AGE_SECONDS = 300.0
+DEFAULT_BREAKER_FAILURE_THRESHOLD = 3
+DEFAULT_BREAKER_BACKOFF_SECONDS: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0)
+DEFAULT_BREAKER_MAX_BACKOFF_SECONDS = 300.0
+# Total time stop() may spend joining the coordinator and every lane
+DEFAULT_STOP_TIMEOUT_SECONDS = 5.0
+# RFC 8292 caps the VAPID exp at 24 hours. Claims are re-signed every hour, so
+# a 12 hour expiry leaves a wide margin for clock skew on the push service.
+VAPID_CLAIM_EXPIRY_SECONDS = 12 * 3600
+VAPID_REFRESH_INTERVAL_SECONDS = 3600
+
+_BREAKER_CLOSED = "closed"
+_BREAKER_OPEN = "open"
+_BREAKER_HALF_OPEN = "half_open"
+
+
+def _user_database() -> Any:
+    """Return the database bound to the User model, if any."""
+    return getattr(getattr(User, "_meta", None), "database", None)
+
+
+def _now() -> float:
+    """Return the wall clock time, isolated so tests can pin it."""
+    return time.time()
 
 
 @dataclass
@@ -55,10 +99,548 @@ def _build_web_pushers(user: str, subs: list[dict[str, Any]]) -> list[WebPusher]
     return pushers
 
 
+def _pusher_endpoint(pusher: WebPusher) -> str:
+    """Return the endpoint url of a pusher, or an empty string if it has none."""
+    info = getattr(pusher, "subscription_info", None) or {}
+    endpoint = info.get("endpoint", "")
+    return endpoint if isinstance(endpoint, str) else ""
+
+
+def _audience_key(endpoint: str) -> str:
+    """Return the VAPID audience (scheme and authority) for a push endpoint.
+
+    Matches the historic ``endpoint[: endpoint.index("/", 10)]`` slice for every
+    valid https endpoint, but returns an empty string instead of raising when
+    the url is malformed.
+    """
+    try:
+        parsed = urlparse(endpoint)
+    except ValueError:
+        return ""
+
+    if not parsed.scheme or not parsed.netloc:
+        return ""
+
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def _endpoint_host(endpoint: str) -> str:
+    """Return a log-safe host label that never includes userinfo or the path."""
+    try:
+        hostname = urlparse(endpoint).hostname
+    except ValueError:
+        hostname = None
+
+    return hostname or "unknown"
+
+
+def _endpoint_short_id(endpoint: str) -> str:
+    """Return a short stable hash that identifies an endpoint in logs."""
+    return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:8]
+
+
+def _parse_retry_after(header_value: str | None, now: float) -> float | None:
+    """Parse a Retry-After header into a capped, non-negative delay in seconds.
+
+    Args:
+        header_value: Raw header value, either delta seconds or an HTTP-date
+        now: Current wall clock time used to resolve HTTP-dates
+
+    Returns:
+        The delay in seconds, or None when the header is missing or invalid
+    """
+    if not header_value or not isinstance(header_value, str):
+        return None
+
+    value = header_value.strip()
+
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            retry_at = parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError):
+            return None
+
+        if retry_at.tzinfo is None:
+            retry_at = retry_at.replace(tzinfo=datetime.UTC)
+
+        seconds = retry_at.timestamp() - now
+
+    if math.isnan(seconds):
+        return None
+
+    return min(max(seconds, 0.0), DEFAULT_BREAKER_MAX_BACKOFF_SECONDS)
+
+
+@dataclass
+class _BreakerState:
+    consecutive_failures: int = 0
+    state: str = _BREAKER_CLOSED
+    cooldown_until: float = 0.0
+    backoff_step: int = 0
+    probe_in_flight: bool = False
+
+
+class _EndpointBreakerRegistry:
+    """Thread-safe in-memory circuit breaker tracked per push endpoint."""
+
+    def __init__(
+        self,
+        *,
+        failure_threshold: int = DEFAULT_BREAKER_FAILURE_THRESHOLD,
+        backoff_seconds: tuple[float, ...] = DEFAULT_BREAKER_BACKOFF_SECONDS,
+        max_backoff_seconds: float = DEFAULT_BREAKER_MAX_BACKOFF_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._states: dict[str, _BreakerState] = {}
+        self._failure_threshold = max(1, failure_threshold)
+        self._backoff_seconds = backoff_seconds or (max_backoff_seconds,)
+        self._max_backoff_seconds = max_backoff_seconds
+        self._clock = clock
+
+    def state_of(self, endpoint: str) -> str:
+        """Return the breaker state name for an endpoint."""
+        with self._lock:
+            entry = self._states.get(endpoint)
+            return entry.state if entry is not None else _BREAKER_CLOSED
+
+    def is_healthy(self, endpoint: str) -> bool:
+        """Return True when the endpoint has no recent failures."""
+        with self._lock:
+            entry = self._states.get(endpoint)
+            return entry is None or (
+                entry.state == _BREAKER_CLOSED and entry.consecutive_failures == 0
+            )
+
+    def try_acquire(self, endpoint: str, now: float | None = None) -> bool:
+        """Return True when a send to the endpoint may proceed.
+
+        An open breaker whose cooldown has elapsed lets exactly one probe
+        through and moves to half open until that probe is recorded.
+        """
+        current = self._clock() if now is None else now
+
+        with self._lock:
+            entry = self._states.get(endpoint)
+
+            if entry is None or entry.state == _BREAKER_CLOSED:
+                return True
+
+            if entry.state == _BREAKER_HALF_OPEN:
+                return False
+
+            if current < entry.cooldown_until or entry.probe_in_flight:
+                return False
+
+            entry.probe_in_flight = True
+            entry.state = _BREAKER_HALF_OPEN
+            return True
+
+    def record_success(self, endpoint: str) -> bool:
+        """Close the breaker, returning True if it was open or half open."""
+        with self._lock:
+            entry = self._states.get(endpoint)
+
+            if entry is None:
+                return False
+
+            recovered = entry.state != _BREAKER_CLOSED
+            self._reset(entry)
+            return recovered
+
+    def record_neutral(self, endpoint: str) -> None:
+        """Record an outcome that proves the push service host is reachable.
+
+        Used for expired subscriptions and client errors: the server answered,
+        so the endpoint must not trip, and a pending probe is released.
+        """
+        with self._lock:
+            entry = self._states.get(endpoint)
+
+            if entry is not None:
+                self._reset(entry)
+
+    def record_failure(
+        self,
+        endpoint: str,
+        *,
+        retry_after: float | None = None,
+        now: float | None = None,
+    ) -> tuple[bool, int, float]:
+        """Record a host failure for the endpoint.
+
+        Returns:
+            (just_opened, consecutive_failures, pause_seconds), where
+            pause_seconds is 0.0 when the breaker stays closed
+        """
+        current = self._clock() if now is None else now
+
+        with self._lock:
+            entry = self._states.setdefault(endpoint, _BreakerState())
+            entry.probe_in_flight = False
+            entry.consecutive_failures += 1
+            previous = entry.state
+
+            if (
+                previous != _BREAKER_HALF_OPEN
+                and entry.consecutive_failures < self._failure_threshold
+            ):
+                return (False, entry.consecutive_failures, 0.0)
+
+            step = min(entry.backoff_step, len(self._backoff_seconds) - 1)
+            pause = min(self._backoff_seconds[step], self._max_backoff_seconds)
+
+            if retry_after is not None:
+                pause = min(max(retry_after, 0.0), self._max_backoff_seconds)
+
+            entry.backoff_step = min(
+                entry.backoff_step + 1, len(self._backoff_seconds) - 1
+            )
+            entry.cooldown_until = current + pause
+            entry.state = _BREAKER_OPEN
+            return (previous == _BREAKER_CLOSED, entry.consecutive_failures, pause)
+
+    def prune(self, active_endpoints: set[str]) -> None:
+        """Forget endpoints that are no longer subscribed."""
+        with self._lock:
+            for endpoint in [e for e in self._states if e not in active_endpoints]:
+                del self._states[endpoint]
+
+    @staticmethod
+    def _reset(entry: _BreakerState) -> None:
+        entry.probe_in_flight = False
+        entry.consecutive_failures = 0
+        entry.backoff_step = 0
+        entry.cooldown_until = 0.0
+        entry.state = _BREAKER_CLOSED
+
+
+@dataclass
+class _DeliveryTask:
+    user: str
+    endpoint: str
+    pusher: WebPusher
+    headers: dict[str, str]
+    data: str
+    ttl: int
+    enqueued_at: float = field(default_factory=time.monotonic)
+
+
+class _HostLane:
+    """Bounded delivery queue with lazily started workers for one push host.
+
+    Each push service host gets its own lane so a slow or unreachable host can
+    only ever stall its own workers, never deliveries to other hosts.
+    """
+
+    def __init__(
+        self,
+        label: str,
+        breaker: _EndpointBreakerRegistry,
+        on_expired: Callable[[str, str], None],
+        *,
+        max_workers: int = DEFAULT_PER_HOST_WORKERS,
+        queue_size: int = DEFAULT_HOST_QUEUE_SIZE,
+        send_timeout: tuple[float, float] = DEFAULT_SEND_TIMEOUT,
+        realtime_max_age: float = DEFAULT_REALTIME_MAX_AGE_SECONDS,
+        max_ttl_age: float = DEFAULT_MAX_TTL_AGE_SECONDS,
+        stop_event: threading.Event | MpEvent | None = None,
+    ) -> None:
+        self.label = label
+        self._breaker = breaker
+        self._on_expired = on_expired
+        self._max_workers = max(1, max_workers)
+        self._queue: queue.Queue[_DeliveryTask | None] = queue.Queue(
+            maxsize=max(1, queue_size)
+        )
+        self._send_timeout = send_timeout
+        self._realtime_max_age = realtime_max_age
+        self._max_ttl_age = max_ttl_age
+        self._stop_event = stop_event
+        self._stopping = False
+        self._worker_lock = threading.Lock()
+        self._workers: list[threading.Thread] = []
+        self._idle_workers = 0
+        self.dropped_count = 0
+        self.stale_count = 0
+        self.skipped_count = 0
+
+    @property
+    def worker_count(self) -> int:
+        """Return how many worker threads this lane has started."""
+        with self._worker_lock:
+            return len(self._workers)
+
+    def _is_stopping(self) -> bool:
+        return self._stopping or (
+            self._stop_event is not None and self._stop_event.is_set()
+        )
+
+    def _put_dropping_oldest(self, item: _DeliveryTask | None) -> bool:
+        """Put an item, evicting the oldest one if full. Returns True on eviction."""
+        dropped = False
+
+        while True:
+            try:
+                self._queue.put_nowait(item)
+                return dropped
+            except queue.Full:
+                try:
+                    self._queue.get_nowait()
+                    dropped = True
+                except queue.Empty:
+                    pass
+
+    def enqueue(self, task: _DeliveryTask) -> None:
+        """Queue a delivery and start another worker if none is free."""
+        if self._put_dropping_oldest(task):
+            with self._worker_lock:
+                self.dropped_count += 1
+                dropped = self.dropped_count
+
+            logger.warning(
+                "Push lane %s queue full, dropped oldest notification "
+                "(total dropped %d)",
+                self.label,
+                dropped,
+            )
+
+        self._maybe_spawn_worker()
+
+    def _maybe_spawn_worker(self) -> None:
+        """Start one more worker when queued work outnumbers idle workers."""
+        with self._worker_lock:
+            # Compare pending work against idle workers rather than only checking
+            # for zero idle workers, so a burst queued before an idle worker
+            # wakes up still fans out across the lane
+            if (
+                self._is_stopping()
+                or len(self._workers) >= self._max_workers
+                or self._idle_workers >= self._queue.qsize()
+            ):
+                return
+
+            worker = threading.Thread(
+                target=self._worker_loop,
+                name=f"webpush-{self.label}-{len(self._workers)}",
+                daemon=True,
+            )
+            self._workers.append(worker)
+
+        worker.start()
+
+    def _worker_loop(self) -> None:
+        while not self._is_stopping():
+            with self._worker_lock:
+                self._idle_workers += 1
+
+            try:
+                task = self._queue.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            finally:
+                with self._worker_lock:
+                    self._idle_workers -= 1
+
+            if task is None or self._is_stopping():
+                break
+
+            # This worker was still counted as idle while it dequeued, so an
+            # enqueue in that window may have skipped spawning a needed worker
+            self._maybe_spawn_worker()
+
+            try:
+                self._deliver(task)
+            except Exception as exc:
+                # Never let one delivery kill the worker, and never log the
+                # exception text since request errors embed the endpoint url
+                logger.error(
+                    "Unexpected error delivering push notification via %s: %s",
+                    self.label,
+                    type(exc).__name__,
+                )
+
+    def _deliver(self, task: _DeliveryTask) -> None:
+        max_age = (
+            self._realtime_max_age
+            if task.ttl == 0
+            else min(float(task.ttl), self._max_ttl_age)
+        )
+        age = time.monotonic() - task.enqueued_at
+        host = _endpoint_host(task.endpoint)
+        short_id = _endpoint_short_id(task.endpoint)
+
+        if age > max_age:
+            with self._worker_lock:
+                self.stale_count += 1
+
+            logger.debug(
+                "Dropping stale notification for %s to %s (%s), queued %.1f s ago",
+                task.user,
+                host,
+                short_id,
+                age,
+            )
+            return
+
+        if not self._breaker.try_acquire(task.endpoint):
+            with self._worker_lock:
+                self.skipped_count += 1
+
+            logger.debug(
+                "Skipping notification for %s to %s (%s), circuit open",
+                task.user,
+                host,
+                short_id,
+            )
+            return
+
+        started = time.monotonic()
+        recorded = False
+
+        try:
+            try:
+                resp = task.pusher.send(
+                    headers=task.headers,
+                    ttl=task.ttl,
+                    data=task.data,
+                    timeout=self._send_timeout,
+                )
+            except Exception as exc:
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                just_opened, failures, pause = self._breaker.record_failure(
+                    task.endpoint
+                )
+                recorded = True
+                logger.debug(
+                    "Failed to send notification to %s via %s (%s): %s after %d ms",
+                    task.user,
+                    host,
+                    short_id,
+                    type(exc).__name__,
+                    elapsed_ms,
+                )
+
+                if just_opened:
+                    logger.warning(
+                        "Pausing push endpoint %s (%s) for %.0f s after %d "
+                        "consecutive failures",
+                        host,
+                        short_id,
+                        pause,
+                        failures,
+                    )
+                return
+
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            status = int(getattr(resp, "status_code", 0) or 0)
+
+            if 200 <= status < 300:
+                recovered = self._breaker.record_success(task.endpoint)
+                recorded = True
+
+                if recovered:
+                    logger.info("Push endpoint %s (%s) recovered", host, short_id)
+            elif status in (404, 410):
+                self._breaker.record_neutral(task.endpoint)
+                recorded = True
+                logger.debug(
+                    "Notification endpoint %s (%s) expired for %s, received %d",
+                    host,
+                    short_id,
+                    task.user,
+                    status,
+                )
+                self._on_expired(task.user, task.endpoint)
+            elif status == 429 or status >= 500:
+                retry_after = None
+
+                if status in (429, 503):
+                    headers = getattr(resp, "headers", None) or {}
+                    retry_after = _parse_retry_after(headers.get("Retry-After"), _now())
+
+                just_opened, failures, pause = self._breaker.record_failure(
+                    task.endpoint, retry_after=retry_after
+                )
+                recorded = True
+                logger.debug(
+                    "Failed to send notification to %s via %s (%s) :: %d after %d ms",
+                    task.user,
+                    host,
+                    short_id,
+                    status,
+                    elapsed_ms,
+                )
+
+                if just_opened:
+                    logger.warning(
+                        "Pausing push endpoint %s (%s) for %.0f s after %d "
+                        "consecutive failures",
+                        host,
+                        short_id,
+                        pause,
+                        failures,
+                    )
+            else:
+                self._breaker.record_neutral(task.endpoint)
+                recorded = True
+                logger.warning(
+                    "Failed to send notification to %s via %s (%s) :: %d after %d ms",
+                    task.user,
+                    host,
+                    short_id,
+                    status,
+                    elapsed_ms,
+                )
+        finally:
+            # A BaseException escaping send() must still release a half open
+            # probe, otherwise the endpoint would stay paused forever
+            if not recorded:
+                self._breaker.record_failure(task.endpoint)
+
+    def signal_stop(self) -> None:
+        """Ask every worker to exit as soon as its current send finishes."""
+        with self._worker_lock:
+            self._stopping = True
+            sentinels = len(self._workers)
+
+        for _ in range(sentinels):
+            self._put_dropping_oldest(None)
+
+    def join(self, deadline: float) -> None:
+        """Wait for workers to exit, but never past the monotonic deadline."""
+        with self._worker_lock:
+            workers = list(self._workers)
+
+        for worker in workers:
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+
+    def stop(self, deadline: float) -> None:
+        """Stop the lane, waiting for workers no later than the deadline."""
+        self.signal_stop()
+        self.join(deadline)
+
+
 class WebPushClient(Communicator):
     """Frigate wrapper for webpush client."""
 
-    def __init__(self, config: FrigateConfig, stop_event: MpEvent) -> None:
+    def __init__(
+        self,
+        config: FrigateConfig,
+        stop_event: MpEvent,
+        *,
+        per_host_workers: int = DEFAULT_PER_HOST_WORKERS,
+        host_queue_size: int = DEFAULT_HOST_QUEUE_SIZE,
+        max_host_lanes: int = DEFAULT_MAX_HOST_LANES,
+        send_timeout: tuple[float, float] = DEFAULT_SEND_TIMEOUT,
+        realtime_max_age_seconds: float = DEFAULT_REALTIME_MAX_AGE_SECONDS,
+        max_ttl_age_seconds: float = DEFAULT_MAX_TTL_AGE_SECONDS,
+        breaker_failure_threshold: int = DEFAULT_BREAKER_FAILURE_THRESHOLD,
+        breaker_backoff_seconds: tuple[float, ...] = DEFAULT_BREAKER_BACKOFF_SECONDS,
+        stop_timeout_seconds: float = DEFAULT_STOP_TIMEOUT_SECONDS,
+    ) -> None:
         self.config = config
         self.stop_event = stop_event
         self.claim_headers: dict[str, dict[str, str]] = {}
@@ -77,15 +659,17 @@ class WebPushClient(Communicator):
         }
         self.last_notification_time: float = 0
         self.user_cameras: dict[str, set[str]] = {}
-        self.notification_queue: queue.Queue[PushNotification] = queue.Queue()
-        self.notification_thread = threading.Thread(
-            target=self._process_notifications, daemon=True
+        self._init_delivery(
+            per_host_workers=per_host_workers,
+            host_queue_size=host_queue_size,
+            max_host_lanes=max_host_lanes,
+            send_timeout=send_timeout,
+            realtime_max_age_seconds=realtime_max_age_seconds,
+            max_ttl_age_seconds=max_ttl_age_seconds,
+            breaker_failure_threshold=breaker_failure_threshold,
+            breaker_backoff_seconds=breaker_backoff_seconds,
+            stop_timeout_seconds=stop_timeout_seconds,
         )
-        self.notification_thread.start()
-        self.suspension_thread = threading.Thread(
-            target=self._process_suspensions, daemon=True
-        )
-        self.suspension_thread.start()
 
         if not self.config.notifications.email:
             logger.warning("Email must be provided for push notifications to be sent.")
@@ -96,10 +680,12 @@ class WebPushClient(Communicator):
         users: list[dict[str, Any]] = (
             User.select(User.username, User.notification_tokens).dicts().iterator()
         )
+        web_pushers: dict[str, list[WebPusher]] = {}
         for user in users:
-            self.web_pushers[user["username"]] = _build_web_pushers(
-                user["username"], user["notification_tokens"]
+            web_pushers[user["username"]] = _build_web_pushers(
+                user["username"], user["notification_tokens"] or []
             )
+        self.web_pushers = web_pushers
 
         # notification and auth config updater
         self.global_config_subscriber = ConfigSubscriber("config/")
@@ -110,60 +696,312 @@ class WebPushClient(Communicator):
         )
         self._refresh_user_cameras()
 
+        # Start the background threads only once every attribute they read exists
+        self.notification_thread = threading.Thread(
+            target=self._process_notifications, daemon=True
+        )
+        self.notification_thread.start()
+        self.suspension_thread = threading.Thread(
+            target=self._process_suspensions, daemon=True
+        )
+        self.suspension_thread.start()
+
+    def _init_delivery(
+        self,
+        *,
+        per_host_workers: int = DEFAULT_PER_HOST_WORKERS,
+        host_queue_size: int = DEFAULT_HOST_QUEUE_SIZE,
+        max_host_lanes: int = DEFAULT_MAX_HOST_LANES,
+        send_timeout: tuple[float, float] = DEFAULT_SEND_TIMEOUT,
+        realtime_max_age_seconds: float = DEFAULT_REALTIME_MAX_AGE_SECONDS,
+        max_ttl_age_seconds: float = DEFAULT_MAX_TTL_AGE_SECONDS,
+        breaker_failure_threshold: int = DEFAULT_BREAKER_FAILURE_THRESHOLD,
+        breaker_backoff_seconds: tuple[float, ...] = DEFAULT_BREAKER_BACKOFF_SECONDS,
+        stop_timeout_seconds: float = DEFAULT_STOP_TIMEOUT_SECONDS,
+    ) -> None:
+        """Create the delivery state shared by the coordinator and lanes."""
+        self._subs_lock = threading.Lock()
+        self._lanes_lock = threading.Lock()
+        self._local_stop = threading.Event()
+        self._dirty_users: set[str] = set()
+        self._lanes: dict[str, _HostLane] = {}
+        self._overflow_lane: _HostLane | None = None
+        self._overflow_warned = False
+        self._per_host_workers = per_host_workers
+        self._host_queue_size = host_queue_size
+        self._max_host_lanes = max_host_lanes
+        self._send_timeout = send_timeout
+        self._realtime_max_age = realtime_max_age_seconds
+        self._max_ttl_age = max_ttl_age_seconds
+        self._stop_timeout = stop_timeout_seconds
+        self._breaker = _EndpointBreakerRegistry(
+            failure_threshold=breaker_failure_threshold,
+            backoff_seconds=breaker_backoff_seconds,
+        )
+        self.notification_queue: queue.Queue[PushNotification | None] = queue.Queue()
+
+    def _subs_guard(self) -> AbstractContextManager[Any]:
+        """Return the subscription lock, tolerating partially built instances."""
+        lock: threading.Lock | None = getattr(self, "_subs_lock", None)
+
+        if lock is None:
+            return contextlib.nullcontext()
+
+        return lock
+
+    def _should_stop(self) -> bool:
+        local_stop = getattr(self, "_local_stop", None)
+        return (local_stop is not None and local_stop.is_set()) or (
+            self.stop_event.is_set()
+        )
+
     def subscribe(self, receiver: Callable) -> None:
         """Wrapper for allowing dispatcher to subscribe."""
         pass
 
-    def check_registrations(self) -> None:
-        # check for valid claim or create new one
-        now = datetime.datetime.now().timestamp()
-        if len(self.claim_headers) == 0 or self.refresh < now:
-            self.refresh = int(
-                (datetime.datetime.now() + datetime.timedelta(hours=1)).timestamp()
-            )
-            endpoints: set[str] = set()
+    def check_registrations(self, *, force: bool = False) -> None:
+        """Sign VAPID claims for every push host in use when they are stale.
 
-            # get a unique set of push endpoints
-            for pushers in self.web_pushers.values():
-                for push in pushers:
-                    endpoint: str = push.subscription_info["endpoint"]
-                    endpoints.add(endpoint[0 : endpoint.index("/", 10)])
+        Args:
+            force: Re-sign even when the current claims look valid
+        """
+        now = _now()
 
-            # create new claim
-            for endpoint in endpoints:
-                claim = {
-                    "sub": f"mailto:{self.config.notifications.email}",
-                    "aud": endpoint,
-                    "exp": self.refresh,
-                }
-                self.claim_headers[endpoint] = self.vapid.sign(claim)
+        # Read the subscription map, claims, and refresh deadline as one
+        # consistent snapshot so a concurrent swap cannot pair them up wrongly
+        with self._subs_guard():
+            pushers_by_user = self.web_pushers
+            current = self.claim_headers
+            refresh = self.refresh
+
+        audiences: set[str] = set()
+
+        for pushers in pushers_by_user.values():
+            for push in pushers:
+                audience = _audience_key(_pusher_endpoint(push))
+
+                if audience:
+                    audiences.add(audience)
+
+        if not audiences:
+            # Nothing to sign: avoid taking the write lock on every call while
+            # no one is subscribed, but drop claims left over from removed hosts
+            if not current:
+                return
+
+            with self._subs_guard():
+                self.claim_headers = {}
+                self.refresh = int(now + VAPID_REFRESH_INTERVAL_SECONDS)
+            return
+
+        if not (
+            force
+            or not current
+            or refresh < now
+            or not audiences.issubset(current.keys())
+        ):
+            return
+
+        # Sign outside the lock and publish claims and refresh time together so
+        # a reader never sees a refreshed deadline paired with stale claims
+        exp = int(now + VAPID_CLAIM_EXPIRY_SECONDS)
+        new_refresh = int(now + VAPID_REFRESH_INTERVAL_SECONDS)
+        new_claims: dict[str, dict[str, str]] = {}
+
+        for audience in audiences:
+            claim = {
+                "sub": f"mailto:{self.config.notifications.email}",
+                "aud": audience,
+                "exp": exp,
+            }
+            new_claims[audience] = self.vapid.sign(claim)
+
+        with self._subs_guard():
+            self.claim_headers = new_claims
+            self.refresh = new_refresh
+
+    def _active_endpoints(self) -> set[str]:
+        return {
+            _pusher_endpoint(push)
+            for pushers in self.web_pushers.values()
+            for push in pushers
+        }
+
+    def _mark_expired(self, user: str, endpoint: str) -> None:
+        """Queue an expired endpoint for removal by the coordinator thread."""
+        with self._subs_guard():
+            expired = self.expired_subs.setdefault(user, [])
+
+            if endpoint not in expired:
+                expired.append(endpoint)
+
+        # Wake the coordinator so the cleanup does not wait for the next alert
+        notification_queue = getattr(self, "notification_queue", None)
+
+        if notification_queue is not None:
+            notification_queue.put(None)
 
     def cleanup_registrations(self) -> None:
-        # delete any expired subs
-        if len(self.expired_subs) > 0:
-            for user, expired in self.expired_subs.items():
-                user_subs = []
+        """Remove expired subscriptions from the database and live pushers."""
+        with self._subs_guard():
+            expired_map, self.expired_subs = self.expired_subs, {}
 
-                # get all subscriptions, removing ones that are expired
-                stored_user: User = User.get_by_id(user)
-                for token in stored_user.notification_tokens:
-                    if token["endpoint"] in expired:
+        if not expired_map:
+            return
+
+        failed_expired: dict[str, list[str]] = {}
+        rebuilt: dict[str, list[WebPusher] | None] = {}
+
+        try:
+            for user, expired in expired_map.items():
+                expired_set = set(expired)
+
+                try:
+                    stored_user = User.get_or_none(User.username == user)
+
+                    if stored_user is None:
+                        rebuilt[user] = None
                         continue
 
-                    user_subs.append(token)
+                    user_subs = [
+                        token
+                        for token in stored_user.notification_tokens or []
+                        if not (
+                            isinstance(token, dict)
+                            and token.get("endpoint") in expired_set
+                        )
+                    ]
 
-                # overwrite the database and reset web pushers
-                User.update(notification_tokens=user_subs).where(
-                    User.username == user
-                ).execute()
+                    # overwrite the database and reset web pushers
+                    User.update(notification_tokens=user_subs).where(
+                        User.username == user
+                    ).execute()
+                except Exception as exc:
+                    failed_expired[user] = list(expired)
+                    logger.error(
+                        "Failed to clean up notification subscriptions for %s: %s",
+                        user,
+                        type(exc).__name__,
+                    )
+                    continue
 
-                self.web_pushers[user] = _build_web_pushers(user, user_subs)
-
+                rebuilt[user] = _build_web_pushers(user, user_subs)
                 logger.info(
-                    f"Cleaned up {len(expired)} notification subscriptions for {user}"
+                    "Cleaned up %d notification subscriptions for %s",
+                    len(expired_set),
+                    user,
                 )
+        finally:
+            release_pooled_connection(_user_database())
 
-        self.expired_subs = {}
+        with self._subs_guard():
+            new_pushers = dict(self.web_pushers)
+
+            for user, pushers in rebuilt.items():
+                if pushers is None:
+                    new_pushers.pop(user, None)
+                else:
+                    new_pushers[user] = pushers
+
+            self.web_pushers = new_pushers
+
+            for user, expired in failed_expired.items():
+                pending = self.expired_subs.setdefault(user, [])
+                pending.extend(e for e in expired if e not in pending)
+
+        breaker = getattr(self, "_breaker", None)
+
+        if breaker is not None:
+            breaker.prune(self._active_endpoints())
+
+        self.check_registrations()
+
+    def request_reload(self, username: str) -> None:
+        """Ask the coordinator thread to reload a user's subscriptions."""
+        with self._subs_guard():
+            self._dirty_users.add(username)
+
+        self.notification_queue.put(None)
+
+    def _reload_dirty_users(self) -> None:
+        with self._subs_guard():
+            dirty, self._dirty_users = self._dirty_users, set()
+
+        if not dirty:
+            return
+
+        reloaded: dict[str, list[WebPusher] | None] = {}
+        failed: set[str] = set()
+
+        try:
+            for username in dirty:
+                try:
+                    row = (
+                        User.select(User.username, User.notification_tokens)
+                        .where(User.username == username)
+                        .dicts()
+                        .first()
+                    )
+                except Exception as exc:
+                    failed.add(username)
+                    logger.error(
+                        "Failed to reload notification subscriptions for %s: %s",
+                        username,
+                        type(exc).__name__,
+                    )
+                    continue
+
+                reloaded[username] = (
+                    None
+                    if row is None
+                    else _build_web_pushers(username, row["notification_tokens"] or [])
+                )
+        finally:
+            release_pooled_connection(_user_database())
+
+        with self._subs_guard():
+            new_pushers = dict(self.web_pushers)
+
+            for username, pushers in reloaded.items():
+                if pushers is None:
+                    new_pushers.pop(username, None)
+                else:
+                    new_pushers[username] = pushers
+
+            self.web_pushers = new_pushers
+            self._dirty_users |= failed
+
+        self._breaker.prune(self._active_endpoints())
+
+        for username, pushers in reloaded.items():
+            logger.debug(
+                "Reloaded %d notification subscriptions for %s",
+                len(pushers or []),
+                username,
+            )
+
+        self.check_registrations()
+
+    def _run_maintenance(self) -> None:
+        """Apply pending subscription cleanup and reloads on the coordinator."""
+        with self._subs_guard():
+            if not self.expired_subs and not self._dirty_users:
+                return
+
+            has_expired = bool(self.expired_subs)
+            has_dirty = bool(self._dirty_users)
+
+        try:
+            if has_expired:
+                self.cleanup_registrations()
+
+            if has_dirty:
+                self._reload_dirty_users()
+        except Exception as exc:
+            logger.error(
+                "Error maintaining notification subscriptions: %s",
+                type(exc).__name__,
+            )
 
     def suspend_notifications(self, camera: str, minutes: int) -> None:
         """Suspend notifications for a specific camera."""
@@ -304,52 +1142,137 @@ class WebPushClient(Communicator):
         self.notification_queue.put(notification)
 
     def _process_notifications(self) -> None:
-        while not self.stop_event.is_set():
+        """Coordinator loop that fans notifications out to per-host lanes."""
+        while not self._should_stop():
             try:
                 notification = self.notification_queue.get(timeout=1.0)
-                self.check_registrations()
-
-                for pusher in self.web_pushers[notification.user]:
-                    endpoint = pusher.subscription_info["endpoint"]
-                    headers = self.claim_headers[
-                        endpoint[: endpoint.index("/", 10)]
-                    ].copy()
-                    headers["urgency"] = "high"
-
-                    resp = pusher.send(
-                        headers=headers,
-                        ttl=notification.ttl,
-                        data=json.dumps(
-                            {
-                                "title": notification.title,
-                                "message": notification.message,
-                                "direct_url": notification.direct_url,
-                                "image": notification.image,
-                                "id": notification.payload.get("after", {}).get(
-                                    "id", ""
-                                ),
-                                "type": notification.notification_type,
-                            }
-                        ),
-                        timeout=10,
-                    )
-
-                    if resp.status_code in (404, 410):
-                        self.expired_subs.setdefault(notification.user, []).append(
-                            endpoint
-                        )
-                        logger.debug(
-                            f"Notification endpoint expired for {notification.user}, received {resp.status_code}"
-                        )
-                    elif resp.status_code != 201:
-                        logger.warning(
-                            f"Failed to send notification to {notification.user} :: {resp.status_code}"
-                        )
-
             except queue.Empty:
+                if not self._should_stop():
+                    self._run_maintenance()
                 continue
-            except Exception as e:
-                logger.error(f"Error processing notification: {str(e)}")
+
+            # None is a wakeup sentinel used for stop and subscription reloads
+            if notification is None:
+                # Never start database maintenance once shutdown has begun
+                if self._should_stop():
+                    break
+
+                self._run_maintenance()
+                continue
+
+            try:
+                self._dispatch_notification(notification)
+            except Exception as exc:
+                logger.error("Error processing notification: %s", type(exc).__name__)
+
+            if not self._should_stop():
+                self._run_maintenance()
+
+    def _dispatch_notification(self, notification: PushNotification) -> None:
+        self.check_registrations()
+        pushers = list(self.web_pushers.get(notification.user, ()))
+
+        if not pushers:
+            return
+
+        claims = self.claim_headers
+        payload_data = json.dumps(
+            {
+                "title": notification.title,
+                "message": notification.message,
+                "direct_url": notification.direct_url,
+                "image": notification.image,
+                "id": notification.payload.get("after", {}).get("id", ""),
+                "type": notification.notification_type,
+            }
+        )
+
+        # Healthy endpoints first so they never queue behind failing ones
+        pushers.sort(key=lambda p: not self._breaker.is_healthy(_pusher_endpoint(p)))
+        enqueued_at = time.monotonic()
+        forced = False
+
+        for pusher in pushers:
+            endpoint = _pusher_endpoint(pusher)
+            audience = _audience_key(endpoint)
+
+            if not audience:
+                logger.warning(
+                    "Skipping notification subscription with an invalid endpoint "
+                    "for %s",
+                    notification.user,
+                )
+                continue
+
+            base_headers = claims.get(audience)
+
+            if base_headers is None and not forced:
+                # A subscription registered after the last signing round
+                forced = True
+                self.check_registrations(force=True)
+                claims = self.claim_headers
+                base_headers = claims.get(audience)
+
+            if base_headers is None:
+                logger.warning(
+                    "Missing VAPID claim for push host %s (%s), skipping",
+                    _endpoint_host(endpoint),
+                    _endpoint_short_id(endpoint),
+                )
+                continue
+
+            headers = dict(base_headers)
+            headers["urgency"] = "high"
+            self._get_or_create_lane(audience).enqueue(
+                _DeliveryTask(
+                    user=notification.user,
+                    endpoint=endpoint,
+                    pusher=pusher,
+                    headers=headers,
+                    data=payload_data,
+                    ttl=notification.ttl,
+                    enqueued_at=enqueued_at,
+                )
+            )
+
+    def _new_lane(self, label: str) -> _HostLane:
+        return _HostLane(
+            label,
+            self._breaker,
+            self._mark_expired,
+            max_workers=self._per_host_workers,
+            queue_size=self._host_queue_size,
+            send_timeout=self._send_timeout,
+            realtime_max_age=self._realtime_max_age,
+            max_ttl_age=self._max_ttl_age,
+            stop_event=self._local_stop,
+        )
+
+    def _get_or_create_lane(self, audience: str) -> _HostLane:
+        """Return the delivery lane for a push host, creating it on first use."""
+        with self._lanes_lock:
+            lane = self._lanes.get(audience)
+
+            if lane is not None:
+                return lane
+
+            if len(self._lanes) < self._max_host_lanes:
+                lane = self._new_lane(_endpoint_host(audience))
+                self._lanes[audience] = lane
+                return lane
+
+            if not self._overflow_warned:
+                self._overflow_warned = True
+                logger.warning(
+                    "More than %d push hosts in use, sharing one delivery lane "
+                    "for the rest",
+                    self._max_host_lanes,
+                )
+
+            if self._overflow_lane is None:
+                self._overflow_lane = self._new_lane("overflow")
+
+            return self._overflow_lane
 
     def _refresh_user_cameras(self) -> None:
         """Rebuild the user-to-cameras access cache from the database."""
@@ -525,8 +1448,6 @@ class WebPushClient(Communicator):
                 ttl=ttl,
             )
 
-        self.cleanup_registrations()
-
     def send_trigger(self, payload: dict[str, Any]) -> None:
         if not self.config.notifications.email:
             return
@@ -580,8 +1501,6 @@ class WebPushClient(Communicator):
                 ttl=ttl,
             )
 
-        self.cleanup_registrations()
-
     def send_camera_monitoring(self, payload: dict[str, Any]) -> None:
         camera: str = payload["camera"]
         camera_name: str = getattr(
@@ -612,8 +1531,37 @@ class WebPushClient(Communicator):
                 message=message,
             )
 
-        self.cleanup_registrations()
-
     def stop(self) -> None:
         logger.info("Closing notification queue")
-        self.notification_thread.join()
+        local_stop = getattr(self, "_local_stop", None)
+
+        if local_stop is not None:
+            local_stop.set()
+
+        self.notification_queue.put(None)
+        deadline = time.monotonic() + getattr(
+            self, "_stop_timeout", DEFAULT_STOP_TIMEOUT_SECONDS
+        )
+        thread = getattr(self, "notification_thread", None)
+
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+        lanes_lock = getattr(self, "_lanes_lock", None)
+
+        if lanes_lock is None:
+            return
+
+        with lanes_lock:
+            lanes = list(self._lanes.values())
+
+            if self._overflow_lane is not None:
+                lanes.append(self._overflow_lane)
+
+        # Wake every lane first so they all wind down in parallel, then share a
+        # single deadline across the joins
+        for lane in lanes:
+            lane.signal_stop()
+
+        for lane in lanes:
+            lane.join(deadline)

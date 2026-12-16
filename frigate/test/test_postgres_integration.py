@@ -20,6 +20,7 @@ import time
 import unittest
 import uuid
 from array import array
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -30,6 +31,7 @@ from frigate.api.defs.query.recordings_query_parameters import (
     MediaRecordingsSummaryQueryParams,
 )
 from frigate.api.defs.query.review_query_parameters import ReviewSummaryQueryParams
+from frigate.api.notification import register_notifications
 from frigate.api.record import (
     _recording_days_query,
     all_recordings_summary,
@@ -464,6 +466,33 @@ class TestPostgresIntegration(PostgresTestCase):
         user = User.get_by_id("admin")
         self.assertEqual(user.password_hash, "second")
         self.assertEqual(user.notification_tokens, [])
+
+    def test_b6_notification_tokens_whole_list_dedupe(self):
+        endpoint = "https://fcm.googleapis.com/fcm/send/dGhpcy1pcy1hLXRva2Vu"
+        old = {"endpoint": endpoint, "keys": {"p256dh": "cHViLWtleQ", "auth": "b2xk"}}
+        other = {
+            "endpoint": "https://web.push.apple.com/dGhpcy1pcy1hLXRva2Vu",
+            "keys": {"p256dh": "cHViLWtleQ", "auth": "b3RoZXI"},
+        }
+        new = {"endpoint": endpoint, "keys": {"p256dh": "cHViLWtleQ", "auth": "bmV3"}}
+        User.insert(
+            username="admin",
+            role="admin",
+            password_hash="x",
+            notification_tokens=[old, other],
+        ).execute()
+        request = SimpleNamespace(
+            app=SimpleNamespace(
+                frigate_config=SimpleNamespace(auth=SimpleNamespace(enabled=False))
+            ),
+            headers={},
+        )
+
+        for _ in range(2):
+            response = register_notifications(request, {"sub": new})
+            self.assertEqual(response.status_code, 200)
+
+        self.assertEqual(User.get_by_id("admin").notification_tokens, [other, new])
 
     def test_recordings_to_delete_temporary_table(self):
         Recordings.insert_many(

@@ -12,10 +12,11 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import aiohttp
-from peewee import DatabaseError, InterfaceError
-from playhouse.pool import PooledDatabase
 
 from frigate.config import FrigateConfig
+from frigate.db.connection import (
+    release_pooled_connection as _release_pooled_db_connection,
+)
 from frigate.models import FvNotifyChannel, FvNotifyDelivery, FvNotifyRule
 from frigate.util.secrets import SecretKeyError, decrypt_secrets
 
@@ -39,18 +40,6 @@ DEFAULT_REVIEW_DEDUPE_MAX_ENTRIES = 4096
 def _model_database(model: Any) -> Any:
     meta = getattr(model, "_meta", None)
     return getattr(meta, "database", None)
-
-
-def _release_pooled_db_connection(db: Any) -> None:
-    """Return a worker thread's PostgreSQL pooled connection if one is held."""
-    if not isinstance(db, PooledDatabase):
-        return
-    pooled_db: Any = db
-    try:
-        if not pooled_db.is_closed() and not pooled_db.in_transaction():
-            pooled_db.close()
-    except (DatabaseError, InterfaceError):
-        logger.debug("Ignoring error while releasing notification DB connection")
 
 
 def parse_hhmm(value: str, *, default: int = 0) -> int:

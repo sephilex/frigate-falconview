@@ -173,16 +173,51 @@ def register_notifications(request: Request, body: dict = None):
             status_code=400,
         )
 
+    endpoint = sub["endpoint"]
+
     try:
-        User.update(notification_tokens=User.notification_tokens.append(sub)).where(
-            User.username == username
-        ).execute()
-        return JSONResponse(
-            content=({"success": True, "message": "Successfully saved token."}),
-            status_code=200,
+        stored_user = (
+            User.select(User.notification_tokens)
+            .where(User.username == username)
+            .first()
+        )
+
+        if stored_user is None:
+            # Upstream appended through an UPDATE that matched no rows and still
+            # reported success, so keep that response for unknown users
+            return JSONResponse(
+                content=({"success": True, "message": "Successfully saved token."}),
+                status_code=200,
+            )
+
+        # Re-registering the same browser replaces its keys instead of storing
+        # a duplicate subscription that would receive every notification twice
+        tokens = [
+            token
+            for token in stored_user.notification_tokens or []
+            if not (isinstance(token, dict) and token.get("endpoint") == endpoint)
+        ]
+        tokens.append(sub)
+        updated = (
+            User.update(notification_tokens=tokens)
+            .where(User.username == username)
+            .execute()
         )
     except DoesNotExist:
         return JSONResponse(
             content=({"success": False, "message": "Could not find user."}),
             status_code=404,
         )
+
+    if updated > 0:
+        dispatcher = getattr(request.app, "dispatcher", None)
+        web_push_client = getattr(dispatcher, "web_push_client", None)
+        request_reload = getattr(web_push_client, "request_reload", None)
+
+        if callable(request_reload):
+            request_reload(username)
+
+    return JSONResponse(
+        content=({"success": True, "message": "Successfully saved token."}),
+        status_code=200,
+    )
