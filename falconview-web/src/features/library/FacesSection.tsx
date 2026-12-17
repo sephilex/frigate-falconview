@@ -293,9 +293,9 @@ export function FacesSection() {
   return (
     <div className={styles.page}>
       <div className={styles.headerBar}>
-        <h1 className={styles.sectionTitle}>
+        <h2 className={styles.sectionTitle}>
           {t("fv/common:sections.library.faces")}
-        </h1>
+        </h2>
         <div className={styles.sectionActions}>
           <button
             type="button"
@@ -335,7 +335,10 @@ export function FacesSection() {
 
       {!faceEnabled ? (
         <div className={styles.warningBanner}>
-          {t("fv/events:library.faces.disabledBanner")}
+          <span>{t("fv/events:library.faces.disabledBanner")}</span>
+          <Link to="/settings/ai" className={styles.bannerLink}>
+            {t("fv/events:library.chat.openAiSettings")}
+          </Link>
         </div>
       ) : null}
 
@@ -395,7 +398,7 @@ export function FacesSection() {
                       <div className={styles.sampleControls}>
                         <select
                           aria-label={`${t("fv/events:library.faces.assignTo")}: ${file}`}
-                          className={styles.compactSelect}
+                          className={`${controls.selectField} ${styles.compactSelect}`}
                           value={chosen}
                           onChange={(e) =>
                             setPendingTargets((prev) => ({
@@ -535,7 +538,7 @@ export function FacesSection() {
                               {personNames.length > 1 ? (
                                 <select
                                   aria-label={`${t("fv/events:library.faces.assignTo")}: ${file}`}
-                                  className={styles.compactSelect}
+                                  className={`${controls.selectField} ${styles.compactSelect}`}
                                   value=""
                                   onChange={(e) => {
                                     if (e.target.value) {

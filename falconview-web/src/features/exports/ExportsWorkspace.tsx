@@ -129,6 +129,10 @@ export function ExportsWorkspace() {
   const extConfig = config as ExtendedShellConfig | undefined;
   const timeZone = extConfig?.ui?.timezone;
   const timeFormat = extConfig?.ui?.time_format;
+  const numberFmt = useMemo(
+    () => new Intl.NumberFormat(i18n.language),
+    [i18n.language],
+  );
 
   const [exportsList, setExportsList] = useState<ExportRecord[]>([]);
   const [casesList, setCasesList] = useState<ExportCase[]>([]);
@@ -650,7 +654,10 @@ export function ExportsWorkspace() {
               ) : null}
             </div>
 
-            <div className={styles.casesList}>
+            <div
+              className={styles.casesList}
+              data-admin={isAdmin ? "true" : undefined}
+            >
               <div
                 className={styles.caseRowWrap}
                 data-active={resolvedCaseFilter === EXPORT_CASE_ALL}
@@ -666,7 +673,9 @@ export function ExportsWorkspace() {
                       {t("fv/events:exports.allExports")}
                     </span>
                   </span>
-                  <span className={styles.countBadge}>{caseCounts.total}</span>
+                  <span className={styles.countBadge}>
+                    {numberFmt.format(caseCounts.total)}
+                  </span>
                 </button>
               </div>
 
@@ -702,7 +711,7 @@ export function ExportsWorkspace() {
                     </span>
                   </span>
                   <span className={styles.countBadge}>
-                    {caseCounts.unassigned}
+                    {numberFmt.format(caseCounts.unassigned)}
                   </span>
                 </button>
               </div>
@@ -734,7 +743,9 @@ export function ExportsWorkspace() {
                         <Folder size={14} aria-hidden />
                         <span className={styles.caseNameText}>{c.name}</span>
                       </span>
-                      <span className={styles.countBadge}>{count}</span>
+                      <span className={styles.countBadge}>
+                        {numberFmt.format(count)}
+                      </span>
                     </button>
 
                     {isAdmin ? (
@@ -783,7 +794,7 @@ export function ExportsWorkspace() {
                     : ""}
                 </p>
               </div>
-              <div className={styles.topbarActions}>
+              <div className={styles.paneActions}>
                 {activeCase &&
                 (caseCounts.counts.get(activeCase.id) ?? 0) > 0 ? (
                   <a
@@ -901,7 +912,10 @@ export function ExportsWorkspace() {
                   )}
                 </div>
               ) : (
-                <div className={styles.cardsGrid}>
+                <div
+                  className={styles.cardsGrid}
+                  data-selecting={selectionMode ? "true" : undefined}
+                >
                   {filteredExports.map((exp) => {
                     const checked = selectedBatchIds.has(exp.id);
                     const isSelected = selectedExport?.id === exp.id;

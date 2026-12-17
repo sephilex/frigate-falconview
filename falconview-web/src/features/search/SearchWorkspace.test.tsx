@@ -309,5 +309,19 @@ describe("SearchWorkspace", () => {
       "Cross-camera trajectory search is not enabled on this server version.",
     );
     expect(container.textContent).not.toContain("Not Found");
+
+    // Exit Trajectory button exits trajectory mode back to results
+    const exitBtn = byRoleName(container, "button", "Exit Trajectory");
+    expect(exitBtn).not.toBeNull();
+    await click(exitBtn!);
+    expect(window.location.search).not.toContain("mode=trajectory");
+    expect(window.location.search).toContain("q=person");
+
+    // Back to Search button in results view returns to Search home
+    const backBtn = byRoleName(container, "button", "Back to Search");
+    expect(backBtn).not.toBeNull();
+    await click(backBtn!);
+    expect(window.location.search).toBe("");
+    expect(container.textContent).toContain("Try searching for");
   });
 });

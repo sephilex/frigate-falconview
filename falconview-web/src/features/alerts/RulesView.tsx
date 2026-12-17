@@ -15,6 +15,7 @@ import { httpStatus } from "@/api/errors";
 import { useAuth } from "@/auth/useAuth";
 import { Dialog } from "@/components/Dialog";
 import { LoadingState } from "@/components/LoadingState";
+import { Switch } from "@/components/Switch";
 import controls from "@/components/controls.module.css";
 import { useToast } from "@/components/toastContext";
 import {
@@ -255,22 +256,13 @@ export function RulesView({
                     <span>{t(`rules.severity.${rule.severity}`)}</span>
                   </span>
                   <span className={styles.grow} />
-                  <div className={styles.switchWrap}>
-                    {applying ? (
-                      <span className={styles.switchState}>
-                        {t("channels.applying")}
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={checked}
-                      aria-label={t("rules.enabledAria", { name: rule.name })}
-                      aria-disabled={applying || undefined}
-                      className={styles.switch}
-                      onClick={() => void handleToggle(rule)}
-                    />
-                  </div>
+                  <Switch
+                    checked={checked}
+                    onChange={() => void handleToggle(rule)}
+                    disabled={applying}
+                    ariaLabel={t("rules.enabledAria", { name: rule.name })}
+                    statusText={applying ? t("channels.applying") : undefined}
+                  />
                 </div>
 
                 <div className={styles.ruleMetaRow}>

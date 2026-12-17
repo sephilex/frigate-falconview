@@ -274,7 +274,7 @@ export function NewExportDialog({
           <label className={styles.fieldLabel}>
             <span>{t("fv/events:exports.dialogs.newExportCase")}</span>
             <select
-              className={styles.selectField}
+              className={`${controls.selectField} ${styles.selectField}`}
               value={caseId}
               onChange={(e) => setCaseId(e.target.value)}
             >

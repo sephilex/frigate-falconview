@@ -364,4 +364,26 @@ describe("Library pages", () => {
     expect(parsed.message?.reasoning).toBe("Checking cameras...");
     expect(parsed.reasoning).toBe("Checking cameras...");
   });
+
+  it("uses h2 for section headings and links disabled-feature banners to /settings/ai", async () => {
+    const { container } = await mountLibrary("admin", "/fv/library/faces", {
+      config: {
+        status: 200,
+        data: {
+          cameras: { front_door: {} },
+          face_recognition: { enabled: false },
+          lpr: { enabled: false },
+          ui: { timezone: "UTC", time_format: "24hour" },
+        },
+      },
+    });
+
+    // Only Topbar owns h1; section heading is h2
+    expect(container.querySelectorAll("h1")).toHaveLength(1);
+    const sectionHeading = container.querySelector("main h2");
+    expect(sectionHeading).not.toBeNull();
+
+    const settingsLink = byRoleName(container, "a", "Open AI settings");
+    expect(settingsLink?.getAttribute("href")).toBe("/fv/settings/ai");
+  });
 });

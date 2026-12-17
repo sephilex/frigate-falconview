@@ -199,9 +199,9 @@ export function ClassifySection() {
   return (
     <div className={styles.page}>
       <div className={styles.headerBar}>
-        <h1 className={styles.sectionTitle}>
+        <h2 className={styles.sectionTitle}>
           {t("fv/common:sections.library.classify")}
-        </h1>
+        </h2>
         <div className={styles.sectionActions}>
           <button
             type="button"
@@ -401,7 +401,7 @@ export function ClassifySection() {
                       </div>
                       <select
                         aria-label={`${t("fv/events:library.classify.categorizeAs")}: ${file}`}
-                        className={styles.compactSelect}
+                        className={`${controls.selectField} ${styles.compactSelect}`}
                         value=""
                         onChange={(e) =>
                           void handleCategorizePending(
@@ -485,7 +485,7 @@ export function ClassifySection() {
                         {activeCategories.length > 1 ? (
                           <select
                             aria-label={`${t("fv/events:library.classify.categorizeAs")}: ${file}`}
-                            className={styles.compactSelect}
+                            className={`${controls.selectField} ${styles.compactSelect}`}
                             value=""
                             onChange={(e) =>
                               void handleReclassifyDatasetImage(

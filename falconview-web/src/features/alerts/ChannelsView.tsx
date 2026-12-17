@@ -14,6 +14,7 @@ import { useSWRConfig } from "swr";
 import { httpStatus } from "@/api/errors";
 import { Dialog } from "@/components/Dialog";
 import { LoadingState } from "@/components/LoadingState";
+import { Switch } from "@/components/Switch";
 import controls from "@/components/controls.module.css";
 import { useToast } from "@/components/toastContext";
 import {
@@ -326,24 +327,15 @@ export function ChannelsView({
                       {t(`channelTypes.${channel.channel_type}.label`)}
                     </span>
                   </div>
-                  <div className={styles.switchWrap}>
-                    {applying ? (
-                      <span className={styles.switchState}>
-                        {t("channels.applying")}
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={checked}
-                      aria-label={t("channels.enabledAria", {
-                        name: channel.name,
-                      })}
-                      aria-disabled={applying || undefined}
-                      className={styles.switch}
-                      onClick={() => void handleToggle(channel)}
-                    />
-                  </div>
+                  <Switch
+                    checked={checked}
+                    onChange={() => void handleToggle(channel)}
+                    disabled={applying}
+                    ariaLabel={t("channels.enabledAria", {
+                      name: channel.name,
+                    })}
+                    statusText={applying ? t("channels.applying") : undefined}
+                  />
                 </div>
 
                 {summary ? (

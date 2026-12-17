@@ -4,9 +4,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding-inline: var(--space-3) var(--space-5);
   padding-block-end: var(--space-4);
-  block-size: calc(100dvh - var(--top-h));
+  block-size: var(--page-avail-h);
   min-block-size: 480px;
   min-inline-size: 0;
 }
@@ -18,6 +17,13 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   min-inline-size: 0;
+}
+
+.paneActions {
+  margin-inline-start: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 .searchWrap {
@@ -111,7 +117,8 @@
 }
 
 .caseRowWrap {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: var(--space-1);
   border-radius: var(--radius-md);
@@ -119,6 +126,10 @@
   transition:
     background-color var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out);
+}
+
+.casesList[data-admin="true"] .caseRowWrap {
+  grid-template-columns: minmax(0, 1fr) calc(var(--ctl-h-sm) * 2 + 6px);
 }
 
 .caseRowWrap[data-drop-target="true"] {
@@ -323,6 +334,16 @@
   background: rgba(15, 23, 42, 0.72);
   color: #ffffff;
   border: 1px solid rgba(255, 255, 255, 0.35);
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-out);
+}
+
+.card:hover .cardSelectToggle,
+.card:focus-within .cardSelectToggle,
+.card[data-checked="true"] .cardSelectToggle,
+.cardSelectToggle[aria-pressed="true"],
+.cardsGrid[data-selecting="true"] .cardSelectToggle {
+  opacity: 1;
 }
 
 .cardSelectToggle[aria-pressed="true"] {
@@ -502,7 +523,6 @@
 }
 
 .textInput,
-.selectField,
 .textareaField {
   inline-size: 100%;
   min-block-size: var(--ctl-h);
@@ -511,6 +531,13 @@
   border: 1px solid var(--border-control);
   background: var(--surface-2);
   color: var(--text-primary);
+  font-size: 14px;
+}
+
+.selectField {
+  inline-size: 100%;
+  min-block-size: var(--ctl-h);
+  background-color: var(--surface-2);
   font-size: 14px;
 }
 
@@ -619,8 +646,7 @@
 @media (max-width: 900px) {
   .workspace {
     block-size: auto;
-    min-block-size: calc(100dvh - var(--top-h));
-    padding-inline: var(--space-3);
+    min-block-size: var(--page-avail-h);
   }
 
   .desk {

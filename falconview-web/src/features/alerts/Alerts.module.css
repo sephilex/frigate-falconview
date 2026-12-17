@@ -6,7 +6,6 @@
   gap: var(--space-4);
   align-content: start;
   padding-block: var(--space-2) var(--space-8);
-  padding-inline: var(--space-3) var(--space-5);
   max-inline-size: 1280px;
 }
 
@@ -111,28 +110,6 @@
 @media (hover: hover) {
   .topbarGhostBtn:not(.topbarGhostActive):hover {
     background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  }
-}
-
-.topbarSelect {
-  min-block-size: var(--ctl-h-sm);
-  padding-inline: var(--space-3) var(--space-6);
-  border: 0;
-  border-radius: var(--radius-full);
-  background-color: transparent;
-  color: var(--text-primary);
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.topbarSelect option {
-  background: var(--surface-overlay);
-  color: var(--text-primary);
-}
-
-@media (hover: hover) {
-  .topbarSelect:hover {
-    background-color: color-mix(in srgb, var(--text-primary) 8%, transparent);
   }
 }
 
@@ -380,65 +357,11 @@
   }
 }
 
-/* Switch control (DESIGN.md 6.3) */
-
 .switchWrap {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
   flex: none;
-}
-
-.switchState {
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-.switch {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  inline-size: 40px;
-  block-size: 24px;
-  border-radius: var(--radius-full);
-  border: 1.5px solid var(--border-control);
-  background: transparent;
-  transition:
-    background-color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out);
-}
-
-.switch::after {
-  content: "";
-  position: absolute;
-  inset-block-start: 3px;
-  inset-inline-start: 3px;
-  inline-size: 15px;
-  block-size: 15px;
-  border-radius: 50%;
-  border: 1.5px solid var(--border-control);
-  background: transparent;
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-
-.switch[aria-checked="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-}
-
-.switch[aria-checked="true"]::after {
-  background: var(--on-accent);
-  border-color: var(--on-accent);
-  transform: translateX(16px);
-}
-
-.switch[aria-disabled="true"],
-.switch:disabled {
-  opacity: 0.65;
-  cursor: wait;
 }
 
 /* Inline test result & notes */
@@ -673,8 +596,7 @@
   margin-block-start: 3px;
 }
 
-.input,
-.select {
+.input {
   inline-size: 100%;
   min-inline-size: 0;
   min-block-size: var(--ctl-h);
@@ -683,6 +605,13 @@
   border: 1px solid var(--border-control);
   background: var(--surface-2);
   color: var(--text-primary);
+}
+
+.select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: var(--ctl-h);
+  background-color: var(--surface-2);
 }
 
 .input[aria-invalid="true"],

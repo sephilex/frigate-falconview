@@ -917,12 +917,17 @@ describe("Delivery History, filters, pagination, deep link, and retry", () => {
     await click(byRoleName(container, "button", "Next")!);
     expect(requestedOffsets).toContain(50);
 
-    // Topbar status filter resets offset to 0 and filters to failed
+    // Body filter bar status filter resets offset to 0 and filters to failed
     const statusSelect = byRoleName<HTMLSelectElement>(
       container,
       "select",
       "Delivery status",
     )!;
+    expect(
+      container
+        .querySelector('[data-testid="history-filter-bar"]')
+        ?.contains(statusSelect),
+    ).toBe(true);
     await selectValue(statusSelect, "failed");
     expect(container.querySelector('[data-delivery-id="d-ok"]')).toBeNull();
     expect(

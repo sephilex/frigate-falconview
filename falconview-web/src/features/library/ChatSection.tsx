@@ -257,9 +257,9 @@ export function ChatSection() {
   return (
     <div className={styles.page}>
       <div className={styles.headerBar}>
-        <h1 className={styles.sectionTitle}>
+        <h2 className={styles.sectionTitle}>
           {t("fv/common:sections.library.chat")}
-        </h1>
+        </h2>
         {configured && uiMessages.length > 0 ? (
           <button
             type="button"

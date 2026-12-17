@@ -32,10 +32,8 @@ import type { DeliveryRecord, DeliveryStatus } from "./types";
 import styles from "./Alerts.module.css";
 
 type HistoryViewProps = {
-  statusFilter: DeliveryStatus | "";
   offset: number;
   onOffsetChange: (offset: number) => void;
-  onResetFilters: () => void;
 };
 
 function statusTone(
@@ -53,18 +51,14 @@ function statusTone(
   }
 }
 
-export function HistoryView({
-  statusFilter,
-  offset,
-  onOffsetChange,
-  onResetFilters,
-}: HistoryViewProps) {
+export function HistoryView({ offset, onOffsetChange }: HistoryViewProps) {
   const { t } = useTranslation(["fv/alerts", "fv/common"]);
   const { cameraLabel, config } = useAuth();
   const toast = useToast();
 
   const [channelId, setChannelId] = useState("");
   const [ruleId, setRuleId] = useState("");
+  const [statusFilter, setStatusFilter] = useState<DeliveryStatus | "">("");
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>(
     {},
   );
@@ -72,6 +66,7 @@ export function HistoryView({
 
   const channelFilterId = useId();
   const ruleFilterId = useId();
+  const statusFilterId = useId();
 
   const { data: channels } = useChannels();
   const { data: rules } = useRules();
@@ -103,7 +98,8 @@ export function HistoryView({
   const handleClearAll = () => {
     setChannelId("");
     setRuleId("");
-    onResetFilters();
+    setStatusFilter("");
+    onOffsetChange(0);
   };
 
   const toggleError = (id: string) => {
@@ -173,14 +169,14 @@ export function HistoryView({
     <>
       <p className={styles.lead}>{t("lead.history")}</p>
 
-      <div className={styles.filterBar}>
+      <div className={styles.filterBar} data-testid="history-filter-bar">
         <div className={styles.filterField}>
           <label htmlFor={channelFilterId} className={styles.filterLabel}>
             {t("history.filterChannel")}
           </label>
           <select
             id={channelFilterId}
-            className={styles.select}
+            className={`${controls.selectField} ${styles.select}`}
             value={channelId}
             onChange={(event) => {
               setChannelId(event.target.value);
@@ -202,7 +198,7 @@ export function HistoryView({
           </label>
           <select
             id={ruleFilterId}
-            className={styles.select}
+            className={`${controls.selectField} ${styles.select}`}
             value={ruleId}
             onChange={(event) => {
               setRuleId(event.target.value);
@@ -215,6 +211,28 @@ export function HistoryView({
                 {rule.name}
               </option>
             ))}
+          </select>
+        </div>
+
+        <div className={styles.filterField}>
+          <label htmlFor={statusFilterId} className={styles.filterLabel}>
+            {t("topbar.statusFilterLabel")}
+          </label>
+          <select
+            id={statusFilterId}
+            aria-label={t("topbar.statusFilterLabel")}
+            className={`${controls.selectField} ${styles.select}`}
+            value={statusFilter}
+            onChange={(event) => {
+              setStatusFilter(event.target.value as DeliveryStatus | "");
+              onOffsetChange(0);
+            }}
+          >
+            <option value="">{t("topbar.statusAll")}</option>
+            <option value="success">{t("history.status.success")}</option>
+            <option value="queued">{t("history.status.queued")}</option>
+            <option value="failed">{t("history.status.failed")}</option>
+            <option value="skipped">{t("history.status.skipped")}</option>
           </select>
         </div>
 

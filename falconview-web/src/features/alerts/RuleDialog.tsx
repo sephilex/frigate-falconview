@@ -1152,7 +1152,7 @@ function RuleDialogInner({
                       fieldRefs.current.media_mode = el;
                     }}
                     id={fid("media_mode")}
-                    className={styles.select}
+                    className={`${controls.selectField} ${styles.select}`}
                     value={mediaMode}
                     aria-invalid={fieldErrors.media_mode ? "true" : undefined}
                     aria-describedby={

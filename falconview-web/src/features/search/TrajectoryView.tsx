@@ -31,6 +31,7 @@ import type {
   EventDeskItem,
   ExtendedShellConfig,
 } from "@/features/review/types";
+import { useObjectLabel } from "@/i18n/objectLabel";
 import {
   fetchEventById,
   fetchTrajectory,
@@ -79,6 +80,7 @@ export function TrajectoryView({
   const extConfig = config as ExtendedShellConfig | undefined;
   const timeZone = extConfig?.ui?.timezone;
   const timeFormat = extConfig?.ui?.time_format;
+  const objectLabel = useObjectLabel();
 
   const [response, setResponse] = useState<TrajectoryResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -457,13 +459,14 @@ export function TrajectoryView({
                       ) : null}
                     </span>
                     <span className={deskStyles.rowSub}>
-                      {item.label}
+                      {objectLabel(item.label)}
                       {item.subLabel ? ` · ${item.subLabel}` : ""}
                       {item.plate ? ` · ${item.plate}` : ""}
                     </span>
                     <span className={deskStyles.rowMetaLine}>
                       <span className={deskStyles.mono}>{timeStr}</span>
-                      {item.similarity != null ? (
+                      {item.similarity != null &&
+                      Math.round(item.similarity * 100) > 0 ? (
                         <span className={deskStyles.mono}>
                           {Math.round(item.similarity * 100)}%
                         </span>

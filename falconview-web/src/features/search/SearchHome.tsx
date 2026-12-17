@@ -11,6 +11,7 @@ import { LoadingState } from "@/components/LoadingState";
 import { eventThumbnailUrl } from "@/features/review/api";
 import { formatTimestamp, isSameDayInTimeZone } from "@/features/review/time";
 import type { ExtendedShellConfig } from "@/features/review/types";
+import { useObjectLabel } from "@/i18n/objectLabel";
 import { fetchEventsExplore } from "./api";
 import type { BackendEventRecord } from "./types";
 import styles from "./Search.module.css";
@@ -34,6 +35,11 @@ export function SearchHome({
 }: SearchHomeProps) {
   const { t, i18n } = useTranslation(["fv/events", "fv/common"]);
   const { cameraLabel, canAccessCamera, config } = useAuth();
+  const objectLabel = useObjectLabel();
+  const numberFmt = useMemo(
+    () => new Intl.NumberFormat(i18n.language),
+    [i18n.language],
+  );
   const extConfig = config as ExtendedShellConfig | undefined;
   const timeZone = extConfig?.ui?.timezone;
   const timeFormat = extConfig?.ui?.time_format;
@@ -165,15 +171,15 @@ export function SearchHome({
             data-label-group={group.label}
           >
             <div className={styles.labelGroupHead}>
-              <h2>{group.label}</h2>
+              <h2>{objectLabel(group.label)}</h2>
               <span className={styles.labelGroupCount}>
-                {group.totalCount.toLocaleString()}
+                {numberFmt.format(group.totalCount)}
               </span>
               <button
                 type="button"
                 className={styles.viewAllBtn}
                 aria-label={t("fv/events:search.viewAllLabel", {
-                  label: group.label,
+                  label: objectLabel(group.label),
                 })}
                 onClick={() => onSelectLabel(group.label)}
               >
@@ -240,7 +246,7 @@ function HomeObjectCard({
             <ImageOff size={18} strokeWidth={1.75} />
           </span>
         )}
-        {typeof score === "number" ? (
+        {typeof score === "number" && Math.round(score * 100) > 0 ? (
           <span className={styles.objScore}>{Math.round(score * 100)}%</span>
         ) : null}
       </span>

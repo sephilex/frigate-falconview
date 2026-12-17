@@ -146,7 +146,7 @@ function QuickMutePanel({ close }: { close: () => void }) {
         </label>
         <select
           id={scopeId}
-          className={styles.select}
+          className={`${controls.selectField} ${styles.select}`}
           value={scope}
           disabled={busy}
           onChange={(event) => setScope(event.target.value)}

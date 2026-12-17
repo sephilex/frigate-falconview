@@ -11,12 +11,7 @@ import { HistoryView } from "./HistoryView";
 import { QuickMutePopover } from "./QuickMutePopover";
 import type { RuleDialogMode } from "./RuleDialog";
 import { RulesView } from "./RulesView";
-import type {
-  AlertsSection,
-  DeliveryStatus,
-  NotifyChannel,
-  NotifyRule,
-} from "./types";
+import type { AlertsSection, NotifyChannel, NotifyRule } from "./types";
 import styles from "./Alerts.module.css";
 
 export function AlertsWorkspace({ section }: { section: AlertsSection }) {
@@ -39,8 +34,7 @@ export function AlertsWorkspace({ section }: { section: AlertsSection }) {
     useState<RuleDialogMode>("create");
   const [editingRule, setEditingRule] = useState<NotifyRule | null>(null);
 
-  // History filter & pagination state (status filter lives in Topbar)
-  const [statusFilter, setStatusFilter] = useState<DeliveryStatus | "">("");
+  // History pagination state
   const [historyOffset, setHistoryOffset] = useState(0);
 
   const openCreateChannel = () => {
@@ -98,24 +92,6 @@ export function AlertsWorkspace({ section }: { section: AlertsSection }) {
           </button>
         ) : null}
 
-        {section === "history" ? (
-          <select
-            className={styles.topbarSelect}
-            aria-label={t("topbar.statusFilterLabel")}
-            value={statusFilter}
-            onChange={(event) => {
-              setStatusFilter(event.target.value as DeliveryStatus | "");
-              setHistoryOffset(0);
-            }}
-          >
-            <option value="">{t("topbar.statusAll")}</option>
-            <option value="success">{t("history.status.success")}</option>
-            <option value="queued">{t("history.status.queued")}</option>
-            <option value="failed">{t("history.status.failed")}</option>
-            <option value="skipped">{t("history.status.skipped")}</option>
-          </select>
-        ) : null}
-
         <QuickMutePopover />
       </div>
     </div>
@@ -150,15 +126,7 @@ export function AlertsWorkspace({ section }: { section: AlertsSection }) {
       ) : null}
 
       {section === "history" ? (
-        <HistoryView
-          statusFilter={statusFilter}
-          offset={historyOffset}
-          onOffsetChange={setHistoryOffset}
-          onResetFilters={() => {
-            setStatusFilter("");
-            setHistoryOffset(0);
-          }}
-        />
+        <HistoryView offset={historyOffset} onOffsetChange={setHistoryOffset} />
       ) : null}
     </div>
   );

@@ -1,5 +1,6 @@
 import { Bell, BellOff } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Switch } from "@/components/Switch";
 import { useToast } from "@/components/toastContext";
 import { useWebPush } from "@/features/webpush/useWebPush";
 import styles from "./Alerts.module.css";
@@ -51,17 +52,12 @@ export function WebPushStatusPanel() {
         <span className={styles.webpushTitle}>{t("webpushPanel.title")}</span>
         <span className={styles.webpushHint}>{hint}</span>
       </div>
-      <div className={styles.switchWrap}>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={on}
-          aria-label={t("fv/common:webpush.label")}
-          aria-disabled={busy || unsupported || undefined}
-          aria-busy={busy || undefined}
-          className={styles.switch}
-          data-testid="webpush-channel-switch"
-          onClick={() => void toggle()}
+      <div className={styles.switchWrap} data-testid="webpush-channel-switch">
+        <Switch
+          checked={on}
+          onChange={() => void toggle()}
+          disabled={busy || unsupported}
+          ariaLabel={t("fv/common:webpush.label")}
         />
         {on ? (
           <Bell size={14} strokeWidth={1.75} aria-hidden />

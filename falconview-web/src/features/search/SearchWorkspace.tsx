@@ -6,6 +6,7 @@
  * - Image search + Cross-Camera Trajectory via FileReader base64 -> POST /api/falconview/search/trajectory
  */
 import {
+  ArrowLeft,
   ImageUp,
   RotateCw,
   Route,
@@ -41,6 +42,7 @@ import type {
   EventDeskItem,
   ExtendedShellConfig,
 } from "@/features/review/types";
+import { useObjectLabel } from "@/i18n/objectLabel";
 import { useTopbarSlot } from "@/shell/topbarSlot";
 import {
   backendEventToDeskItem,
@@ -81,6 +83,11 @@ export function SearchWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { allowedCameras, canAccessCamera, cameraLabel, isAdmin, config } =
     useAuth();
+  const objectLabel = useObjectLabel();
+  const numberFmt = useMemo(
+    () => new Intl.NumberFormat(i18n.language),
+    [i18n.language],
+  );
   const extConfig = config as ExtendedShellConfig | undefined;
   const timeZone = extConfig?.ui?.timezone;
   const timeFormat = extConfig?.ui?.time_format;
@@ -440,15 +447,40 @@ export function SearchWorkspace() {
     if (plateParam) {
       return t("fv/events:search.resultsTitle.plate", { plate: plateParam });
     }
-    if (labelParam) return labelParam;
+    if (labelParam) return objectLabel(labelParam);
     if (eventParam) {
       return t("fv/events:search.resultsTitle.event", { id: eventParam });
     }
     return t("fv/events:search.resultsTitle.all");
-  }, [qParam, likeParam, faceParam, plateParam, labelParam, eventParam, t]);
+  }, [
+    qParam,
+    likeParam,
+    faceParam,
+    plateParam,
+    labelParam,
+    eventParam,
+    objectLabel,
+    t,
+  ]);
 
   const toolbarNode = (
     <div className={deskStyles.toolbar}>
+      {viewKind === "results" ? (
+        <button
+          type="button"
+          className={deskStyles.capsuleBtn}
+          data-testid="back-to-search-btn"
+          onClick={() => {
+            setDraftQuery("");
+            setUploadedImage(null);
+            setSearchParams({});
+          }}
+        >
+          <ArrowLeft size={14} strokeWidth={1.75} aria-hidden />
+          <span>{t("fv/events:search.backToSearch")}</span>
+        </button>
+      ) : null}
+
       <form
         className={styles.searchForm}
         role="search"
@@ -521,7 +553,7 @@ export function SearchWorkspace() {
             </span>
           </button>
           <select
-            className={deskStyles.selectInput}
+            className={`${controls.select} ${deskStyles.selectInput}`}
             aria-label={t("fv/events:search.trajectory.minSimilarity")}
             value={trajMinSim == null ? "" : String(trajMinSim)}
             onChange={(e) =>
@@ -536,11 +568,20 @@ export function SearchWorkspace() {
             <option value="0.65">65%</option>
             <option value="0.8">80%</option>
           </select>
+          <button
+            type="button"
+            className={deskStyles.capsuleBtn}
+            data-testid="exit-trajectory-btn"
+            onClick={() => updateParams({ mode: null })}
+          >
+            <ArrowLeft size={14} strokeWidth={1.75} aria-hidden />
+            <span>{t("fv/events:search.trajectory.exit")}</span>
+          </button>
         </>
       ) : (
         <>
           <select
-            className={deskStyles.selectInput}
+            className={`${controls.select} ${deskStyles.selectInput}`}
             aria-label={t("fv/events:search.filters.camera")}
             value={cameraParam}
             onChange={(e) => updateParams({ camera: e.target.value || null })}
@@ -555,7 +596,7 @@ export function SearchWorkspace() {
 
           {viewKind === "results" ? (
             <select
-              className={deskStyles.selectInput}
+              className={`${controls.select} ${deskStyles.selectInput}`}
               aria-label={t("fv/events:search.filters.label")}
               value={labelParam}
               onChange={(e) => updateParams({ label: e.target.value || null })}
@@ -563,14 +604,14 @@ export function SearchWorkspace() {
               <option value="">{t("fv/events:common.allLabels")}</option>
               {availableLabels.map((lbl) => (
                 <option key={lbl} value={lbl}>
-                  {lbl}
+                  {objectLabel(lbl)}
                 </option>
               ))}
             </select>
           ) : null}
 
           <select
-            className={deskStyles.selectInput}
+            className={`${controls.select} ${deskStyles.selectInput}`}
             aria-label={t("fv/events:search.filters.time")}
             value={timeParam}
             onChange={(e) =>
@@ -713,8 +754,8 @@ export function SearchWorkspace() {
               totalAvailable > SEARCH_RESULT_LIMIT ? (
                 <p className={deskStyles.rowSub}>
                   {t("fv/events:search.cappedNote", {
-                    limit: SEARCH_RESULT_LIMIT,
-                    total: totalAvailable,
+                    limit: numberFmt.format(SEARCH_RESULT_LIMIT),
+                    total: numberFmt.format(totalAvailable),
                   })}
                 </p>
               ) : null}
@@ -814,7 +855,7 @@ export function SearchWorkspace() {
                   <span className={deskStyles.rowBody}>
                     <span className={deskStyles.rowTitleLine}>
                       <span className={deskStyles.rowTitle}>
-                        {item.subLabel || item.label}
+                        {item.subLabel || objectLabel(item.label)}
                       </span>
                     </span>
                     <span className={deskStyles.rowSub}>
@@ -825,7 +866,8 @@ export function SearchWorkspace() {
                     </span>
                     <span className={deskStyles.rowMetaLine}>
                       <span className={deskStyles.mono}>{timeStr}</span>
-                      {item.similarity != null ? (
+                      {item.similarity != null &&
+                      Math.round(item.similarity * 100) > 0 ? (
                         <span className={deskStyles.mono}>
                           {Math.round(item.similarity * 100)}%
                         </span>

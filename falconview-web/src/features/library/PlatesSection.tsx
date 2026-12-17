@@ -56,9 +56,9 @@ export function PlatesSection() {
     <div className={styles.page}>
       <div className={styles.headerBar}>
         <div className={styles.compactRow}>
-          <h1 className={styles.sectionTitle}>
+          <h2 className={styles.sectionTitle}>
             {t("fv/common:sections.library.plates")}
-          </h1>
+          </h2>
           <span className={styles.pill}>
             {t("fv/events:library.plates.count", {
               count: filteredPlates.length,
@@ -88,7 +88,10 @@ export function PlatesSection() {
 
       {!lprEnabled ? (
         <div className={styles.warningBanner}>
-          {t("fv/events:library.plates.disabledBanner")}
+          <span>{t("fv/events:library.plates.disabledBanner")}</span>
+          <Link to="/settings/ai" className={styles.bannerLink}>
+            {t("fv/events:library.chat.openAiSettings")}
+          </Link>
         </div>
       ) : null}
 

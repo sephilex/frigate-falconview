@@ -5,7 +5,6 @@
   gap: var(--space-5);
   align-content: start;
   padding-block: var(--space-2) var(--space-8);
-  padding-inline: var(--space-3) var(--space-5);
   max-inline-size: 1280px;
 }
 
