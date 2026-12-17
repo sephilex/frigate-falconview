@@ -14,6 +14,3 @@ core
 web/dist/
 web/node_modules/
 web/.npm
-falconview-web/dist/
-falconview-web/node_modules/
-falconview-web/.npm

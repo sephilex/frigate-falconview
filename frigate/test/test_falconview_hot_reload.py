@@ -3,7 +3,6 @@
 import logging
 import os
 import queue
-import re
 import tempfile
 import threading
 import time
@@ -14,7 +13,6 @@ from collections import defaultdict
 from contextlib import nullcontext
 from multiprocessing import Event as MpEvent
 from multiprocessing import Queue as MpQueue
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlsplit, urlunsplit
@@ -1150,48 +1148,6 @@ class TestConfigSetHotReloadEndpoint(BaseTestHttp):
             )
         self.assertEqual(resp_zmq_err.status_code, 200)
         self.assertTrue(resp_zmq_err.json()["success"])
-
-    def test_frontend_camera_update_enum_matches_backend(self) -> None:
-        from frigate.config.camera.updater import CameraConfigUpdateEnum
-
-        repo_root = Path(__file__).resolve().parents[2]
-        frontend_root = repo_root / "falconview-web"
-        if not frontend_root.is_dir():
-            self.skipTest(
-                "falconview-web sources are not present in this runtime container"
-            )
-        effect_meta_path = frontend_root / "src/features/settings/effectMeta.ts"
-        self.assertTrue(
-            effect_meta_path.is_file(),
-            f"Missing expected settings file: {effect_meta_path}",
-        )
-        effect_meta = effect_meta_path.read_text(encoding="utf-8")
-
-        cam_match = re.search(
-            r"export const BACKEND_CAMERA_UPDATE_ENUMS:\s*ReadonlySet<string>\s*=\s*new Set\(\[(.*?)\]\);",
-            effect_meta,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(cam_match)
-        frontend_camera_enums = set(re.findall(r'"([^"]+)"', cam_match.group(1)))
-        backend_camera_enums = {member.value for member in CameraConfigUpdateEnum}
-        self.assertEqual(frontend_camera_enums, backend_camera_enums)
-
-        global_match = re.search(
-            r"export const BACKEND_GLOBAL_SUBSCRIBER_TOPICS:\s*ReadonlySet<string>\s*=\s*new Set\(\[(.*?)\]\);",
-            effect_meta,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(global_match)
-        frontend_global_topics = set(re.findall(r'"([^"]+)"', global_match.group(1)))
-        for forbidden in (
-            "config/record",
-            "config/ffmpeg",
-            "config/proxy",
-            "config/detect",
-            "config/motion",
-        ):
-            self.assertNotIn(forbidden, frontend_global_topics)
 
 
 class TestWorkerLoopHotReloadRegression(unittest.TestCase):
