@@ -19,6 +19,8 @@ import {
 import { useTranslation } from "react-i18next";
 import { reviewThumbnailUrl } from "@/api/media";
 import type { Recording } from "@/kernel/types/recording";
+import { useUiStore } from "@/state/uiStore";
+import { resolveCssColor, resolveCssFont } from "@/util/cssColor";
 import { mergeRecordingIntervals } from "./playbackApi";
 import { formatTimeHms, type TimeFormatSetting } from "./timeFormat";
 import type {
@@ -112,6 +114,7 @@ export function TimelineCanvas({
   onSelectionRangeChange,
 }: TimelineCanvasProps) {
   const { t } = useTranslation(["fv/live", "fv/common"]);
+  const resolvedScheme = useUiStore((s) => s.resolvedScheme);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -181,21 +184,63 @@ export function TimelineCanvas({
     canvas.height = Math.max(1, Math.round(totalHeight * dpr));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    const css = getComputedStyle(canvas);
-    const colTextSecondary =
-      css.getPropertyValue("--text-secondary").trim() || "#5b6472";
-    const colBorder =
-      css.getPropertyValue("--border-hairline").trim() || "#0f172a1a";
-    const colSurface2 = css.getPropertyValue("--surface-2").trim() || "#eceff3";
-    const colRecorded =
-      css.getPropertyValue("--tl-recorded").trim() || "#858f9e";
-    const colMotion = css.getPropertyValue("--tl-motion").trim() || "#5b6472";
-    const colAlert = css.getPropertyValue("--tl-alert").trim() || "#b26a00";
-    const colDetection =
-      css.getPropertyValue("--tl-detection").trim() || "#0a7caf";
-    const colAccent = css.getPropertyValue("--accent").trim() || "#1d64d8";
-    const colSelection =
-      css.getPropertyValue("--tl-selection").trim() || "#1d64d826";
+    const isDark = resolvedScheme === "dark";
+    const colTextSecondary = resolveCssColor(
+      "--text-secondary",
+      isDark ? "#9aa3af" : "#5b6472",
+      canvas,
+      resolvedScheme,
+    );
+    const colBorder = resolveCssColor(
+      "--border-hairline",
+      isDark ? "#ffffff14" : "#0f172a1a",
+      canvas,
+      resolvedScheme,
+    );
+    const colSurface2 = resolveCssColor(
+      "--surface-2",
+      isDark ? "#181c23" : "#eceff3",
+      canvas,
+      resolvedScheme,
+    );
+    const colRecorded = resolveCssColor(
+      "--tl-recorded",
+      isDark ? "#5c6778" : "#858f9e",
+      canvas,
+      resolvedScheme,
+    );
+    const colMotion = resolveCssColor(
+      "--tl-motion",
+      isDark ? "#8c96a4" : "#5b6472",
+      canvas,
+      resolvedScheme,
+    );
+    const colAlert = resolveCssColor(
+      "--tl-alert",
+      isDark ? "#f5a524" : "#b26a00",
+      canvas,
+      resolvedScheme,
+    );
+    const colDetection = resolveCssColor(
+      "--tl-detection",
+      isDark ? "#38bdf8" : "#0a7caf",
+      canvas,
+      resolvedScheme,
+    );
+    const colAccent = resolveCssColor(
+      "--accent",
+      isDark ? "#5e9beb" : "#1d64d8",
+      canvas,
+      resolvedScheme,
+    );
+    const colSelection = resolveCssColor(
+      "--tl-selection",
+      isDark ? "#5e9beb33" : "#1d64d826",
+      canvas,
+      resolvedScheme,
+    );
+    const monoFont = resolveCssFont("--font-mono", "monospace", canvas);
+    const uiFont = resolveCssFont("--font-ui", "sans-serif", canvas);
 
     ctx.clearRect(0, 0, width, totalHeight);
 
@@ -203,7 +248,7 @@ export function TimelineCanvas({
     ctx.fillStyle = colTextSecondary;
     ctx.strokeStyle = colBorder;
     ctx.lineWidth = 1;
-    ctx.font = "11px monospace";
+    ctx.font = `11px ${monoFont}`;
     const step = tickStepForSpan(spanSeconds);
     const firstTick = Math.ceil(viewStart / step) * step;
     for (let tick = firstTick; tick <= viewEnd; tick += step) {
@@ -233,7 +278,7 @@ export function TimelineCanvas({
 
       if (splitTracks) {
         ctx.fillStyle = colTextSecondary;
-        ctx.font = "11px sans-serif";
+        ctx.font = `11px ${uiFont}`;
         ctx.fillText(cameraLabel(rowKey).slice(0, 12), 8, top + 20);
       }
 
@@ -347,6 +392,7 @@ export function TimelineCanvas({
     plotWidth,
     pxPerSec,
     recordingsByCamera,
+    resolvedScheme,
     rowList,
     selection.active,
     selection.end,

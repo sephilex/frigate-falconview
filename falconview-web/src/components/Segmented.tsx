@@ -14,6 +14,8 @@ type SegmentedProps<T extends string | number> = {
   onChange: (value: T) => void;
   /** Visually hides the legend while keeping it for assistive tech. */
   hideLegend?: boolean;
+  /** Stretches segments evenly across the full container width. */
+  block?: boolean;
 };
 
 export function Segmented<T extends string | number>({
@@ -22,12 +24,19 @@ export function Segmented<T extends string | number>({
   options,
   onChange,
   hideLegend = false,
+  block = false,
 }: SegmentedProps<T>) {
   const name = useId();
   return (
     <fieldset className={styles.segmentedField}>
       <legend className={hideLegend ? "sr" : styles.legend}>{legend}</legend>
-      <div className={styles.segmented}>
+      <div
+        className={
+          block
+            ? `${styles.segmented} ${styles.segmentedBlock}`
+            : styles.segmented
+        }
+      >
         {options.map((option) => (
           <label key={String(option.value)} className={styles.segment}>
             <input

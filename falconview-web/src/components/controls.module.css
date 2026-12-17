@@ -119,6 +119,71 @@
   outline-offset: 2px;
 }
 
+.segmentedBlock {
+  display: flex;
+  inline-size: 100%;
+  flex-wrap: nowrap;
+}
+
+.segmentedBlock .segment {
+  flex: 1 1 0;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.select,
+.selectField {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
+  padding-inline: var(--space-3) var(--space-8);
+  min-block-size: var(--ctl-h-sm);
+  border: 1px solid var(--border-control);
+  background-color: var(--surface-1);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.select {
+  border-radius: var(--radius-full);
+}
+
+.selectField {
+  border-radius: var(--radius-sm);
+}
+
+:dir(rtl) .select,
+:dir(rtl) .selectField {
+  background-position: left 10px center;
+}
+
+.select:disabled,
+.selectField:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-inline-size: 100%;
+  padding: 3px;
+  border-radius: var(--radius-full);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--glass-edge);
+}
+
+.capsuleButton {
+  min-block-size: var(--ctl-h-sm);
+  min-inline-size: var(--ctl-h-sm);
+}
+
 @media (forced-colors: active) {
   .button,
   .segmented {

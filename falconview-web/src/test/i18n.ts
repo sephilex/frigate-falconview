@@ -5,6 +5,7 @@ import enAlerts from "../../public/locales/en/fv/alerts.json";
 import enCommon from "../../public/locales/en/fv/common.json";
 import enEvents from "../../public/locales/en/fv/events.json";
 import enLive from "../../public/locales/en/fv/live.json";
+import enObjects from "../../../web/public/locales/en/objects.json";
 import enProbe from "../../public/locales/en/fv/probe.json";
 import enSettings from "../../public/locales/en/fv/settings.json";
 import enSystem from "../../public/locales/en/fv/system.json";
@@ -12,6 +13,7 @@ import zhAlerts from "../../public/locales/zh-CN/fv/alerts.json";
 import zhCommon from "../../public/locales/zh-CN/fv/common.json";
 import zhEvents from "../../public/locales/zh-CN/fv/events.json";
 import zhLive from "../../public/locales/zh-CN/fv/live.json";
+import zhObjects from "../../../web/public/locales/zh-CN/objects.json";
 import zhProbe from "../../public/locales/zh-CN/fv/probe.json";
 import zhSettings from "../../public/locales/zh-CN/fv/settings.json";
 import zhSystem from "../../public/locales/zh-CN/fv/system.json";
@@ -29,6 +31,7 @@ export async function initTestI18n(lng = "en") {
         "fv/alerts",
         "fv/system",
         "fv/settings",
+        "objects",
       ],
       defaultNS: "fv/common",
       nsSeparator: ":",
@@ -42,6 +45,7 @@ export async function initTestI18n(lng = "en") {
           "fv/alerts": enAlerts,
           "fv/system": enSystem,
           "fv/settings": enSettings,
+          objects: enObjects,
         },
         "zh-CN": {
           "fv/common": zhCommon,
@@ -51,6 +55,7 @@ export async function initTestI18n(lng = "en") {
           "fv/alerts": zhAlerts,
           "fv/system": zhSystem,
           "fv/settings": zhSettings,
+          objects: zhObjects,
         },
       },
       react: { useSuspense: false },

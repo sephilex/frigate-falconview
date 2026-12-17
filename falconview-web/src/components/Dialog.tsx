@@ -19,6 +19,8 @@ type DialogProps = {
   size?: "confirm" | "form" | "palette";
   /** hides the visible title (the palette labels itself with its input) */
   hideTitle?: boolean;
+  /** omits the dialog header so the child can render its own inline close button */
+  headerless?: boolean;
   className?: string;
   /** element focused after opening; defaults to the first focusable one */
   initialFocus?: () => HTMLElement | null | undefined;
@@ -32,6 +34,7 @@ export function Dialog({
   footer,
   size = "form",
   hideTitle = false,
+  headerless = false,
   className,
   initialFocus,
 }: DialogProps) {
@@ -74,6 +77,7 @@ export function Dialog({
       ref={ref}
       className={`${styles.dialog} ${className ?? ""}`}
       data-size={size}
+      data-headerless={headerless ? "true" : undefined}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
@@ -85,21 +89,27 @@ export function Dialog({
       }}
     >
       <div className={styles.inner}>
-        <header className={styles.header}>
-          <h2 id={titleId} className={hideTitle ? "sr" : styles.title}>
+        {headerless ? (
+          <h2 id={titleId} className="sr">
             {title}
           </h2>
-          <button
-            type="button"
-            className={styles.close}
-            data-close
-            aria-label={t("actions.close")}
-            title={t("actions.close")}
-            onClick={() => onCloseRef.current()}
-          >
-            <X size={18} strokeWidth={1.75} aria-hidden />
-          </button>
-        </header>
+        ) : (
+          <header className={styles.header}>
+            <h2 id={titleId} className={hideTitle ? "sr" : styles.title}>
+              {title}
+            </h2>
+            <button
+              type="button"
+              className={styles.close}
+              data-close
+              aria-label={t("actions.close")}
+              title={t("actions.close")}
+              onClick={() => onCloseRef.current()}
+            >
+              <X size={18} strokeWidth={1.75} aria-hidden />
+            </button>
+          </header>
+        )}
         <div className={styles.body}>{children}</div>
         {footer ? <footer className={styles.footer}>{footer}</footer> : null}
       </div>

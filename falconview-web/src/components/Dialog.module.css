@@ -31,14 +31,24 @@
   box-shadow: var(--glass-edge), var(--shadow-2);
 }
 
+.dialog:modal {
+  overscroll-behavior: contain;
+}
+
 .dialog::backdrop {
   background: var(--backdrop);
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .inner {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   max-block-size: calc(100dvh - 48px);
+}
+
+.dialog[data-headerless="true"] .inner {
+  grid-template-rows: minmax(0, 1fr) auto;
 }
 
 .header {
@@ -53,7 +63,7 @@
   min-inline-size: 0;
 }
 
-.header:has(> .sr) {
+.header:has(> :global(.sr)) {
   justify-content: flex-end;
   padding-block-end: 0;
 }
@@ -76,6 +86,10 @@
 .body {
   overflow: auto;
   padding: var(--space-2) var(--space-5) var(--space-4);
+}
+
+.dialog[data-headerless="true"] .body {
+  padding-block-start: var(--space-4);
 }
 
 .footer {

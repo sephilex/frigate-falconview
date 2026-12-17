@@ -67,6 +67,7 @@ export function Sparkline({
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
+        preserveAspectRatio="none"
         className={styles.sparkSvg}
         data-tone={tone}
         role="img"
@@ -79,6 +80,7 @@ export function Sparkline({
         <polyline
           points={polylinePoints}
           fill="none"
+          vectorEffect="non-scaling-stroke"
           className={styles.sparkLine}
         />
       </svg>

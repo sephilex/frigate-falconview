@@ -29,6 +29,23 @@
   outline: none;
 }
 
+.close {
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--ctl-h-sm);
+  block-size: var(--ctl-h-sm);
+  border-radius: var(--radius-full);
+  flex: none;
+  color: var(--text-secondary);
+}
+
+@media (hover: hover) {
+  .close:hover {
+    background: var(--surface-2);
+    color: var(--text-primary);
+  }
+}
+
 @media (pointer: coarse) {
   .input {
     font-size: 16px;

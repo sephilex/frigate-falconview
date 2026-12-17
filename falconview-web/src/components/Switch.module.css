@@ -1,0 +1,128 @@
+/* Accessible switch control with fixed-size track + external label. */
+
+.root {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.label {
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.root[data-disabled="true"] .label {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.status {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-secondary);
+}
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  cursor: pointer;
+  flex: none;
+}
+
+.switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.switch:disabled,
+.switch[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.track {
+  position: relative;
+  display: inline-block;
+  inline-size: 42px;
+  block-size: 24px;
+  border-radius: var(--radius-full);
+  background: var(--surface-3);
+  border: 1px solid var(--border-control);
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+
+.track[data-size="sm"] {
+  inline-size: 32px;
+  block-size: 20px;
+}
+
+.track[data-checked="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.thumb {
+  position: absolute;
+  inset-block-start: 1px;
+  inset-inline-start: 1px;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: var(--radius-full);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-1);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.track[data-size="sm"] .thumb {
+  inset-block-start: 2px;
+  inset-inline-start: 2px;
+  inline-size: 14px;
+  block-size: 14px;
+}
+
+.track[data-checked="true"] .thumb {
+  background: var(--on-accent);
+  transform: translateX(18px);
+}
+
+.track[data-size="sm"][data-checked="true"] .thumb {
+  transform: translateX(12px);
+}
+
+:dir(rtl) .track[data-checked="true"] .thumb {
+  transform: translateX(-18px);
+}
+
+:dir(rtl) .track[data-size="sm"][data-checked="true"] .thumb {
+  transform: translateX(-12px);
+}
+
+@media (forced-colors: active) {
+  .track {
+    border: 1px solid ButtonText;
+  }
+
+  .track[data-checked="true"] {
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  .thumb {
+    background: ButtonText;
+  }
+
+  .track[data-checked="true"] .thumb {
+    background: HighlightText;
+  }
+
+  .switch:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

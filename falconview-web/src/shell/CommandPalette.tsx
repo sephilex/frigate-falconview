@@ -13,6 +13,7 @@ import {
   Sun,
   Undo2,
   Video,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -139,7 +140,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       open={open}
       onClose={onClose}
       title={t("palette.title")}
-      hideTitle
+      headerless
       size="palette"
     >
       {open ? <PaletteBody onClose={onClose} /> : null}
@@ -205,6 +206,16 @@ function PaletteBody({ onClose }: { onClose: () => void }) {
             }
           }}
         />
+        <button
+          type="button"
+          className={styles.close}
+          data-close
+          aria-label={t("actions.close")}
+          title={t("actions.close")}
+          onClick={onClose}
+        >
+          <X size={18} strokeWidth={1.75} aria-hidden />
+        </button>
       </div>
       <ul
         ref={listRef}
