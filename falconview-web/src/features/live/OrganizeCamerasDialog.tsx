@@ -3,7 +3,7 @@
  * save locally to localStorage, or write ui.order + friendly_name back to the
  * server via PUT /api/config/set (requires_restart: 0).
  */
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpToLine } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useSWRConfig } from "swr";
@@ -85,6 +85,21 @@ export function OrganizeCamerasDialog({
     setErrorMsg(null);
     queueMicrotask(() => {
       rowMoveRef.current[`${cameraId}:${delta}`]?.focus();
+    });
+  };
+
+  const moveToTop = (cameraId: string) => {
+    const index = order.indexOf(cameraId);
+    if (index <= 0) return;
+    const next = [
+      cameraId,
+      ...order.slice(0, index),
+      ...order.slice(index + 1),
+    ];
+    setOrder(next);
+    setErrorMsg(null);
+    queueMicrotask(() => {
+      rowMoveRef.current[`${cameraId}:top`]?.focus();
     });
   };
 
@@ -197,30 +212,45 @@ export function OrganizeCamerasDialog({
               ) : (
                 <span className={styles.organizeName}>{display}</span>
               )}
-              <button
-                ref={(el) => {
-                  rowMoveRef.current[`${id}:-1`] = el;
-                }}
-                type="button"
-                className={styles.iconAction}
-                aria-label={t("organize.moveUp", { name: display })}
-                disabled={index === 0 || saving}
-                onClick={() => moveItem(id, -1)}
-              >
-                <ArrowUp size={16} strokeWidth={1.75} aria-hidden />
-              </button>
-              <button
-                ref={(el) => {
-                  rowMoveRef.current[`${id}:1`] = el;
-                }}
-                type="button"
-                className={styles.iconAction}
-                aria-label={t("organize.moveDown", { name: display })}
-                disabled={index === order.length - 1 || saving}
-                onClick={() => moveItem(id, 1)}
-              >
-                <ArrowDown size={16} strokeWidth={1.75} aria-hidden />
-              </button>
+              <div className={styles.organizeActions}>
+                <button
+                  ref={(el) => {
+                    rowMoveRef.current[`${id}:top`] = el;
+                  }}
+                  type="button"
+                  className={styles.iconAction}
+                  aria-label={t("organize.moveToTop", { name: display })}
+                  title={t("organize.moveToTop", { name: display })}
+                  disabled={index === 0 || saving}
+                  onClick={() => moveToTop(id)}
+                >
+                  <ArrowUpToLine size={16} strokeWidth={1.75} aria-hidden />
+                </button>
+                <button
+                  ref={(el) => {
+                    rowMoveRef.current[`${id}:-1`] = el;
+                  }}
+                  type="button"
+                  className={styles.iconAction}
+                  aria-label={t("organize.moveUp", { name: display })}
+                  disabled={index === 0 || saving}
+                  onClick={() => moveItem(id, -1)}
+                >
+                  <ArrowUp size={16} strokeWidth={1.75} aria-hidden />
+                </button>
+                <button
+                  ref={(el) => {
+                    rowMoveRef.current[`${id}:1`] = el;
+                  }}
+                  type="button"
+                  className={styles.iconAction}
+                  aria-label={t("organize.moveDown", { name: display })}
+                  disabled={index === order.length - 1 || saving}
+                  onClick={() => moveItem(id, 1)}
+                >
+                  <ArrowDown size={16} strokeWidth={1.75} aria-hidden />
+                </button>
+              </div>
             </li>
           );
         })}

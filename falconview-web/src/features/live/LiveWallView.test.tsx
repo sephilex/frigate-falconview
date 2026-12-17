@@ -94,6 +94,26 @@ function getWallTileCameras(container: HTMLElement): string[] {
   );
 }
 
+function switchByLabel(
+  root: ParentNode,
+  name: RegExp,
+): HTMLButtonElement | null {
+  for (const el of Array.from(
+    root.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
+  )) {
+    const labelledBy = el.getAttribute("aria-labelledby");
+    const labelText =
+      (labelledBy ? document.getElementById(labelledBy)?.textContent : null) ??
+      el.getAttribute("aria-label") ??
+      el.textContent ??
+      "";
+    if (name.test(labelText.trim())) {
+      return el;
+    }
+  }
+  return null;
+}
+
 beforeAll(async () => {
   await initTestI18n("en");
 });
@@ -258,6 +278,11 @@ describe("LiveWallView integration", () => {
     await flush(3);
     dialog = document.querySelector("dialog")!;
 
+    expect(
+      byRoleName(dialog, "button", /Move Front Door to top/i)?.hasAttribute(
+        "disabled",
+      ),
+    ).toBe(true);
     await click(byRoleName(dialog, "button", /Move Garage up/i));
     const garageInput = byRoleName(
       dialog,
@@ -434,9 +459,7 @@ describe("LiveWallView integration", () => {
     expect(
       byRoleName(viewerView.container, "button", /^Gate$/i),
     ).not.toBeNull();
-    expect(
-      byRoleName(viewerView.container, '[role="switch"]', /^Detection$/i),
-    ).toBeNull();
+    expect(switchByLabel(viewerView.container, /^Detection$/i)).toBeNull();
 
     // Tapping PTZ control sends [MOVE_UP, STOP] and NEVER sends extra MOVE_UP on synthetic click
     await act(async () => {
@@ -486,11 +509,7 @@ describe("LiveWallView integration", () => {
     await click(byRoleName(adminView.container, "label", /^Controls$/i));
     await flush(4);
 
-    const detectSwitch = byRoleName(
-      adminView.container,
-      '[role="switch"]',
-      /^Detection$/i,
-    );
+    const detectSwitch = switchByLabel(adminView.container, /^Detection$/i);
     expect(detectSwitch).not.toBeNull();
     await click(detectSwitch);
     await flush(3);
@@ -498,8 +517,9 @@ describe("LiveWallView integration", () => {
     const sentTopics = adminWs.sent.map((raw) => JSON.parse(raw).topic);
     expect(sentTopics).toContain("front_door/detect/set");
 
-    // Switch must remain Applying until WS /state echo confirms the change
-    expect(detectSwitch!.getAttribute("aria-busy")).toBe("true");
+    // Switch must remain Applying (disabled) until WS /state echo confirms the change
+    expect(detectSwitch!.getAttribute("aria-disabled")).toBe("true");
+    expect(adminView.container.textContent).toContain("Applying");
     await act(async () => {
       adminWs.onmessage?.(
         new MessageEvent("message", {
@@ -511,7 +531,7 @@ describe("LiveWallView integration", () => {
       );
     });
     await flush(2);
-    expect(detectSwitch!.getAttribute("aria-busy")).toBeNull();
+    expect(detectSwitch!.getAttribute("aria-disabled")).toBeNull();
     expect(adminView.container.textContent).toContain("Applied immediately");
   });
 

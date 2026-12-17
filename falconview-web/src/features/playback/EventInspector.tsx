@@ -12,6 +12,7 @@ import controls from "@/components/controls.module.css";
 import { LoadingState } from "@/components/LoadingState";
 import { Segmented } from "@/components/Segmented";
 import { reviewPreviewUrl, reviewThumbnailUrl } from "@/api/media";
+import { useObjectLabel } from "@/i18n/objectLabel";
 import { CameraControlsPanel } from "../live/CameraControlsPanel";
 import { formatTimeHms } from "./timeFormat";
 import type { ReviewSegment } from "./types";
@@ -56,6 +57,7 @@ export function EventInspector({
   onToggleClickMove,
 }: EventInspectorProps) {
   const { t } = useTranslation(["fv/live", "fv/common"]);
+  const objectLabel = useObjectLabel();
   const [soloTab, setSoloTab] = useState<"events" | "controls">("events");
   const [hoveredEventId, setHoveredEventId] = useState<string | null>(null);
 
@@ -185,8 +187,11 @@ export function EventInspector({
                   mode === "rec" &&
                   clockTime >= ev.start_time - 4 &&
                   clockTime <= evEnd + 4;
+                const translatedObjects = (ev.data?.objects ?? [])
+                  .map((obj) => objectLabel(obj))
+                  .filter(Boolean);
                 const objects =
-                  ev.data?.objects?.join(", ") ||
+                  translatedObjects.join(", ") ||
                   (ev.severity === "alert"
                     ? t("inspector.filterAlerts")
                     : t("inspector.filterDetections"));

@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import useSWR from "swr";
 import type { ShellCameraConfig, ShellConfig } from "@/auth/types";
+import { Switch } from "@/components/Switch";
 import controls from "@/components/controls.module.css";
 import { useToast } from "@/components/toastContext";
 import type { ToggleableSetting } from "@/kernel/types/ws";
@@ -452,18 +453,12 @@ function InstantFeatureSwitch({
 
   return (
     <div className={styles.switchRow}>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-disabled={disabled || applying || undefined}
-        aria-busy={applying || undefined}
-        className={styles.switchControl}
-        onClick={handleToggle}
-      >
-        <span className={styles.switchTrack} aria-hidden />
-        <span className={styles.switchLabel}>{label}</span>
-      </button>
+      <Switch
+        checked={checked}
+        disabled={disabled || applying}
+        label={label}
+        onChange={handleToggle}
+      />
       <span className={styles.switchFeedback} role="status">
         {status === "applying"
           ? t("controls.switchApplying")

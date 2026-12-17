@@ -145,6 +145,7 @@
     "title": "Organize cameras",
     "descriptionAdmin": "Reorder cameras and edit display names. Order stays on this device unless synced to the server.",
     "descriptionViewer": "Reorder cameras on this device.",
+    "moveToTop": "Move {{name}} to top",
     "moveUp": "Move {{name}} up",
     "moveDown": "Move {{name}} down",
     "friendlyNameAria": "Display name for {{name}}",
@@ -191,7 +192,7 @@
   "playback": {
     "capsuleLastEvent": "Jump to latest event",
     "capsuleBackAria": "Review recordings starting one minute ago",
-    "capsuleDragHint": "Drag right to review",
+    "capsuleDragHint": "Click or drag to review",
     "noRecording": "No recording for this time",
     "previewBadge": "Preview",
     "reachedLatest": "Reached latest recording",

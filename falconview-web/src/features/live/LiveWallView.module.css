@@ -4,6 +4,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  padding-inline: 0;
   min-inline-size: 0;
   min-block-size: 0;
 }
@@ -24,26 +25,9 @@
 }
 
 .groupSelect {
-  min-block-size: var(--ctl-h-sm);
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-1);
-  color: var(--text-primary);
   font-size: 13px;
   font-weight: 500;
   max-inline-size: 190px;
-}
-
-.glassCapsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: var(--radius-full);
-  background: var(--surface-1);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-1);
 }
 
 .capsuleIconBtn {
@@ -99,6 +83,17 @@
 }
 
 /* Popover menus */
+.layoutMenuBody {
+  display: grid;
+  gap: 2px;
+  max-block-size: calc(var(--page-avail-h) - 24px);
+  overflow-y: auto;
+}
+
+.layoutMenuBody .menuItem {
+  min-block-size: var(--ctl-h-sm);
+}
+
 .menuHeader {
   padding: var(--space-1) var(--space-3);
   font-size: 12px;
@@ -227,7 +222,8 @@
 .inspectorSlot {
   min-inline-size: 0;
   min-block-size: 0;
-  max-block-size: calc(100dvh - var(--top-h) - 140px);
+  align-self: stretch;
+  max-block-size: var(--page-avail-h);
   display: flex;
   flex-direction: column;
 }
@@ -298,29 +294,55 @@
 
 .wallGrid {
   display: grid;
-  grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr));
+  grid-template-columns: repeat(
+    var(--wall-cols, var(--cols, 2)),
+    minmax(0, 1fr)
+  );
   grid-auto-flow: dense;
-  gap: 10px;
+  gap: var(--wall-gap, 6px);
   align-items: stretch;
   min-inline-size: 0;
+  margin-inline: auto;
+  inline-size: 100%;
+  --wall-avail-h: max(240px, calc(var(--page-avail-h) - 88px));
+  max-inline-size: calc(
+    (
+        max(
+            180px,
+            calc(
+              (
+                  var(--wall-avail-h) - var(--wall-gap, 6px) *
+                    (var(--wall-rows, 1) - 1)
+                ) /
+                max(1, var(--wall-rows, 1))
+            )
+          ) *
+          16 / 9
+      ) *
+      var(--wall-cols, 1) + var(--wall-gap, 6px) * (var(--wall-cols, 1) - 1)
+  );
+}
+
+.wallGrid[data-mode="rec"] {
+  --wall-avail-h: max(220px, calc(var(--page-avail-h) - 212px));
+}
+
+.wallGrid[data-scrollable="true"] {
+  max-inline-size: none;
 }
 
 .wallOneCol {
   margin-inline: auto;
   inline-size: 100%;
-  max-inline-size: min(
-    1120px,
-    calc(max(240px, 100dvh - var(--top-h) - 96px) * 16 / 9)
-  );
+  max-inline-size: min(1120px, calc(var(--wall-avail-h) * 16 / 9));
 }
 
 .wallOneColRec {
-  max-inline-size: min(
-    1120px,
-    calc(max(220px, 100dvh - var(--top-h) - 216px) * 16 / 9)
-  );
+  --wall-avail-h: max(220px, calc(var(--page-avail-h) - 212px));
+  max-inline-size: min(1120px, calc(var(--wall-avail-h) * 16 / 9));
 }
 
+.wallBoxFs .wallGrid,
 .wallBoxFs .wallOneCol,
 .wallBoxFs .wallOneColRec {
   max-inline-size: none;
@@ -442,6 +464,12 @@
   background: var(--surface-1);
   color: var(--text-primary);
   font-size: 13px;
+}
+
+.organizeActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .iconAction {
@@ -578,49 +606,6 @@
   justify-content: space-between;
   gap: var(--space-2);
   min-block-size: var(--ctl-h);
-}
-
-.switchLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: 13px;
-  color: var(--text-primary);
-}
-
-.switchControl {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  inline-size: 42px;
-  block-size: 24px;
-  border-radius: var(--radius-full);
-  background: var(--surface-3);
-  transition: background-color var(--dur-fast) var(--ease-out);
-}
-
-.switchControl[aria-checked="true"] {
-  background: var(--accent);
-}
-
-.switchControl:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.switchTrack {
-  display: block;
-  inline-size: 20px;
-  block-size: 20px;
-  border-radius: var(--radius-full);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-1);
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-
-.switchControl[aria-checked="true"] .switchTrack {
-  transform: translateX(18px);
 }
 
 .switchFeedback {

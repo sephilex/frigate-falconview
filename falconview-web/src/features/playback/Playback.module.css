@@ -590,6 +590,7 @@
 .insp {
   display: flex;
   flex-direction: column;
+  flex: 1;
   min-block-size: 0;
   border-radius: var(--radius-lg);
   background: var(--surface-1);

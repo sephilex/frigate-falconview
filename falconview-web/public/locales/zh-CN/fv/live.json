@@ -145,6 +145,7 @@
     "title": "整理摄像头",
     "descriptionAdmin": "调整顺序与显示名称。顺序默认只保存在这台设备，勾选后可写回服务器。",
     "descriptionViewer": "在这台设备上调整摄像头显示顺序。",
+    "moveToTop": "{{name}}移到顶部",
     "moveUp": "{{name}}上移",
     "moveDown": "{{name}}下移",
     "friendlyNameAria": "{{name}}的显示名称",
@@ -191,7 +192,7 @@
   "playback": {
     "capsuleLastEvent": "回看上一事件",
     "capsuleBackAria": "回看录像，从一分钟前开始",
-    "capsuleDragHint": "向右拖动回看",
+    "capsuleDragHint": "点击或拖动回看",
     "noRecording": "此时段无录像",
     "previewBadge": "预览",
     "reachedLatest": "已播放到最新录像",

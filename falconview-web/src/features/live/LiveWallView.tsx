@@ -1015,9 +1015,14 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
                   style={
                     {
                       "--cols": packing.cols,
+                      "--wall-cols": packing.cols,
+                      "--wall-rows": Math.max(1, packing.rows),
+                      "--wall-gap": `${wallGap}px`,
                       gap: `${wallGap}px`,
                     } as React.CSSProperties
                   }
+                  data-mode={mode}
+                  data-scrollable={packing.scrollable ? "true" : undefined}
                   data-testid="live-wall-grid"
                 >
                   {visiblePageCameras.map((camera, index) => {

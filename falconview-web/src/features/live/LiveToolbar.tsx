@@ -132,7 +132,7 @@ export function LiveToolbar({
     <div className={styles.toolbar}>
       {!solo && groups.length > 0 ? (
         <select
-          className={styles.groupSelect}
+          className={`${controls.select} ${styles.groupSelect}`}
           aria-label={t("toolbar.groupLabel")}
           value={activeGroup}
           onChange={(event) => onGroupChange(event.target.value)}
@@ -157,7 +157,7 @@ export function LiveToolbar({
       />
 
       {solo && canStepCamera ? (
-        <div className={styles.glassCapsule}>
+        <div className={controls.capsule}>
           <button
             type="button"
             className={styles.capsuleIconBtn}
@@ -180,7 +180,7 @@ export function LiveToolbar({
       ) : null}
 
       {!solo && layout !== "birdseye" && totalPages > 1 ? (
-        <div className={styles.glassCapsule}>
+        <div className={controls.capsule}>
           <button
             type="button"
             className={styles.capsuleIconBtn}
@@ -218,7 +218,7 @@ export function LiveToolbar({
 
       <span className={styles.toolbarSpacer} />
 
-      <div className={styles.glassCapsule}>
+      <div className={controls.capsule}>
         {!solo ? (
           <>
             <Popover
@@ -229,7 +229,7 @@ export function LiveToolbar({
               trigger={<LayoutGrid size={16} strokeWidth={1.75} aria-hidden />}
             >
               {(close) => (
-                <>
+                <div className={styles.layoutMenuBody}>
                   <p className={styles.menuHeader}>{t("layoutMenu.perPage")}</p>
                   {WALL_LAYOUTS.map((item) => {
                     const checked = layout === item;
@@ -367,7 +367,7 @@ export function LiveToolbar({
                       <Check size={14} strokeWidth={1.75} aria-hidden />
                     ) : null}
                   </button>
-                </>
+                </div>
               )}
             </Popover>
 

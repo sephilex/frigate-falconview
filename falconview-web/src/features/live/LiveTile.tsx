@@ -38,6 +38,7 @@ import { apiClient } from "@/api/client";
 import type { ShellCameraConfig, ShellConfig } from "@/auth/types";
 import controls from "@/components/controls.module.css";
 import { useToast } from "@/components/toastContext";
+import { useObjectLabel } from "@/i18n/objectLabel";
 import type { PlayerStatus } from "@/kernel/players/types";
 import { useWsConnectionStatus } from "@/kernel/ws/hooks";
 import { formatTimeHms, type TimeFormatSetting } from "../playback/timeFormat";
@@ -372,7 +373,9 @@ export function LiveTile({
     setAudioEnabled((prev) => !prev);
   }, [activeProtocol, audioEnabled, toast, t]);
 
+  const objectLabel = useObjectLabel();
   const activityObj = liveActivity.activeObjects[0];
+  const translatedActivityLabel = objectLabel(activityObj?.label?.trim());
   const activitySeverity: "alert" | "detection" | null =
     visualState === "live"
       ? activeAlert
@@ -395,9 +398,11 @@ export function LiveTile({
   }, [visualState, offlineSince, t]);
 
   const activityAriaSuffix = activitySeverity
-    ? activitySeverity === "alert"
-      ? `, ${t("tile.activityAlert", { label: activityObj?.label ?? "" })}`
-      : `, ${t("tile.activityDetection", { label: activityObj?.label ?? "" })}`
+    ? translatedActivityLabel
+      ? activitySeverity === "alert"
+        ? `, ${t("tile.activityAlert", { label: translatedActivityLabel })}`
+        : `, ${t("tile.activityDetection", { label: translatedActivityLabel })}`
+      : `, ${t(`inspector.severity.${activitySeverity}`)}`
     : "";
 
   const tileAriaLabel = `${t("tile.openCameraAria", { name: label, status: statusText })}${activityAriaSuffix}`;
@@ -759,7 +764,6 @@ export function LiveTile({
               ) : null}
             </div>
           ) : null}
-          <span className={styles.grow} />
 
           {!solo ? (
             <>
@@ -912,8 +916,8 @@ export function LiveTile({
             ) : (
               <ScanSearch size={13} strokeWidth={1.75} aria-hidden />
             )}
-            {activityObj?.label ? (
-              <span className={styles.w240}>{activityObj.label}</span>
+            {translatedActivityLabel ? (
+              <span className={styles.w240}>{translatedActivityLabel}</span>
             ) : null}
           </span>
         ) : null}
