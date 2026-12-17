@@ -48,6 +48,7 @@ import controls from "@/components/controls.module.css";
 import { Dialog } from "@/components/Dialog";
 import { Popover } from "@/components/Popover";
 import { useToast } from "@/components/toastContext";
+import { useObjectLabel } from "@/i18n/objectLabel";
 import { HlsPlayer } from "@/kernel/players/HlsPlayer";
 import { isEditableTarget } from "@/shell/palette";
 import {
@@ -134,6 +135,7 @@ export function EventDesk({
   const toast = useToast();
   const navigate = useNavigate();
   const { cameraLabel, isAdmin, config } = useAuth();
+  const objectLabel = useObjectLabel();
   const extConfig = config as ExtendedShellConfig | undefined;
   const timeZone = extConfig?.ui?.timezone;
   const timeFormat = extConfig?.ui?.time_format;
@@ -485,7 +487,7 @@ export function EventDesk({
         selectedItem.camera,
         clipBounds.clipStart,
         clipBounds.clipEnd,
-        `${cameraLabel(selectedItem.camera)} ${selectedItem.label}`,
+        `${cameraLabel(selectedItem.camera)} ${objectLabel(selectedItem.label)}`,
       );
       toast.success(t("fv/events:common.exportCreated"), {
         action: {
@@ -500,7 +502,7 @@ export function EventDesk({
         }),
       );
     }
-  }, [selectedItem, clipBounds, cameraLabel, t, toast]);
+  }, [selectedItem, clipBounds, cameraLabel, objectLabel, t, toast]);
 
   const handleCopyLink = useCallback(async () => {
     if (!selectedItem) return;
@@ -675,7 +677,7 @@ export function EventDesk({
               ) : selectedItem.snapshotUrl || selectedItem.thumbUrl ? (
                 <img
                   src={selectedItem.snapshotUrl || selectedItem.thumbUrl}
-                  alt={selectedItem.label}
+                  alt={objectLabel(selectedItem.label)}
                   className={styles.stageMedia}
                 />
               ) : (
@@ -906,12 +908,17 @@ export function EventDesk({
       </section>
 
       {/* Column 3: Details & Actions */}
-      <aside className={styles.infoPanel} aria-label={selectedItem?.label}>
+      <aside
+        className={styles.infoPanel}
+        aria-label={selectedItem ? objectLabel(selectedItem.label) : undefined}
+      >
         {selectedItem ? (
           <>
             <header className={styles.infoHead}>
               <div className={styles.infoTitleRow}>
-                <h2 className={styles.infoTitle}>{selectedItem.label}</h2>
+                <h2 className={styles.infoTitle}>
+                  {objectLabel(selectedItem.label)}
+                </h2>
                 {mode === "review" && onToggleRead ? (
                   <button
                     type="button"

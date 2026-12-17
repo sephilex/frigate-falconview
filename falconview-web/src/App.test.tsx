@@ -192,9 +192,15 @@ describe("route guards", () => {
     "/fv/settings/yaml",
     "/fv/alerts",
     "/fv/library/faces",
+    "/fv/probe",
   ])("sends a viewer from %s to /unauthorized", async (path) => {
     await renderApp("viewer", path);
     expect(window.location.pathname).toBe("/fv/unauthorized");
+  });
+
+  it("allows an admin to access /fv/probe", async () => {
+    await renderApp("admin", "/fv/probe");
+    expect(window.location.pathname).toBe("/fv/probe");
   });
 
   it("401 on the profile redirects to login once and renders no shell", async () => {
@@ -572,13 +578,19 @@ describe("account menu", () => {
     expect(byTestId(panel, "account-user")?.textContent).toBe("zhoumy");
     expect(panel.textContent).toContain("Role: viewer");
     expect(byTestId(panel, "webpush-toggle")).not.toBeNull();
-    expect(
-      byRoleName(panel, "a", "Open the 9-stream probe")?.getAttribute("href"),
-    ).toBe("/fv/probe");
+    expect(byRoleName(panel, "a", "Open the 9-stream probe")).toBeNull();
     expect(byRoleName(panel, "button", "Switch to classic UI")).not.toBeNull();
     await click(byTestId(panel, "logout"));
     expect(api.calls("GET", "logout")).toHaveLength(1);
     expect(assign).toHaveBeenCalledWith("/fv/login");
+  });
+
+  it("shows the probe link to admins", async () => {
+    await renderApp("admin");
+    const panel = await openAccount();
+    expect(
+      byRoleName(panel, "a", "Open the 9-stream probe")?.getAttribute("href"),
+    ).toBe("/fv/probe");
   });
 
   it("hides sign out under Home Assistant Ingress", async () => {

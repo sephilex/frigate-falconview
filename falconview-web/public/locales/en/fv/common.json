@@ -81,6 +81,7 @@
     "legend": "Appearance",
     "system": "Match system",
     "systemResolved": "Match system (currently {{scheme}})",
+    "currentScheme": "Current: {{scheme}}",
     "light": "Light",
     "dark": "Dark",
     "scheme": {

@@ -46,7 +46,7 @@
   align-items: center;
   gap: 2px;
   max-inline-size: 100%;
-  padding: 4px;
+  padding: 3px;
   border-radius: var(--radius-full);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -91,7 +91,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  min-block-size: var(--ctl-h);
+  min-block-size: var(--ctl-h-sm);
   border-radius: var(--radius-full);
   color: var(--text-primary);
   text-decoration: none;
@@ -100,7 +100,7 @@
 }
 
 .iconButton {
-  inline-size: var(--ctl-h);
+  inline-size: var(--ctl-h-sm);
   flex: none;
 }
 
@@ -159,7 +159,7 @@
   align-items: center;
   gap: var(--space-3);
   inline-size: 100%;
-  min-block-size: var(--ctl-h);
+  min-block-size: var(--ctl-h-sm);
   padding-inline: var(--space-3);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
@@ -209,38 +209,6 @@
   color: var(--text-secondary);
 }
 
-.switch {
-  position: relative;
-  flex: none;
-  inline-size: 32px;
-  block-size: 20px;
-  border-radius: var(--radius-full);
-  background: var(--surface-3);
-  box-shadow: inset 0 0 0 1px var(--border-control);
-}
-
-.switch::after {
-  content: "";
-  position: absolute;
-  inset-block-start: 3px;
-  inset-inline-start: 3px;
-  inline-size: 14px;
-  block-size: 14px;
-  border-radius: 50%;
-  background: var(--text-secondary);
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-
-.switch[data-on="true"] {
-  background: var(--accent);
-  box-shadow: none;
-}
-
-.switch[data-on="true"]::after {
-  background: var(--on-accent);
-  transform: translateX(12px);
-}
-
 @media (forced-colors: active) {
   .capsule {
     border: 1px solid CanvasText;
@@ -248,9 +216,5 @@
 
   .segmentActive {
     outline: 2px solid Highlight;
-  }
-
-  .switch {
-    border: 1px solid CanvasText;
   }
 }

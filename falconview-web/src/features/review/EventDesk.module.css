@@ -4,9 +4,8 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding-inline: var(--space-3) var(--space-5);
   padding-block-end: var(--space-3);
-  block-size: calc(100dvh - var(--top-h));
+  block-size: var(--page-avail-h);
   min-block-size: 460px;
   min-inline-size: 0;
 }
@@ -29,7 +28,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
+  padding: 3px;
   border-radius: var(--radius-full);
   background: var(--glass);
   -webkit-backdrop-filter: var(--glass-blur);
@@ -391,8 +390,9 @@
 
 .stagePill {
   position: absolute;
-  inset-block-start: var(--space-3);
-  inset-inline-start: var(--space-3);
+  inset-block-start: auto;
+  inset-block-end: var(--space-2);
+  inset-inline-start: var(--space-2);
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -407,8 +407,9 @@
 
 .stageNotice {
   position: absolute;
-  inset-block-end: var(--space-3);
-  inset-inline-start: var(--space-3);
+  inset-block-end: var(--space-2);
+  inset-inline-start: auto;
+  inset-inline-end: var(--space-2);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -528,6 +529,7 @@
 .infoHead {
   display: grid;
   gap: var(--space-2);
+  align-content: start;
 }
 
 .infoTitleRow {
@@ -732,11 +734,14 @@
   .desk {
     display: flex;
     flex-direction: column;
+    flex: none;
+    min-block-size: auto;
   }
 
   .playPanel {
     order: -1;
     container-type: normal;
+    min-block-size: auto;
   }
 
   .stage {

@@ -35,6 +35,7 @@ import { LoadingState } from "@/components/LoadingState";
 import { Segmented } from "@/components/Segmented";
 import { useToast } from "@/components/toastContext";
 import { useLiveReviewsTopic } from "@/features/live/wsHooks";
+import { useObjectLabel } from "@/i18n/objectLabel";
 import { useTopbarSlot } from "@/shell/topbarSlot";
 import {
   createClipExport,
@@ -87,6 +88,11 @@ export function ReviewWorkspace() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { allowedCameras, canAccessCamera, cameraLabel, isAdmin, config } =
     useAuth();
+  const objectLabel = useObjectLabel();
+  const numberFormat = useMemo(
+    () => new Intl.NumberFormat(i18n.language),
+    [i18n.language],
+  );
   const extConfig = config as ExtendedShellConfig | undefined;
   const timeZone = extConfig?.ui?.timezone;
   const timeFormat = extConfig?.ui?.time_format;
@@ -510,7 +516,7 @@ export function ReviewWorkspace() {
           item.camera,
           Math.max(0, item.startTime - 3),
           (item.endTime ?? item.startTime + 15) + 3,
-          `${cameraLabel(item.camera)} ${item.label}`,
+          `${cameraLabel(item.camera)} ${objectLabel(item.label)}`,
         ),
       ),
     );
@@ -529,7 +535,7 @@ export function ReviewWorkspace() {
         }),
       );
     }
-  }, [cameraLabel, deskItems, selectedBatchIds, t, toast]);
+  }, [cameraLabel, deskItems, objectLabel, selectedBatchIds, t, toast]);
 
   const handleConfirmDelete = useCallback(async () => {
     if (!deleteConfirmIds || deleteConfirmIds.length === 0 || deleting) return;
@@ -633,20 +639,22 @@ export function ReviewWorkspace() {
           {
             value: "alert",
             label: t("fv/events:review.severity.alertCount", {
-              count: alertUnreadCount,
+              count: numberFormat.format(alertUnreadCount) as unknown as number,
             }),
           },
           {
             value: "detection",
             label: t("fv/events:review.severity.detectionCount", {
-              count: detectionUnreadCount,
+              count: numberFormat.format(
+                detectionUnreadCount,
+              ) as unknown as number,
             }),
           },
         ]}
       />
 
       <select
-        className={styles.selectInput}
+        className={controls.select}
         aria-label={t("fv/events:review.filters.statusLegend")}
         value={filters.seen}
         onChange={(e) =>
@@ -664,7 +672,7 @@ export function ReviewWorkspace() {
       </select>
 
       <select
-        className={styles.selectInput}
+        className={controls.select}
         aria-label={t("fv/events:review.filters.timeRange")}
         value={filters.timeRange}
         onChange={(e) =>
@@ -767,7 +775,7 @@ export function ReviewWorkspace() {
         aria-current={isSelected ? "true" : undefined}
         aria-pressed={ctx.selectionMode ? isChecked : undefined}
         aria-label={t("fv/events:review.rowAria", {
-          label: item.label,
+          label: objectLabel(item.label),
           camera: cameraLabel(item.camera),
           time: timeStr,
           severity:
@@ -806,7 +814,7 @@ export function ReviewWorkspace() {
             {isUnread ? (
               <span className={styles.unreadDot} aria-hidden />
             ) : null}
-            <span className={styles.rowTitle}>{item.label}</span>
+            <span className={styles.rowTitle}>{objectLabel(item.label)}</span>
             {isPinned ? <Pin size={13} strokeWidth={1.75} aria-hidden /> : null}
           </span>
           <span className={styles.rowSub}>
@@ -1059,7 +1067,7 @@ export function ReviewWorkspace() {
             </label>
             <select
               id="rv-filter-cam"
-              className={styles.fieldSelect}
+              className={controls.selectField}
               value={filters.camera}
               onChange={(e) =>
                 setFilters((f) => ({
@@ -1084,7 +1092,7 @@ export function ReviewWorkspace() {
             </label>
             <select
               id="rv-filter-zone"
-              className={styles.fieldSelect}
+              className={controls.selectField}
               value={filters.zone}
               onChange={(e) =>
                 setFilters((f) => ({ ...f, zone: e.target.value }))
@@ -1105,7 +1113,7 @@ export function ReviewWorkspace() {
             </label>
             <select
               id="rv-filter-label"
-              className={styles.fieldSelect}
+              className={controls.selectField}
               value={filters.label}
               onChange={(e) =>
                 setFilters((f) => ({ ...f, label: e.target.value }))
@@ -1114,7 +1122,7 @@ export function ReviewWorkspace() {
               <option value="">{t("fv/events:common.allLabels")}</option>
               {labels.map((lbl) => (
                 <option key={lbl} value={lbl}>
-                  {lbl}
+                  {objectLabel(lbl)}
                 </option>
               ))}
             </select>

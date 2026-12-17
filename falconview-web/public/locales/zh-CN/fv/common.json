@@ -81,6 +81,7 @@
     "legend": "外观",
     "system": "跟随系统",
     "systemResolved": "跟随系统（当前为{{scheme}}）",
+    "currentScheme": "当前：{{scheme}}",
     "light": "浅色",
     "dark": "深色",
     "scheme": {

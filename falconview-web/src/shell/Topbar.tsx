@@ -17,9 +17,10 @@ import styles from "./Topbar.module.css";
 type TopbarProps = {
   onOpenPalette: () => void;
   toolsRef?: (el: HTMLDivElement | null) => void;
+  topbarRef?: (el: HTMLElement | null) => void;
 };
 
-export function Topbar({ onOpenPalette, toolsRef }: TopbarProps) {
+export function Topbar({ onOpenPalette, toolsRef, topbarRef }: TopbarProps) {
   const { t } = useTranslation();
   const { pathname } = useLocation();
   const auth = useAuth();
@@ -31,7 +32,7 @@ export function Topbar({ onOpenPalette, toolsRef }: TopbarProps) {
       : null;
 
   return (
-    <header className={styles.topbar}>
+    <header ref={topbarRef} className={styles.topbar}>
       <div className={styles.titleGroup}>
         {meta.camera ? (
           <Link

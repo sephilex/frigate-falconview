@@ -133,7 +133,7 @@
 
 .detailImage {
   inline-size: 100%;
-  max-block-size: calc(100dvh - var(--top-h) - 160px);
+  max-block-size: calc(var(--page-avail-h) - 160px);
   aspect-ratio: 16 / 9;
   object-fit: contain;
   border-radius: 10px;

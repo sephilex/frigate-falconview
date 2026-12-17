@@ -162,7 +162,18 @@
     padding: var(--space-1);
     overflow-x: auto;
     overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 20px),
+      transparent
+    );
+    mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
     border-radius: var(--radius-full);
+  }
+
+  .sidebar::-webkit-scrollbar {
+    display: none;
   }
 
   .brand {

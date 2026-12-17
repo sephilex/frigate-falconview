@@ -19,6 +19,7 @@ import { logout, showsLogout } from "@/auth/logout";
 import { useAuth } from "@/auth/useAuth";
 import { Popover } from "@/components/Popover";
 import { Segmented } from "@/components/Segmented";
+import { SwitchTrack } from "@/components/Switch";
 import { useToast } from "@/components/toastContext";
 import { useWebPush } from "@/features/webpush/useWebPush";
 import {
@@ -49,6 +50,7 @@ export function AccountMenu() {
           language={currentLanguage(i18n.resolvedLanguage ?? i18n.language)}
           username={auth.user?.username ?? null}
           role={auth.user?.role ?? null}
+          isAdmin={auth.isAdmin}
           canLogout={showsLogout(auth.isAuthenticated)}
         />
       )}
@@ -61,6 +63,7 @@ type AccountPanelProps = {
   language: FvLanguage;
   username: string | null;
   role: string | null;
+  isAdmin: boolean;
   canLogout: boolean;
 };
 
@@ -69,17 +72,13 @@ function AccountPanel({
   language,
   username,
   role,
+  isAdmin,
   canLogout,
 }: AccountPanelProps) {
   const { t } = useTranslation();
   const theme = useUiStore((s) => s.theme);
   const resolved = useUiStore((s) => s.resolvedScheme);
   const setTheme = useUiStore((s) => s.setTheme);
-
-  const themeLabel = (value: ThemePreference) =>
-    value === "system"
-      ? t("theme.systemResolved", { scheme: t(`theme.scheme.${resolved}`) })
-      : t(`theme.${value}`);
 
   return (
     <>
@@ -100,18 +99,23 @@ function AccountPanel({
         <Segmented<ThemePreference>
           legend={t("theme.legend")}
           value={theme}
+          block
           options={THEME_PREFERENCES.map((value) => ({
             value,
-            label: themeLabel(value),
+            label: t(`theme.${value}`),
           }))}
           onChange={setTheme}
         />
+        <p className={styles.menuHint}>
+          {t("theme.currentScheme", { scheme: t(`theme.scheme.${resolved}`) })}
+        </p>
       </div>
 
       <div className={styles.menuSection}>
         <Segmented<FvLanguage>
           legend={t("language.legend")}
           value={language}
+          block
           options={FV_LANGUAGES.map((value) => ({
             value,
             label: t(`language.${value}`),
@@ -123,10 +127,12 @@ function AccountPanel({
       <WebPushRow />
 
       <div className={styles.menuSection}>
-        <Link to="/probe" className={styles.menuItem} onClick={close}>
-          <Activity size={16} strokeWidth={1.75} aria-hidden />
-          <span className={styles.grow}>{t("actions.openProbe")}</span>
-        </Link>
+        {isAdmin ? (
+          <Link to="/probe" className={styles.menuItem} onClick={close}>
+            <Activity size={16} strokeWidth={1.75} aria-hidden />
+            <span className={styles.grow}>{t("actions.openProbe")}</span>
+          </Link>
+        ) : null}
         <button
           type="button"
           className={styles.menuItem}
@@ -209,7 +215,7 @@ function WebPushRow() {
           <BellOff size={16} strokeWidth={1.75} aria-hidden />
         )}
         <span className={styles.grow}>{t("webpush.label")}</span>
-        <span className={styles.switch} data-on={on} aria-hidden />
+        <SwitchTrack checked={on} size="sm" />
       </button>
       <p id="fv-webpush-hint" className={styles.menuHint}>
         {hint}

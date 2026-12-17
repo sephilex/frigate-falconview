@@ -85,15 +85,15 @@ export function AppRoutes() {
           <Route path="review" element={<ReviewPage />} />
           <Route path="search" element={<SearchPage />} />
           <Route path="exports" element={<ExportsPage />} />
-          <Route
-            path="probe"
-            element={
-              <Suspense fallback={<LoadingState />}>
-                <ProbePage />
-              </Suspense>
-            }
-          />
           <Route element={<ProtectedRoute adminOnly />}>
+            <Route
+              path="probe"
+              element={
+                <Suspense fallback={<LoadingState />}>
+                  <ProbePage />
+                </Suspense>
+              }
+            />
             {ADMIN_AREAS.map((area) => (
               <Route key={area} path={area} element={<Outlet />}>
                 <Route index element={<AdminSectionPage area={area} />} />
