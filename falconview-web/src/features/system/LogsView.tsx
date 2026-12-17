@@ -134,7 +134,7 @@ export function LogsView() {
         </div>
 
         <select
-          className={styles.select}
+          className={`${controls.select} ${styles.logSelect}`}
           aria-label={t("logs.levels.all")}
           value={level}
           onChange={(e) => setLevel(e.target.value as LogSeverity)}

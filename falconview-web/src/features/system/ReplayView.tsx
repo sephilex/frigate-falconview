@@ -179,7 +179,7 @@ export function ReplayView() {
                   {t("replay.cameraField")}
                 </span>
                 <select
-                  className={styles.select}
+                  className={`${controls.selectField} ${styles.selectFull}`}
                   value={effectiveCamera}
                   onChange={(e) => setSelectedCamera(e.target.value)}
                 >

@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/useAuth";
+import controls from "@/components/controls.module.css";
 import { SectionEffectSummary } from "./EffectBadge";
 import {
   ConfigNumberField,
@@ -56,7 +57,7 @@ export function RecordSection() {
         <label className={styles.btnGroup}>
           <span className={styles.metaText}>{t("scope.target")}</span>
           <select
-            className={styles.select}
+            className={controls.select}
             aria-label={t("scope.target")}
             data-testid="record-scope-select"
             value={scope}

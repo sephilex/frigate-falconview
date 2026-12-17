@@ -201,11 +201,21 @@ export function MemoryView({
               <tbody>
                 {processRows.slice(0, 40).map((row) => (
                   <tr key={`${row.name}-${row.pid}`}>
-                    <td className="mono">{row.name}</td>
-                    <td className="tabular mono">{row.pid}</td>
-                    <td className="tabular">{row.cpu}</td>
-                    <td className="tabular">{row.mem}</td>
-                    <td className={`${styles.metaText} mono`}>{row.cmdline}</td>
+                    <td className={`${styles.nowrapCell} mono`}>{row.name}</td>
+                    <td className={`${styles.nowrapCell} tabular mono`}>
+                      {row.pid}
+                    </td>
+                    <td className={`${styles.nowrapCell} tabular`}>
+                      {row.cpu}
+                    </td>
+                    <td className={`${styles.nowrapCell} tabular`}>
+                      {row.mem}
+                    </td>
+                    <td
+                      className={`${styles.cmdlineCell} ${styles.metaText} mono`}
+                    >
+                      {row.cmdline}
+                    </td>
                   </tr>
                 ))}
               </tbody>

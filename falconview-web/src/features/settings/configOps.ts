@@ -305,9 +305,17 @@ export function formatCoordinateString(points: readonly CanvasPoint[]): string {
     .join(",");
 }
 
-export function formatReadableValue(value: unknown): string {
+export function formatReadableValue(
+  value: unknown,
+  booleanLabels?: { trueLabel: string; falseLabel: string },
+): string {
   if (value === undefined || value === null || value === "") return "-";
-  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "boolean") {
+    if (booleanLabels) {
+      return value ? booleanLabels.trueLabel : booleanLabels.falseLabel;
+    }
+    return value ? "true" : "false";
+  }
   if (Array.isArray(value)) return value.join(", ") || "-";
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);

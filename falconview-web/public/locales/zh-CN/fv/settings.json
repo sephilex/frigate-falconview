@@ -352,7 +352,7 @@
     }
   },
   "advanced": {
-    "heading": "维护与高级",
+    "heading": "高级与维护",
     "dbHeading": "数据库与 PostgreSQL 设置",
     "loggerHeading": "日志级别",
     "telemetryHeading": "遥测上报",

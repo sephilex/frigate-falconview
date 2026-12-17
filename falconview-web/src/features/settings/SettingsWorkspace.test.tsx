@@ -212,8 +212,7 @@ describe("Zero-YAML Settings (F5b)", () => {
 
   it("supports keyboard vertex nudging in Canvas Workbench and Reset to Global in Record", async () => {
     const canvasView = await renderSettings("/fv/settings/canvas");
-    const svg = byTestId(canvasView.container, "canvas-svg")!;
-    const firstVertex = svg.querySelector("circle")!;
+    const firstVertex = byTestId(canvasView.container, "canvas-vertex-0")!;
     await keyDown(firstVertex, { key: "ArrowRight" });
     expect(byTestId(canvasView.container, "settings-save-bar")).not.toBeNull();
     await cleanup();
@@ -301,10 +300,9 @@ describe("Zero-YAML Settings (F5b)", () => {
     );
     expect(canvasView.container.textContent).toContain("street");
     await click(byRoleName(canvasView.container, "button", "New polygon")!);
-    await keyDown(
-      byTestId(canvasView.container, "canvas-svg")!.querySelector("circle")!,
-      { key: "ArrowRight" },
-    );
+    await keyDown(byTestId(canvasView.container, "canvas-vertex-0")!, {
+      key: "ArrowRight",
+    });
     await click(byTestId(canvasView.container, "settings-save-btn")!);
     const maskCall = api.calls("PUT", "config/set")[0];
     expect(maskCall.data).toMatchObject({
@@ -410,7 +408,82 @@ describe("Zero-YAML Settings (F5b)", () => {
       "Legacy pixel coordinates are read-only",
     );
     expect(
-      byTestId(legacyView.container, "canvas-svg")?.querySelectorAll("circle"),
+      legacyView.container.querySelectorAll('[role="slider"]'),
     ).toHaveLength(0);
+  });
+
+  it("updates canvas stage aspect ratio on snapshot load and supports pointer dragging with ARIA slider attributes", async () => {
+    const canvasView = await renderSettings("/fv/settings/canvas");
+    const stage = byTestId(canvasView.container, "canvas-stage") as HTMLElement;
+    const img = stage.querySelector("img") as HTMLImageElement;
+
+    Object.defineProperty(img, "naturalWidth", {
+      value: 1600,
+      configurable: true,
+    });
+    Object.defineProperty(img, "naturalHeight", {
+      value: 1200,
+      configurable: true,
+    });
+    await act(async () => {
+      img.dispatchEvent(new Event("load", { bubbles: true }));
+    });
+    expect(stage.style.aspectRatio).toBe(String(1600 / 1200));
+
+    const vertex = byTestId(
+      canvasView.container,
+      "canvas-vertex-0",
+    ) as HTMLButtonElement;
+    expect(vertex.getAttribute("role")).toBe("slider");
+    expect(vertex.getAttribute("aria-valuemin")).toBe("0");
+    expect(vertex.getAttribute("aria-valuemax")).toBe("100");
+    expect(vertex.getAttribute("aria-valuenow")).toBe("10");
+    expect(vertex.getAttribute("aria-valuetext")).toBe("10%, 20%");
+
+    stage.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        width: 400,
+        height: 300,
+        right: 400,
+        bottom: 300,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const setCapture = vi.fn();
+    vertex.setPointerCapture = setCapture;
+    vertex.hasPointerCapture = () => true;
+    vertex.releasePointerCapture = vi.fn();
+
+    await act(async () => {
+      vertex.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          clientX: 40,
+          clientY: 60,
+        }),
+      );
+      vertex.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          clientX: 120,
+          clientY: 150,
+        }),
+      );
+      vertex.dispatchEvent(
+        new MouseEvent("pointerup", {
+          bubbles: true,
+          clientX: 120,
+          clientY: 150,
+        }),
+      );
+    });
+
+    expect(setCapture).toHaveBeenCalled();
+    expect(vertex.getAttribute("aria-valuenow")).toBe("30");
+    expect(vertex.getAttribute("aria-valuetext")).toBe("30%, 50%");
+    expect(byTestId(canvasView.container, "settings-save-bar")).not.toBeNull();
   });
 });

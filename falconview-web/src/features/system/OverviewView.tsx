@@ -211,12 +211,12 @@ export function OverviewView({
 
         <div className={styles.grid}>
           <div className={styles.card}>
-            <div className={styles.cardHeader}>
+            <div className={`${styles.cardHeader} ${styles.kpiHeader}`}>
               <span className={styles.kvLabel}>{t("overview.cpuLoad")}</span>
               <Activity size={16} strokeWidth={1.75} aria-hidden />
             </div>
             <div className={`${styles.kpiValue} tabular`}>
-              {fullCpuPct !== null ? `${fullCpuPct.toFixed(1)} %` : "-"}
+              {fullCpuPct !== null ? `${fullCpuPct.toFixed(1)}%` : "-"}
             </div>
             <div className={styles.kpiSub}>
               {t("overview.version")}: {stats?.service?.version ?? "-"}
@@ -224,11 +224,11 @@ export function OverviewView({
           </div>
 
           <div className={styles.card}>
-            <div className={styles.cardHeader}>
+            <div className={`${styles.cardHeader} ${styles.kpiHeader}`}>
               <span className={styles.kvLabel}>{t("overview.gpuNpu")}</span>
             </div>
             <div className={`${styles.kpiValue} tabular`}>
-              {gpuNpu !== null ? `${gpuNpu.percent.toFixed(1)} %` : "-"}
+              {gpuNpu !== null ? `${gpuNpu.percent.toFixed(1)}%` : "-"}
             </div>
             <div className={styles.kpiSub}>
               {[
@@ -243,7 +243,7 @@ export function OverviewView({
           </div>
 
           <div className={styles.card}>
-            <div className={styles.cardHeader}>
+            <div className={`${styles.cardHeader} ${styles.kpiHeader}`}>
               <span className={styles.kvLabel}>
                 {t("overview.detectionRate")}
               </span>
@@ -265,7 +265,7 @@ export function OverviewView({
           </div>
 
           <div className={styles.card}>
-            <div className={styles.cardHeader}>
+            <div className={`${styles.cardHeader} ${styles.kpiHeader}`}>
               <span className={styles.kvLabel}>
                 {t("overview.storageFree")}
               </span>

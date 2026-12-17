@@ -63,6 +63,39 @@ export function AiSection() {
   const genaiMap =
     getValue<Record<string, GenAiProviderConfig>>("genai", {}) ?? {};
 
+  const sectionPaths = isCam
+    ? [
+        `cameras.${scope}.face_recognition.enabled`,
+        `cameras.${scope}.face_recognition.min_area`,
+        `cameras.${scope}.lpr.enabled`,
+        `cameras.${scope}.lpr.enhancement`,
+        `cameras.${scope}.audio.enabled`,
+        `cameras.${scope}.audio.listen`,
+        `cameras.${scope}.audio_transcription.enabled`,
+      ]
+    : [
+        "semantic_search.enabled",
+        "semantic_search.model",
+        "semantic_search.model_size",
+        "semantic_search.device",
+        "semantic_search.text_model_idle_unload",
+        "face_recognition.enabled",
+        "face_recognition.model_size",
+        "face_recognition.recognition_threshold",
+        "face_recognition.unknown_score",
+        "lpr.enabled",
+        "lpr.model_size",
+        "lpr.recognition_threshold",
+        "lpr.enhancement",
+        "audio.enabled",
+        "audio.listen",
+        "audio_transcription.enabled",
+        "audio_transcription.language",
+        "audio_transcription.model_size",
+        "genai",
+        "classification.bird.enabled",
+      ];
+
   const triggerReindex = async () => {
     if (reindexing) return;
     setReindexing(true);
@@ -108,19 +141,13 @@ export function AiSection() {
       <div className={styles.sectionLead}>
         <div>
           <h2>{t("ai.heading")}</h2>
-          <SectionEffectSummary
-            paths={[
-              "semantic_search.enabled",
-              "semantic_search.text_model_idle_unload",
-              "face_recognition.enabled",
-            ]}
-          />
+          <SectionEffectSummary paths={sectionPaths} />
         </div>
 
         <label className={styles.btnGroup}>
           <span className={styles.metaText}>{t("scope.target")}</span>
           <select
-            className={styles.select}
+            className={controls.select}
             value={scope}
             onChange={(e) => setScope(e.target.value)}
             style={{ inlineSize: "auto" }}

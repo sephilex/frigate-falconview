@@ -3,6 +3,8 @@
  */
 import { useId, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import controls from "@/components/controls.module.css";
+import { Switch } from "@/components/Switch";
 import {
   getConfigPath,
   isRedactedCredentialValue,
@@ -122,19 +124,14 @@ export function ConfigSwitchField({
       globalPath={globalPath}
       effectTier={effectTier}
     >
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={label}
-        className={styles.switchBtn}
-        onClick={() =>
+      <Switch
+        checked={checked}
+        ariaLabel={label}
+        statusText={checked ? t("common.enabled") : t("common.disabled")}
+        onChange={() =>
           stagePatch(path, !checked, { explicitTopic, explicitRequiresRestart })
         }
-      >
-        <span className={styles.switchTrack} aria-hidden />
-        <span>{checked ? t("common.enabled") : t("common.disabled")}</span>
-      </button>
+      />
     </FieldRow>
   );
 }
@@ -307,7 +304,7 @@ export function ConfigSelectField({
     >
       <select
         id={id}
-        className={styles.select}
+        className={`${controls.selectField} ${styles.selectFull}`}
         aria-label={label}
         value={current ?? ""}
         onChange={(e) =>

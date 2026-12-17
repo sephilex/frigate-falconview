@@ -35,7 +35,10 @@ export function InheritanceChip({
       </span>
       <span className={styles.metaText}>
         {t("inheritance.globalValue", {
-          value: formatReadableValue(globalValue),
+          value: formatReadableValue(globalValue, {
+            trueLabel: t("common.enabled"),
+            falseLabel: t("common.disabled"),
+          }),
         })}
       </span>
       {state !== "inherited" && onResetToGlobal ? (

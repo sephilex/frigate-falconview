@@ -236,7 +236,7 @@ export function NetworkSection() {
             <div className={styles.sectionLead}>
               <span className={styles.metaText}>{cameraLabel(activeCam)}</span>
               <select
-                className={styles.select}
+                className={controls.select}
                 value={activeCam}
                 onChange={(e) => setSelectedCam(e.target.value)}
                 style={{ inlineSize: "auto" }}
@@ -337,7 +337,7 @@ export function NetworkSection() {
               {t("network.fields.localTheme")}
             </span>
             <select
-              className={styles.select}
+              className={`${controls.selectField} ${styles.selectFull}`}
               value={themePref}
               onChange={(e) =>
                 setThemePref(e.target.value as "system" | "light" | "dark")
@@ -353,7 +353,7 @@ export function NetworkSection() {
               {t("network.fields.localLang")}
             </span>
             <select
-              className={styles.select}
+              className={`${controls.selectField} ${styles.selectFull}`}
               value={i18n.language.startsWith("zh") ? "zh-CN" : "en"}
               onChange={(e) => void setLanguage(e.target.value as FvLanguage)}
             >

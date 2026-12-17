@@ -85,7 +85,13 @@ export function CanvasSection() {
   const [tab, setTab] = useState<CanvasTab>("zones");
   const [activeKey, setActiveKey] = useState<string>("");
   const [selectedVertex, setSelectedVertex] = useState<number>(0);
+  const [loadedAspect, setLoadedAspect] = useState<{
+    cam: string;
+    ratio: number;
+  } | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const dragRef = useRef<{ idx: number; pointerId: number } | null>(null);
 
   const zones =
     getValue<
@@ -150,6 +156,12 @@ export function CanvasSection() {
     detectWidth > 0 &&
     typeof detectHeight === "number" &&
     detectHeight > 0;
+  const stageAspectRatio =
+    loadedAspect && loadedAspect.cam === activeCam
+      ? loadedAspect.ratio
+      : canNormalizePixelCoords
+        ? detectWidth / detectHeight
+        : 16 / 9;
   const coordsReadOnly = isLegacyPixelCoords && !canNormalizePixelCoords;
 
   const activePoints = parseCoordinateString(
@@ -304,7 +316,7 @@ export function CanvasSection() {
         <label className={styles.btnGroup}>
           <span className={styles.metaText}>{t("canvas.cameraLabel")}</span>
           <select
-            className={styles.select}
+            className={controls.select}
             value={activeCam}
             onChange={(e) => {
               setSelectedCam(e.target.value);
@@ -357,12 +369,28 @@ export function CanvasSection() {
       ) : polygonMode ? (
         <div className={styles.canvasGrid}>
           <div className={styles.card}>
-            <div className={styles.canvasStage}>
-              <img
-                src={`${getApiBase()}${encodeURIComponent(activeCam)}/latest.jpg?h=720`}
-                alt={cameraLabel(activeCam)}
-                className={styles.canvasImage}
-              />
+            <div
+              ref={stageRef}
+              className={styles.canvasStage}
+              data-testid="canvas-stage"
+              style={{ aspectRatio: String(stageAspectRatio) }}
+            >
+              <div className={styles.canvasImageClip}>
+                <img
+                  src={`${getApiBase()}${encodeURIComponent(activeCam)}/latest.jpg?h=720`}
+                  alt={cameraLabel(activeCam)}
+                  className={styles.canvasImage}
+                  onLoad={(e) => {
+                    const img = e.currentTarget;
+                    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                      setLoadedAspect({
+                        cam: activeCam,
+                        ratio: img.naturalWidth / img.naturalHeight,
+                      });
+                    }
+                  }}
+                />
+              </div>
               <svg
                 ref={svgRef}
                 viewBox="0 0 1 1"
@@ -376,30 +404,93 @@ export function CanvasSection() {
                     points={activePoints.map(([x, y]) => `${x},${y}`).join(" ")}
                     fill="rgba(29, 100, 216, 0.25)"
                     stroke="#5e9beb"
-                    strokeWidth="0.005"
+                    strokeWidth="2"
+                    vectorEffect="non-scaling-stroke"
                   />
                 ) : null}
+              </svg>
+              <div className={styles.canvasOverlay}>
                 {activePoints.map(([x, y], idx) => (
-                  <circle
+                  <button
                     key={idx}
-                    cx={x}
-                    cy={y}
-                    r={idx === selectedVertex ? 0.018 : 0.013}
-                    fill={idx === selectedVertex ? "#f5a524" : "#ffffff"}
-                    stroke="#14181f"
-                    strokeWidth="0.004"
-                    tabIndex={0}
+                    type="button"
                     role="slider"
+                    data-selected={idx === selectedVertex ? "true" : undefined}
+                    data-testid={`canvas-vertex-${idx}`}
+                    className={styles.canvasVertex}
                     aria-label={`${t("canvas.vertices")} #${idx + 1}`}
-                    aria-valuetext={`${x}, ${y}`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(x * 100)}
+                    aria-valuetext={`${Math.round(x * 100)}%, ${Math.round(y * 100)}%`}
+                    style={{
+                      left: `${x * 100}%`,
+                      top: `${y * 100}%`,
+                      transform: "translate(-50%, -50%)",
+                    }}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       setSelectedVertex(idx);
                     }}
+                    onPointerDown={(ev) => {
+                      if (coordsReadOnly) return;
+                      ev.stopPropagation();
+                      setSelectedVertex(idx);
+                      dragRef.current = { idx, pointerId: ev.pointerId };
+                      ev.currentTarget.setPointerCapture?.(ev.pointerId);
+                    }}
+                    onPointerMove={(ev) => {
+                      if (
+                        !dragRef.current ||
+                        dragRef.current.idx !== idx ||
+                        dragRef.current.pointerId !== ev.pointerId ||
+                        coordsReadOnly
+                      ) {
+                        return;
+                      }
+                      const stage = stageRef.current;
+                      if (!stage) return;
+                      const rect = stage.getBoundingClientRect();
+                      if (rect.width <= 0 || rect.height <= 0) return;
+                      const nx = Math.min(
+                        1,
+                        Math.max(0, (ev.clientX - rect.left) / rect.width),
+                      );
+                      const ny = Math.min(
+                        1,
+                        Math.max(0, (ev.clientY - rect.top) / rect.height),
+                      );
+                      const next = activePoints.map((item, i) =>
+                        i === idx
+                          ? ([
+                              Number(nx.toFixed(3)),
+                              Number(ny.toFixed(3)),
+                            ] as CanvasPoint)
+                          : item,
+                      );
+                      commitPoints(next);
+                    }}
+                    onPointerUp={(ev) => {
+                      if (dragRef.current?.pointerId === ev.pointerId) {
+                        dragRef.current = null;
+                        if (
+                          ev.currentTarget.hasPointerCapture?.(ev.pointerId)
+                        ) {
+                          ev.currentTarget.releasePointerCapture?.(
+                            ev.pointerId,
+                          );
+                        }
+                      }
+                    }}
+                    onPointerCancel={(ev) => {
+                      if (dragRef.current?.pointerId === ev.pointerId) {
+                        dragRef.current = null;
+                      }
+                    }}
                     onKeyDown={(ev) => handleVertexKeyDown(ev, idx)}
                   />
                 ))}
-              </svg>
+              </div>
             </div>
             <p className={styles.metaText}>{t("canvas.clickHint")}</p>
           </div>
@@ -428,7 +519,7 @@ export function CanvasSection() {
             {tab === "zones" && zoneNames.length > 0 ? (
               <div className={styles.fieldList}>
                 <select
-                  className={styles.select}
+                  className={`${controls.selectField} ${styles.selectFull}`}
                   value={resolvedZoneKey}
                   onChange={(e) => setActiveKey(e.target.value)}
                 >
@@ -453,7 +544,7 @@ export function CanvasSection() {
             {tab === "motionMasks" && motionMaskKeys.length > 0 ? (
               <div className={styles.fieldList}>
                 <select
-                  className={styles.select}
+                  className={`${controls.selectField} ${styles.selectFull}`}
                   aria-label={t("canvas.polygonName")}
                   value={resolvedMotionKey}
                   onChange={(e) => setActiveKey(e.target.value)}
@@ -475,7 +566,7 @@ export function CanvasSection() {
             {tab === "objectMasks" && objectMaskKeys.length > 0 ? (
               <div className={styles.fieldList}>
                 <select
-                  className={styles.select}
+                  className={`${controls.selectField} ${styles.selectFull}`}
                   aria-label={t("canvas.polygonName")}
                   value={resolvedObjectKey}
                   onChange={(e) => setActiveKey(e.target.value)}

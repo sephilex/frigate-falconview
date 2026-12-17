@@ -168,7 +168,7 @@ export function UsersSection() {
                   </td>
                   <td>
                     <select
-                      className={styles.select}
+                      className={`${controls.selectField} ${styles.selectFull}`}
                       disabled={u.username === "admin"}
                       aria-label={`${u.username} ${t("users.role")}`}
                       value={u.role}
@@ -246,7 +246,7 @@ export function UsersSection() {
             <label className={styles.fieldControlWrap}>
               <span className={styles.fieldLabel}>{t("users.role")}</span>
               <select
-                className={styles.select}
+                className={`${controls.selectField} ${styles.selectFull}`}
                 value={newUserRole}
                 onChange={(e) => setNewUserRole(e.target.value)}
               >

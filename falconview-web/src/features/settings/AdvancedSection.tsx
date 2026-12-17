@@ -90,6 +90,23 @@ export function AdvancedSection() {
 
   const engine = getValue<string>("database.engine", "sqlite");
   const envEntries = Object.entries(config?.environment_vars ?? {});
+  const sectionPaths = [
+    "database.engine",
+    ...(engine === "postgresql"
+      ? [
+          "database.url",
+          "database.pool.max_connections",
+          "database.pool.hnsw_ef_search",
+          "database.pool.statement_timeout_ms",
+        ]
+      : ["database.path", "database.sqlite.cache_size_mb"]),
+    "logger.default",
+    "telemetry.version_check",
+    "telemetry.stats.network_bandwidth",
+    "model.path",
+    "model.width",
+    "model.height",
+  ];
 
   const startMediaSync = async () => {
     if (syncBusy) return;
@@ -136,13 +153,7 @@ export function AdvancedSection() {
     <div className={styles.fieldList}>
       <div className={styles.sectionLead}>
         <h2>{t("advanced.heading")}</h2>
-        <SectionEffectSummary
-          paths={[
-            "database.pool.hnsw_ef_search",
-            "logger.default",
-            "database.engine",
-          ]}
-        />
+        <SectionEffectSummary paths={sectionPaths} />
       </div>
 
       <section className={styles.card}>
@@ -302,7 +313,7 @@ export function AdvancedSection() {
             <h3>{t("advanced.regionGridHeading")}</h3>
             <div className={styles.btnGroup}>
               <select
-                className={styles.select}
+                className={controls.select}
                 value={effectiveGridCam}
                 onChange={(e) => setGridCam(e.target.value)}
                 style={{ inlineSize: "auto" }}

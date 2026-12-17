@@ -146,7 +146,7 @@
     }
   },
   "canvas": {
-    "heading": "Visual canvas workbench",
+    "heading": "Canvas workbench",
     "cameraLabel": "Target camera",
     "tabs": {
       "zones": "Zones",
@@ -261,7 +261,7 @@
     "probeFail": "GenAI probe failed"
   },
   "profiles": {
-    "heading": "Scene modes (profiles)",
+    "heading": "Profiles & scene modes",
     "activeLabel": "Currently active mode",
     "noneActive": "Default configuration (no profile active)",
     "activateBtn": "Activate now",
@@ -278,7 +278,7 @@
     "switchFailed": "Failed to switch scene mode"
   },
   "users": {
-    "heading": "Users, roles & security",
+    "heading": "Users, auth & security",
     "usersHeading": "User accounts",
     "addUserHeading": "Create user",
     "username": "Username",
@@ -310,7 +310,7 @@
     }
   },
   "network": {
-    "heading": "Integrations & network",
+    "heading": "Network & integrations",
     "go2rtcHeading": "go2rtc live streams",
     "go2rtcAdd": "Add stream",
     "streamName": "Stream name",
@@ -352,7 +352,7 @@
     }
   },
   "advanced": {
-    "heading": "Maintenance & advanced",
+    "heading": "Advanced & maintenance",
     "dbHeading": "Database & PostgreSQL",
     "loggerHeading": "Logging levels",
     "telemetryHeading": "Telemetry",

@@ -5,7 +5,6 @@
   gap: var(--space-4);
   align-content: start;
   padding-block: var(--space-2) var(--space-8);
-  padding-inline: var(--space-3) var(--space-5);
   max-inline-size: 1280px;
 }
 
@@ -63,6 +62,10 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+.kpiHeader {
+  min-block-size: var(--ctl-h-sm);
 }
 
 .kpiValue {
@@ -324,6 +327,16 @@
   border-block-end: 0;
 }
 
+.nowrapCell {
+  white-space: nowrap;
+  inline-size: 1%;
+}
+
+.cmdlineCell {
+  overflow-wrap: anywhere;
+  min-inline-size: 240px;
+}
+
 .meterTrack {
   inline-size: 100%;
   block-size: 8px;
@@ -389,7 +402,7 @@
   padding-block: 2px;
   border-block-end: 1px solid
     color-mix(in srgb, var(--border-hairline) 50%, transparent);
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .logLevel {
@@ -440,14 +453,23 @@
   color: var(--text-secondary);
 }
 
-.input,
-.select {
+.input {
   min-block-size: var(--ctl-h);
   padding-inline: var(--space-3);
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-control);
   background: var(--surface-1);
   color: var(--text-primary);
+}
+
+.selectFull {
+  inline-size: 100%;
+  min-block-size: var(--ctl-h);
+}
+
+.logSelect {
+  inline-size: auto;
+  min-inline-size: 160px;
 }
 
 .btnGroup {

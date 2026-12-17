@@ -495,7 +495,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
                 {t("cameras.wizard.presetHwaccel")}
               </span>
               <select
-                className={styles.select}
+                className={`${controls.selectField} ${styles.selectFull}`}
                 value={hwaccel}
                 onChange={(e) => setHwaccel(e.target.value)}
               >
@@ -513,7 +513,7 @@ export function AddCameraWizard({ open, onClose, onAdded }: WizardProps) {
                 {t("cameras.wizard.presetInput")}
               </span>
               <select
-                className={styles.select}
+                className={`${controls.selectField} ${styles.selectFull}`}
                 value={inputPreset}
                 onChange={(e) => setInputPreset(e.target.value)}
               >
