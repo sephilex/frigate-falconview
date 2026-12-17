@@ -22,7 +22,7 @@ body {
   min-height: 100dvh;
   font: 400 14px/22px var(--font-ui);
   -webkit-font-smoothing: antialiased;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 h1,
@@ -125,6 +125,10 @@ h3 {
   font-size: 13px;
   line-height: 20px;
   font-weight: 500;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
 }
 
 /* Scrollbars: standard properties first, old WebKit as a fallback.
