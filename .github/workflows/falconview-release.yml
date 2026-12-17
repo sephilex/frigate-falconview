@@ -10,6 +10,7 @@ on:
   push:
     branches:
       - FalconView
+      - feat/falconview-web
     tags:
       - "v*"
     paths-ignore:
@@ -93,8 +94,22 @@ jobs:
           make version
           REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           SHORT_SHA="${GITHUB_SHA::7}"
+          CACHE_BASE="ghcr.io/${REPO_LOWER}:cache"
+          if [[ "${GITHUB_REF_TYPE}" == "branch" && "${GITHUB_REF_NAME}" == "feat/falconview-web" ]]; then
+            CACHE_WRITE="ghcr.io/${REPO_LOWER}:cache-fv"
+          else
+            CACHE_WRITE="${CACHE_BASE}"
+          fi
           echo "image-name=ghcr.io/${REPO_LOWER}:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "cache-name=ghcr.io/${REPO_LOWER}:cache" >> "$GITHUB_OUTPUT"
+          echo "cache-write=${CACHE_WRITE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "cache-from<<EOF"
+            echo "type=registry,ref=${CACHE_WRITE}-amd64"
+            if [[ "${CACHE_WRITE}" != "${CACHE_BASE}" ]]; then
+              echo "type=registry,ref=${CACHE_BASE}-amd64"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
@@ -112,8 +127,8 @@ jobs:
           platforms: linux/amd64
           target: frigate
           tags: ${{ steps.meta.outputs.image-name }}-amd64
-          cache-from: type=registry,ref=${{ steps.meta.outputs.cache-name }}-amd64
-          cache-to: type=registry,ref=${{ steps.meta.outputs.cache-name }}-amd64,mode=max
+          cache-from: ${{ steps.meta.outputs.cache-from }}
+          cache-to: type=registry,ref=${{ steps.meta.outputs.cache-write }}-amd64,mode=max
 
   build_arm64:
     name: Build Standard (arm64)
@@ -139,8 +154,22 @@ jobs:
           make version
           REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           SHORT_SHA="${GITHUB_SHA::7}"
+          CACHE_BASE="ghcr.io/${REPO_LOWER}:cache"
+          if [[ "${GITHUB_REF_TYPE}" == "branch" && "${GITHUB_REF_NAME}" == "feat/falconview-web" ]]; then
+            CACHE_WRITE="ghcr.io/${REPO_LOWER}:cache-fv"
+          else
+            CACHE_WRITE="${CACHE_BASE}"
+          fi
           echo "image-name=ghcr.io/${REPO_LOWER}:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "cache-name=ghcr.io/${REPO_LOWER}:cache" >> "$GITHUB_OUTPUT"
+          echo "cache-write=${CACHE_WRITE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "cache-from<<EOF"
+            echo "type=registry,ref=${CACHE_WRITE}-arm64"
+            if [[ "${CACHE_WRITE}" != "${CACHE_BASE}" ]]; then
+              echo "type=registry,ref=${CACHE_BASE}-arm64"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
@@ -158,8 +187,8 @@ jobs:
           platforms: linux/arm64
           target: frigate
           tags: ${{ steps.meta.outputs.image-name }}-arm64
-          cache-from: type=registry,ref=${{ steps.meta.outputs.cache-name }}-arm64
-          cache-to: type=registry,ref=${{ steps.meta.outputs.cache-name }}-arm64,mode=max
+          cache-from: ${{ steps.meta.outputs.cache-from }}
+          cache-to: type=registry,ref=${{ steps.meta.outputs.cache-write }}-arm64,mode=max
 
   build_rk:
     name: Build Rockchip RK3588 (arm64)
@@ -184,8 +213,26 @@ jobs:
           make version
           REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
           SHORT_SHA="${GITHUB_SHA::7}"
-          echo "image-name=ghcr.io/${REPO_LOWER}:${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "cache-name=ghcr.io/${REPO_LOWER}:cache" >> "$GITHUB_OUTPUT"
+          IMAGE_NAME="ghcr.io/${REPO_LOWER}:${SHORT_SHA}"
+          CACHE_BASE="ghcr.io/${REPO_LOWER}:cache"
+          if [[ "${GITHUB_REF_TYPE}" == "branch" && "${GITHUB_REF_NAME}" == "feat/falconview-web" ]]; then
+            CACHE_WRITE="ghcr.io/${REPO_LOWER}:cache-fv"
+          else
+            CACHE_WRITE="${CACHE_BASE}"
+          fi
+          echo "image-name=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+          {
+            echo "bake-set<<EOF"
+            echo "rk.tags=${IMAGE_NAME}-rk"
+            echo "*.cache-from=type=registry,ref=${CACHE_WRITE}-arm64"
+            echo "*.cache-from=type=registry,ref=${CACHE_WRITE}-rk"
+            if [[ "${CACHE_WRITE}" != "${CACHE_BASE}" ]]; then
+              echo "*.cache-from=type=registry,ref=${CACHE_BASE}-arm64"
+              echo "*.cache-from=type=registry,ref=${CACHE_BASE}-rk"
+            fi
+            echo "rk.cache-to=type=registry,ref=${CACHE_WRITE}-rk,mode=max"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
@@ -201,11 +248,7 @@ jobs:
           push: true
           targets: rk
           files: docker/rockchip/rk.hcl
-          set: |
-            rk.tags=${{ steps.meta.outputs.image-name }}-rk
-            *.cache-from=type=registry,ref=${{ steps.meta.outputs.cache-name }}-arm64
-            *.cache-from=type=registry,ref=${{ steps.meta.outputs.cache-name }}-rk
-            rk.cache-to=type=registry,ref=${{ steps.meta.outputs.cache-name }}-rk,mode=max
+          set: ${{ steps.meta.outputs.bake-set }}
 
   test_container:
     name: Verify Built Image (SQLite + PostgreSQL 16 + pgvector)
@@ -404,6 +447,9 @@ jobs:
           if [[ "${REF_TYPE}" == "branch" && "${REF_NAME}" == "FalconView" ]]; then
             STD_TAGS+=("-t" "${BASE}:edge")
             RK_TAGS+=("-t" "${BASE}:edge-rk")
+          elif [[ "${REF_TYPE}" == "branch" && "${REF_NAME}" == "feat/falconview-web" ]]; then
+            STD_TAGS+=("-t" "${BASE}:fv-edge")
+            RK_TAGS+=("-t" "${BASE}:fv-edge-rk")
           fi
 
           if [[ "${REF_TYPE}" == "tag" ]]; then
@@ -413,11 +459,13 @@ jobs:
             RK_TAGS+=("-t" "${BASE}:${CLEAN_VER}-rk")
           fi
 
-          # only stable releases (vX.Y.Z) or an explicit request move latest,
-          # prereleases such as v1.2.0-rc1 keep only their version tag
-          if [[ ( "${REF_TYPE}" == "tag" && "${REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ) || "${PUBLISH_LATEST}" == "true" ]]; then
+          # only stable releases (vX.Y.Z) or an explicit request on FalconView or a tag move latest;
+          # prereleases such as v1.2.0-rc1 and feature branches never move latest
+          if [[ ( "${REF_TYPE}" == "tag" && "${REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ) || ( "${PUBLISH_LATEST}" == "true" && ( "${REF_TYPE}" == "tag" || "${REF_NAME}" == "FalconView" ) ) ]]; then
             STD_TAGS+=("-t" "${BASE}:latest")
             RK_TAGS+=("-t" "${BASE}:latest-rk")
+          elif [[ "${PUBLISH_LATEST}" == "true" ]]; then
+            echo "::warning::Ignoring publish_latest=true on branch ${REF_NAME}"
           fi
 
           docker buildx imagetools create \
