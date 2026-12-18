@@ -204,7 +204,7 @@ afterEach(async () => {
 describe("System Observability (F5a)", () => {
   it("renders overview KPIs, Rockchip temp, anomaly priority, and sparklines", async () => {
     const { container } = await renderSystem("/fv/system/overview");
-    expect(container.textContent).toContain("32.4 %");
+    expect(container.textContent).toContain("32.4%");
     expect(container.textContent).toContain("Temp 51°C");
     expect(container.textContent).toContain(
       "1 of 3 enabled cameras dropped FPS",

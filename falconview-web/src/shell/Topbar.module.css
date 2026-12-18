@@ -41,6 +41,10 @@
   justify-content: flex-start;
 }
 
+.tools:empty {
+  display: none;
+}
+
 .capsule {
   display: inline-flex;
   align-items: center;
@@ -138,6 +142,15 @@
 @media (max-width: 639.98px) {
   .topbar {
     inset-block-start: var(--mobile-nav-h, 0px);
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding-block: var(--space-2);
+    padding-inline: var(--space-3);
+  }
+
+  .tools {
+    order: 3;
+    flex: 1 0 100%;
   }
 }
 

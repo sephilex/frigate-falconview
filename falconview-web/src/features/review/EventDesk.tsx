@@ -60,6 +60,7 @@ import {
 import {
   clampNumber,
   computeClipWindow,
+  formatDeskItemLabel,
   formatTimelineStepLabel,
   PLAYBACK_RATES,
   shouldHandleSpaceShortcut,
@@ -487,7 +488,7 @@ export function EventDesk({
         selectedItem.camera,
         clipBounds.clipStart,
         clipBounds.clipEnd,
-        `${cameraLabel(selectedItem.camera)} ${objectLabel(selectedItem.label)}`,
+        `${cameraLabel(selectedItem.camera)} ${formatDeskItemLabel(selectedItem, objectLabel)}`,
       );
       toast.success(t("fv/events:common.exportCreated"), {
         action: {
@@ -677,7 +678,7 @@ export function EventDesk({
               ) : selectedItem.snapshotUrl || selectedItem.thumbUrl ? (
                 <img
                   src={selectedItem.snapshotUrl || selectedItem.thumbUrl}
-                  alt={objectLabel(selectedItem.label)}
+                  alt={formatDeskItemLabel(selectedItem, objectLabel)}
                   className={styles.stageMedia}
                 />
               ) : (
@@ -910,14 +911,18 @@ export function EventDesk({
       {/* Column 3: Details & Actions */}
       <aside
         className={styles.infoPanel}
-        aria-label={selectedItem ? objectLabel(selectedItem.label) : undefined}
+        aria-label={
+          selectedItem
+            ? formatDeskItemLabel(selectedItem, objectLabel)
+            : undefined
+        }
       >
         {selectedItem ? (
           <>
             <header className={styles.infoHead}>
               <div className={styles.infoTitleRow}>
                 <h2 className={styles.infoTitle}>
-                  {objectLabel(selectedItem.label)}
+                  {formatDeskItemLabel(selectedItem, objectLabel)}
                 </h2>
                 {mode === "review" && onToggleRead ? (
                   <button
@@ -1176,7 +1181,11 @@ export function EventDesk({
               ) : (
                 <ol className={styles.lifecycleList}>
                   {timelineSteps.map((step, idx) => {
-                    const stepLabel = formatTimelineStepLabel(step, t);
+                    const stepLabel = formatTimelineStepLabel(
+                      step,
+                      t,
+                      objectLabel,
+                    );
                     const timeStr = formatTimeHms(step.timestamp, {
                       timeZone,
                       timeFormat,

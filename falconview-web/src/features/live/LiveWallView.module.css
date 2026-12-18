@@ -308,7 +308,7 @@
   max-inline-size: calc(
     (
         max(
-            180px,
+            112px,
             calc(
               (
                   var(--wall-avail-h) - var(--wall-gap, 6px) *

@@ -1,6 +1,6 @@
 /** Helper functions for EventDesk lifecycle steps, clip windows, and links. */
 import type { TFunction } from "i18next";
-import type { TimelineEntry } from "./types";
+import type { EventDeskItem, TimelineEntry } from "./types";
 
 export const CLIP_PADDING_SECONDS = 3;
 export const DEFAULT_ONGOING_DURATION_SECONDS = 15;
@@ -31,11 +31,26 @@ export function clampNumber(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
+/** Translates default joined object/audio titles while preserving custom metadata titles. */
+export function formatDeskItemLabel(
+  item: Pick<EventDeskItem, "label" | "objects" | "audio">,
+  translateLabel: (label: string) => string,
+): string {
+  const parts = [...item.objects, ...item.audio];
+  if (parts.length > 0 && item.label === parts.join(", ")) {
+    return parts.map((part) => translateLabel(part)).join(", ");
+  }
+  return translateLabel(item.label);
+}
+
 export function formatTimelineStepLabel(
   step: TimelineEntry,
   t: TFunction<["fv/events", "fv/common"]>,
+  translateLabel: (label: string) => string = (label) => label,
 ): string {
-  const label = step.data?.label || step.class_type;
+  const label = step.data?.label
+    ? translateLabel(step.data.label)
+    : step.class_type;
   switch (step.class_type) {
     case "visible":
       return t("fv/events:review.lifecycle.steps.visible", { label });

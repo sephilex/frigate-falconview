@@ -47,4 +47,11 @@ describe("dictionary paths", () => {
     const opts = buildI18nOptions("en");
     expect(opts.ns).toEqual(["fv/common", "objects"]);
   });
+
+  it("revalidates locale dictionaries with cache no-cache", () => {
+    const opts = buildI18nOptions("en");
+    expect(
+      (opts.backend as { requestOptions?: RequestInit }).requestOptions?.cache,
+    ).toBe("no-cache");
+  });
 });

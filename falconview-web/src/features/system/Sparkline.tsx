@@ -56,13 +56,15 @@ export function Sparkline({
   const polylinePoints = points.join(" ");
   const areaPoints = `${pad},${height - pad} ${polylinePoints} ${width - pad},${height - pad}`;
   const latest = valid[valid.length - 1];
+  const formatValue = (v: number) =>
+    unit === "%" ? `${v.toFixed(1)}%` : `${v.toFixed(1)} ${unit}`;
 
   return (
     <div className={styles.sparkCard}>
       <div className={styles.sparkHead}>
         <span className={styles.sparkTitle}>{label}</span>
         <strong className={`${styles.sparkValue} tabular`}>
-          {latest.toFixed(1)} {unit}
+          {formatValue(latest)}
         </strong>
       </div>
       <svg
@@ -74,7 +76,7 @@ export function Sparkline({
         aria-labelledby={id}
       >
         <title id={id}>
-          {`${label}: ${latest.toFixed(1)} ${unit} (${min.toFixed(1)} - ${max.toFixed(1)})`}
+          {`${label}: ${formatValue(latest)} (${min.toFixed(1)} - ${max.toFixed(1)})`}
         </title>
         <polygon points={areaPoints} className={styles.sparkArea} />
         <polyline
@@ -86,7 +88,7 @@ export function Sparkline({
       </svg>
       <div className={styles.sparkFoot}>
         <span className="tabular">
-          {min.toFixed(1)} - {max.toFixed(1)} {unit}
+          {min.toFixed(1)} - {formatValue(max)}
         </span>
         {windowLabel ? <span>{windowLabel}</span> : null}
       </div>

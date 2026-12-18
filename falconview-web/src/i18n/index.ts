@@ -99,6 +99,7 @@ export function buildI18nOptions(lng: string): InitOptions {
     backend: {
       loadPath: (lngs: string[], namespaces: string[]) =>
         resolveLoadPath(lngs[0], namespaces[0]),
+      requestOptions: { cache: "no-cache" },
     },
     react: { useSuspense: true },
   };

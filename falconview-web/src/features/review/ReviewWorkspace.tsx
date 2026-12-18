@@ -50,6 +50,7 @@ import {
   reviewToDeskItem,
 } from "./api";
 import { DeskThumbnail, EventDesk } from "./EventDesk";
+import { formatDeskItemLabel } from "./deskHelpers";
 import {
   readPinnedReviewIds,
   safeStorage,
@@ -512,7 +513,7 @@ export function ReviewWorkspace() {
           item.camera,
           Math.max(0, item.startTime - 3),
           (item.endTime ?? item.startTime + 15) + 3,
-          `${cameraLabel(item.camera)} ${objectLabel(item.label)}`,
+          `${cameraLabel(item.camera)} ${formatDeskItemLabel(item, objectLabel)}`,
         ),
       ),
     );
@@ -769,7 +770,7 @@ export function ReviewWorkspace() {
         aria-current={isSelected ? "true" : undefined}
         aria-pressed={ctx.selectionMode ? isChecked : undefined}
         aria-label={t("fv/events:review.rowAria", {
-          label: objectLabel(item.label),
+          label: formatDeskItemLabel(item, objectLabel),
           camera: cameraLabel(item.camera),
           time: timeStr,
           severity:
@@ -808,7 +809,9 @@ export function ReviewWorkspace() {
             {isUnread ? (
               <span className={styles.unreadDot} aria-hidden />
             ) : null}
-            <span className={styles.rowTitle}>{objectLabel(item.label)}</span>
+            <span className={styles.rowTitle}>
+              {formatDeskItemLabel(item, objectLabel)}
+            </span>
             {isPinned ? <Pin size={13} strokeWidth={1.75} aria-hidden /> : null}
           </span>
           <span className={styles.rowSub}>
