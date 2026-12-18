@@ -581,181 +581,180 @@ export function LiveTile({
         </button>
       )}
 
-      {/* Hover / focus control bar */}
-      {visualState !== "disabled" ? (
-        <div
-          className={styles.ctlBar}
-          data-blur={useBlurOnControls ? "true" : undefined}
-        >
+      {/* Bottom row: the name pill shrinks (ellipsis) beside the control bar,
+          so the two never overlap at any tile width. */}
+      <div className={styles.bottomRow}>
+        {/* Idle bottom-left pill: solid translucent, never blurred */}
+        <div className={styles.pill}>
           {visualState === "live" ? (
-            <>
-              <button
-                type="button"
-                className={styles.ctl}
-                aria-label={audioEnabled ? t("tile.mute") : t("tile.unmute")}
-                title={audioEnabled ? t("tile.mute") : t("tile.unmute")}
-                aria-pressed={audioEnabled}
-                onClick={handleMuteToggle}
-              >
-                {audioEnabled ? (
-                  <Volume2 size={16} strokeWidth={1.75} aria-hidden />
-                ) : (
-                  <VolumeX size={16} strokeWidth={1.75} aria-hidden />
-                )}
-              </button>
+            <i className={styles.liveDot} aria-hidden />
+          ) : null}
+          <span className={styles.pillName}>{label}</span>
+          {visualState === "live" && !activitySeverity ? (
+            <span className={styles.w480}>{t("tile.status.live")}</span>
+          ) : null}
+          {activitySeverity ? (
+            <span
+              className={`${styles.activityBadge} ${
+                activitySeverity === "alert"
+                  ? styles.activityAlert
+                  : styles.activityDetection
+              }`}
+            >
+              {activitySeverity === "alert" ? (
+                <BellRing size={13} strokeWidth={1.75} aria-hidden />
+              ) : (
+                <ScanSearch size={13} strokeWidth={1.75} aria-hidden />
+              )}
+              {translatedActivityLabel ? (
+                <span className={styles.w240}>{translatedActivityLabel}</span>
+              ) : null}
+            </span>
+          ) : null}
+          {visualState === "connecting" ? (
+            <span>{t("tile.status.connecting")}</span>
+          ) : null}
+          {visualState === "live" &&
+          fallbackReason &&
+          activeProtocol === "jsmpeg" ? (
+            <span
+              className={styles.warnBadge}
+              title={fallbackReason}
+              role="img"
+              aria-label={fallbackReason}
+            >
+              <TriangleAlert size={13} strokeWidth={1.75} aria-hidden />
+            </span>
+          ) : null}
+        </div>
 
-              <button
-                type="button"
-                className={`${styles.ctl} ${solo ? "" : styles.w480}`}
-                aria-label={t("tile.snapshot")}
-                title={t("tile.snapshot")}
-                onClick={() => void handleSnapshot()}
-              >
-                <Camera size={16} strokeWidth={1.75} aria-hidden />
-              </button>
-
-              {solo ? (
+        {/* Hover / focus control bar */}
+        {visualState !== "disabled" ? (
+          <div
+            className={styles.ctlBar}
+            data-blur={useBlurOnControls ? "true" : undefined}
+          >
+            {visualState === "live" ? (
+              <>
                 <button
                   type="button"
                   className={styles.ctl}
-                  aria-label={t("tile.pip")}
-                  title={t("tile.pip")}
-                  onClick={() => void handlePip()}
+                  aria-label={audioEnabled ? t("tile.mute") : t("tile.unmute")}
+                  title={audioEnabled ? t("tile.mute") : t("tile.unmute")}
+                  aria-pressed={audioEnabled}
+                  onClick={handleMuteToggle}
                 >
-                  <PictureInPicture2 size={16} strokeWidth={1.75} aria-hidden />
+                  {audioEnabled ? (
+                    <Volume2 size={16} strokeWidth={1.75} aria-hidden />
+                  ) : (
+                    <VolumeX size={16} strokeWidth={1.75} aria-hidden />
+                  )}
                 </button>
-              ) : null}
-            </>
-          ) : null}
 
-          {/* Live protocol selector (WebRTC / MSE / JSMpeg, NEVER HLS) */}
-          <div className={styles.menuHost}>
-            <button
-              type="button"
-              className={`${styles.ctl} ${styles.ctlTxt} ${solo ? "" : styles.w480}`}
-              aria-label={`${t("tile.protocolMenuTitle")}: ${protocolDisplay}`}
-              title={
-                fallbackReason ??
-                `${t("tile.protocolMenuTitle")}: ${protocolDisplay}`
-              }
-              aria-haspopup="menu"
-              aria-expanded={openMenu === "protocol"}
-              onClick={() =>
-                setOpenMenu((prev) => (prev === "protocol" ? null : "protocol"))
-              }
-            >
-              {protocolSetting !== "auto" ? (
-                <Lock size={12} strokeWidth={1.75} aria-hidden />
-              ) : null}
-              <span>{protocolDisplay}</span>
-            </button>
-            {openMenu === "protocol" ? (
-              <div
-                className={styles.tileMenu}
-                role="menu"
-                aria-label={t("tile.protocolMenuTitle")}
-                data-reduced-blur={reducedBlur ? "true" : undefined}
-              >
-                <p className={styles.tileMenuHead}>
-                  {t("tile.protocolMenuTitle")}
-                </p>
                 <button
                   type="button"
-                  role="menuitemradio"
-                  aria-checked={protocolSetting === "auto"}
-                  className={styles.tileMenuItem}
-                  onClick={() => {
-                    onProtocolSettingChange("auto");
-                    setOpenMenu(null);
-                  }}
+                  className={`${styles.ctl} ${solo ? "" : styles.w480}`}
+                  aria-label={t("tile.snapshot")}
+                  title={t("tile.snapshot")}
+                  onClick={() => void handleSnapshot()}
                 >
-                  <span className={styles.grow}>{t("tile.protocolAuto")}</span>
-                  <span className={styles.tileMenuHint}>
-                    {t("tile.protocolAutoHint")}
-                  </span>
-                  {protocolSetting === "auto" ? (
-                    <Check size={14} strokeWidth={1.75} aria-hidden />
-                  ) : null}
+                  <Camera size={16} strokeWidth={1.75} aria-hidden />
                 </button>
-                {LIVE_PROTOCOLS.map((proto) => (
-                  <button
-                    key={proto}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={protocolSetting === proto}
-                    className={styles.tileMenuItem}
-                    onClick={() => {
-                      onProtocolSettingChange(proto);
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <span className={styles.grow}>
-                      {proto === "webrtc"
-                        ? "WebRTC"
-                        : proto === "mse"
-                          ? "MSE"
-                          : "JSMpeg"}
-                    </span>
-                    <span className={styles.tileMenuHint}>
-                      {t(`tile.protocolHints.${proto}`)}
-                    </span>
-                    {protocolSetting === proto ? (
-                      <Check size={14} strokeWidth={1.75} aria-hidden />
-                    ) : null}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-          </div>
 
-          {visualState === "live" ? (
+                {solo ? (
+                  <button
+                    type="button"
+                    className={styles.ctl}
+                    aria-label={t("tile.pip")}
+                    title={t("tile.pip")}
+                    onClick={() => void handlePip()}
+                  >
+                    <PictureInPicture2
+                      size={16}
+                      strokeWidth={1.75}
+                      aria-hidden
+                    />
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+
+            {/* Live protocol selector (WebRTC / MSE / JSMpeg, NEVER HLS) */}
             <div className={styles.menuHost}>
               <button
                 type="button"
                 className={`${styles.ctl} ${styles.ctlTxt} ${solo ? "" : styles.w480}`}
-                aria-label={`${t("tile.qualityMenuTitle")}: ${qualityDisplay}`}
+                aria-label={`${t("tile.protocolMenuTitle")}: ${protocolDisplay}`}
+                title={
+                  fallbackReason ??
+                  `${t("tile.protocolMenuTitle")}: ${protocolDisplay}`
+                }
                 aria-haspopup="menu"
-                aria-expanded={openMenu === "quality"}
+                aria-expanded={openMenu === "protocol"}
                 onClick={() =>
-                  setOpenMenu((prev) => (prev === "quality" ? null : "quality"))
+                  setOpenMenu((prev) =>
+                    prev === "protocol" ? null : "protocol",
+                  )
                 }
               >
-                {qualitySetting !== "auto" ? (
+                {protocolSetting !== "auto" ? (
                   <Lock size={12} strokeWidth={1.75} aria-hidden />
                 ) : null}
-                <span>{qualityDisplay}</span>
+                <span>{protocolDisplay}</span>
               </button>
-              {openMenu === "quality" ? (
+              {openMenu === "protocol" ? (
                 <div
                   className={styles.tileMenu}
                   role="menu"
-                  aria-label={t("tile.qualityMenuTitle")}
+                  aria-label={t("tile.protocolMenuTitle")}
                   data-reduced-blur={reducedBlur ? "true" : undefined}
                 >
                   <p className={styles.tileMenuHead}>
-                    {t("tile.qualityMenuTitle")}
+                    {t("tile.protocolMenuTitle")}
                   </p>
-                  {(["auto", "main", "sub"] as const).map((q) => (
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={protocolSetting === "auto"}
+                    className={styles.tileMenuItem}
+                    onClick={() => {
+                      onProtocolSettingChange("auto");
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span className={styles.grow}>
+                      {t("tile.protocolAuto")}
+                    </span>
+                    <span className={styles.tileMenuHint}>
+                      {t("tile.protocolAutoHint")}
+                    </span>
+                    {protocolSetting === "auto" ? (
+                      <Check size={14} strokeWidth={1.75} aria-hidden />
+                    ) : null}
+                  </button>
+                  {LIVE_PROTOCOLS.map((proto) => (
                     <button
-                      key={q}
+                      key={proto}
                       type="button"
                       role="menuitemradio"
-                      aria-checked={qualitySetting === q}
-                      disabled={q !== "auto" && !hasMultipleStreams}
+                      aria-checked={protocolSetting === proto}
                       className={styles.tileMenuItem}
                       onClick={() => {
-                        onQualitySettingChange(q);
+                        onProtocolSettingChange(proto);
                         setOpenMenu(null);
                       }}
                     >
                       <span className={styles.grow}>
-                        {q === "auto"
-                          ? t("tile.qualityAuto")
-                          : q === "main"
-                            ? t("tile.qualityMain")
-                            : t("tile.qualitySub")}
+                        {proto === "webrtc"
+                          ? "WebRTC"
+                          : proto === "mse"
+                            ? "MSE"
+                            : "JSMpeg"}
                       </span>
-                      {qualitySetting === q ? (
+                      <span className={styles.tileMenuHint}>
+                        {t(`tile.protocolHints.${proto}`)}
+                      </span>
+                      {protocolSetting === proto ? (
                         <Check size={14} strokeWidth={1.75} aria-hidden />
                       ) : null}
                     </button>
@@ -763,178 +762,197 @@ export function LiveTile({
                 </div>
               ) : null}
             </div>
-          ) : null}
 
-          {!solo ? (
-            <>
-              <button
-                type="button"
-                className={styles.ctl}
-                aria-label={big ? t("tile.restoreSize") : t("tile.enlarge")}
-                title={big ? t("tile.restoreSize") : t("tile.enlarge")}
-                aria-pressed={big}
-                onClick={onToggleBig}
-              >
-                {big ? (
-                  <Minimize size={16} strokeWidth={1.75} aria-hidden />
-                ) : (
-                  <Expand size={16} strokeWidth={1.75} aria-hidden />
-                )}
-              </button>
-
+            {visualState === "live" ? (
               <div className={styles.menuHost}>
                 <button
                   type="button"
-                  className={styles.ctl}
-                  aria-label={t("tile.moreAria", { name: label })}
-                  title={t("tile.moreAria", { name: label })}
+                  className={`${styles.ctl} ${styles.ctlTxt} ${solo ? "" : styles.w480}`}
+                  aria-label={`${t("tile.qualityMenuTitle")}: ${qualityDisplay}`}
                   aria-haspopup="menu"
-                  aria-expanded={openMenu === "more"}
+                  aria-expanded={openMenu === "quality"}
                   onClick={() =>
-                    setOpenMenu((prev) => (prev === "more" ? null : "more"))
+                    setOpenMenu((prev) =>
+                      prev === "quality" ? null : "quality",
+                    )
                   }
                 >
-                  <Ellipsis size={16} strokeWidth={1.75} aria-hidden />
+                  {qualitySetting !== "auto" ? (
+                    <Lock size={12} strokeWidth={1.75} aria-hidden />
+                  ) : null}
+                  <span>{qualityDisplay}</span>
                 </button>
-                {openMenu === "more" ? (
+                {openMenu === "quality" ? (
                   <div
                     className={styles.tileMenu}
                     role="menu"
-                    aria-label={t("tile.moreAria", { name: label })}
+                    aria-label={t("tile.qualityMenuTitle")}
                     data-reduced-blur={reducedBlur ? "true" : undefined}
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.tileMenuItem}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        navigate(`/live/${encodeURIComponent(camera)}`);
-                      }}
+                    <p className={styles.tileMenuHead}>
+                      {t("tile.qualityMenuTitle")}
+                    </p>
+                    {(["auto", "main", "sub"] as const).map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={qualitySetting === q}
+                        disabled={q !== "auto" && !hasMultipleStreams}
+                        className={styles.tileMenuItem}
+                        onClick={() => {
+                          onQualitySettingChange(q);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span className={styles.grow}>
+                          {q === "auto"
+                            ? t("tile.qualityAuto")
+                            : q === "main"
+                              ? t("tile.qualityMain")
+                              : t("tile.qualitySub")}
+                        </span>
+                        {qualitySetting === q ? (
+                          <Check size={14} strokeWidth={1.75} aria-hidden />
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {!solo ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.ctl}
+                  aria-label={big ? t("tile.restoreSize") : t("tile.enlarge")}
+                  title={big ? t("tile.restoreSize") : t("tile.enlarge")}
+                  aria-pressed={big}
+                  onClick={onToggleBig}
+                >
+                  {big ? (
+                    <Minimize size={16} strokeWidth={1.75} aria-hidden />
+                  ) : (
+                    <Expand size={16} strokeWidth={1.75} aria-hidden />
+                  )}
+                </button>
+
+                <div className={styles.menuHost}>
+                  <button
+                    type="button"
+                    className={styles.ctl}
+                    aria-label={t("tile.moreAria", { name: label })}
+                    title={t("tile.moreAria", { name: label })}
+                    aria-haspopup="menu"
+                    aria-expanded={openMenu === "more"}
+                    onClick={() =>
+                      setOpenMenu((prev) => (prev === "more" ? null : "more"))
+                    }
+                  >
+                    <Ellipsis size={16} strokeWidth={1.75} aria-hidden />
+                  </button>
+                  {openMenu === "more" ? (
+                    <div
+                      className={styles.tileMenu}
+                      role="menu"
+                      aria-label={t("tile.moreAria", { name: label })}
+                      data-reduced-blur={reducedBlur ? "true" : undefined}
                     >
-                      <Video size={14} strokeWidth={1.75} aria-hidden />
-                      <span>{t("tile.openSingle")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.tileMenuItem}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onToggleBig?.();
-                      }}
-                    >
-                      {big ? (
-                        <Minimize size={14} strokeWidth={1.75} aria-hidden />
-                      ) : (
-                        <Expand size={14} strokeWidth={1.75} aria-hidden />
-                      )}
-                      <span>
-                        {big ? t("tile.restoreSize") : t("tile.enlarge")}
-                      </span>
-                    </button>
-                    {onStartMotionSearch ? (
                       <button
                         type="button"
                         role="menuitem"
                         className={styles.tileMenuItem}
                         onClick={() => {
                           setOpenMenu(null);
-                          onStartMotionSearch();
+                          navigate(`/live/${encodeURIComponent(camera)}`);
                         }}
                       >
-                        <ScanSearch size={14} strokeWidth={1.75} aria-hidden />
-                        <span>{t("tile.motionSearch")}</span>
+                        <Video size={14} strokeWidth={1.75} aria-hidden />
+                        <span>{t("tile.openSingle")}</span>
                       </button>
-                    ) : null}
-                    <p className={styles.tileMenuHead}>
-                      {t("tile.positionSection")}
-                    </p>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.tileMenuItem}
-                      disabled={!canMoveEarlier}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onMoveStep?.(-1);
-                      }}
-                    >
-                      <ArrowLeft size={14} strokeWidth={1.75} aria-hidden />
-                      <span>{t("tile.moveEarlier")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={styles.tileMenuItem}
-                      disabled={!canMoveLater}
-                      onClick={() => {
-                        setOpenMenu(null);
-                        onMoveStep?.(1);
-                      }}
-                    >
-                      <ArrowRight size={14} strokeWidth={1.75} aria-hidden />
-                      <span>{t("tile.moveLater")}</span>
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            </>
-          ) : (
-            <button
-              type="button"
-              className={styles.ctl}
-              aria-label={t("tile.fullscreen")}
-              title={t("tile.fullscreen")}
-              onClick={() => void handleTileFullscreen()}
-            >
-              <Expand size={16} strokeWidth={1.75} aria-hidden />
-            </button>
-          )}
-        </div>
-      ) : null}
-
-      {/* Idle bottom-left pill: solid translucent, never blurred */}
-      <div className={styles.pill}>
-        {visualState === "live" ? (
-          <i className={styles.liveDot} aria-hidden />
-        ) : null}
-        <span className={styles.pillName}>{label}</span>
-        {visualState === "live" && !activitySeverity ? (
-          <span className={styles.w480}>{t("tile.status.live")}</span>
-        ) : null}
-        {activitySeverity ? (
-          <span
-            className={`${styles.activityBadge} ${
-              activitySeverity === "alert"
-                ? styles.activityAlert
-                : styles.activityDetection
-            }`}
-          >
-            {activitySeverity === "alert" ? (
-              <BellRing size={13} strokeWidth={1.75} aria-hidden />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.tileMenuItem}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onToggleBig?.();
+                        }}
+                      >
+                        {big ? (
+                          <Minimize size={14} strokeWidth={1.75} aria-hidden />
+                        ) : (
+                          <Expand size={14} strokeWidth={1.75} aria-hidden />
+                        )}
+                        <span>
+                          {big ? t("tile.restoreSize") : t("tile.enlarge")}
+                        </span>
+                      </button>
+                      {onStartMotionSearch ? (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className={styles.tileMenuItem}
+                          onClick={() => {
+                            setOpenMenu(null);
+                            onStartMotionSearch();
+                          }}
+                        >
+                          <ScanSearch
+                            size={14}
+                            strokeWidth={1.75}
+                            aria-hidden
+                          />
+                          <span>{t("tile.motionSearch")}</span>
+                        </button>
+                      ) : null}
+                      <p className={styles.tileMenuHead}>
+                        {t("tile.positionSection")}
+                      </p>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.tileMenuItem}
+                        disabled={!canMoveEarlier}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onMoveStep?.(-1);
+                        }}
+                      >
+                        <ArrowLeft size={14} strokeWidth={1.75} aria-hidden />
+                        <span>{t("tile.moveEarlier")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.tileMenuItem}
+                        disabled={!canMoveLater}
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onMoveStep?.(1);
+                        }}
+                      >
+                        <ArrowRight size={14} strokeWidth={1.75} aria-hidden />
+                        <span>{t("tile.moveLater")}</span>
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </>
             ) : (
-              <ScanSearch size={13} strokeWidth={1.75} aria-hidden />
+              <button
+                type="button"
+                className={styles.ctl}
+                aria-label={t("tile.fullscreen")}
+                title={t("tile.fullscreen")}
+                onClick={() => void handleTileFullscreen()}
+              >
+                <Expand size={16} strokeWidth={1.75} aria-hidden />
+              </button>
             )}
-            {translatedActivityLabel ? (
-              <span className={styles.w240}>{translatedActivityLabel}</span>
-            ) : null}
-          </span>
-        ) : null}
-        {visualState === "connecting" ? (
-          <span>{t("tile.status.connecting")}</span>
-        ) : null}
-        {visualState === "live" &&
-        fallbackReason &&
-        activeProtocol === "jsmpeg" ? (
-          <span
-            className={styles.warnBadge}
-            title={fallbackReason}
-            role="img"
-            aria-label={fallbackReason}
-          >
-            <TriangleAlert size={13} strokeWidth={1.75} aria-hidden />
-          </span>
+          </div>
         ) : null}
       </div>
 

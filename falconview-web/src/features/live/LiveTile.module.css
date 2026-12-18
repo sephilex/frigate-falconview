@@ -243,23 +243,46 @@
   opacity: 0.85;
 }
 
-/* Hover / focus controls bar: blur enabled only when active & within <=3 budget. */
-.ctlBar {
+/*
+  Bottom row: the name pill and the control bar share one flex line, so the
+  pill gives way (ellipsis) instead of sitting under the controls.
+*/
+.bottomRow {
   position: absolute;
+  inset-inline: 8px;
   inset-block-end: 8px;
-  inset-inline-end: 8px;
-  inline-size: fit-content;
-  max-inline-size: calc(100% - 16px);
   z-index: 3;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.bottomRow > .pill {
+  position: relative;
+  inset: auto;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: none;
+}
+
+/* Hover / focus controls bar: blur enabled only when active & within <=3 budget.
+   While hidden it collapses to zero width so the idle pill keeps the full row. */
+.ctlBar {
+  position: relative;
+  flex: none;
+  margin-inline-start: auto;
+  max-inline-size: 0;
+  overflow: hidden;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 3px;
+  padding: 0;
   border-radius: var(--radius-full);
   background: var(--media-pill);
-  box-shadow: var(--media-edge);
   opacity: 0;
   visibility: hidden;
+  pointer-events: auto;
   transition:
     opacity var(--dur-base) var(--ease-out),
     visibility var(--dur-base);
@@ -273,6 +296,10 @@
 
 .tileShown .ctlBar,
 .tile:focus-within .ctlBar {
+  max-inline-size: 100%;
+  overflow: visible;
+  padding: 3px;
+  box-shadow: var(--media-edge);
   opacity: 1;
   visibility: visible;
   transition: opacity var(--dur-base) var(--ease-out);
@@ -280,6 +307,10 @@
 
 @media (hover: hover) {
   .tile:hover .ctlBar {
+    max-inline-size: 100%;
+    overflow: visible;
+    padding: 3px;
+    box-shadow: var(--media-edge);
     opacity: 1;
     visibility: visible;
     transition: opacity var(--dur-base) var(--ease-out);
@@ -450,12 +481,6 @@
   }
 }
 
-@container (min-width: 240px) and (max-width: 360px) {
-  .pill {
-    max-inline-size: calc(100% - 136px);
-  }
-}
-
 @container (max-width: 239.9px) {
   .centerOverlay {
     font-size: 12px;
@@ -467,10 +492,9 @@
     display: none;
   }
 
-  .pill {
-    inset-inline-start: 4px;
+  .bottomRow {
+    inset-inline: 4px;
     inset-block-end: 4px;
-    max-inline-size: calc(100% - 8px);
   }
 }
 

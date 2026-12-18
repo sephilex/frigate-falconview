@@ -555,10 +555,20 @@ describe("command palette", () => {
     expect(ids).toContain("page:review");
     expect(ids).not.toContain("page:system");
     expect(ids.some((id) => id?.startsWith("section:"))).toBe(false);
-    expect(ids).toContain("action:probe");
+    // /probe is admin-only, so viewers must not be offered a dead end.
+    expect(ids).not.toContain("action:probe");
     expect(ids).toContain("action:classic");
     expect(ids).toContain("theme:dark");
     expect(ids).toContain("language:zh-CN");
+  });
+
+  it("offers the probe to admins", async () => {
+    await renderApp("admin");
+    await keyDown(document.body, { key: "k", ctrlKey: true });
+    const ids = Array.from(
+      document.querySelectorAll('dialog[open] [role="option"]'),
+    ).map((o) => o.getAttribute("data-id"));
+    expect(ids).toContain("action:probe");
   });
 });
 

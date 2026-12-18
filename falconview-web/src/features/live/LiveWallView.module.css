@@ -304,7 +304,6 @@
   min-inline-size: 0;
   margin-inline: auto;
   inline-size: 100%;
-  --wall-avail-h: max(240px, calc(var(--page-avail-h) - 88px));
   max-inline-size: calc(
     (
         max(
@@ -323,10 +322,6 @@
   );
 }
 
-.wallGrid[data-mode="rec"] {
-  --wall-avail-h: max(220px, calc(var(--page-avail-h) - 212px));
-}
-
 .wallGrid[data-scrollable="true"] {
   max-inline-size: none;
 }
@@ -337,8 +332,8 @@
   max-inline-size: min(1120px, calc(var(--wall-avail-h) * 16 / 9));
 }
 
+/* --wall-avail-h is measured in LiveWallView and already excludes the dock. */
 .wallOneColRec {
-  --wall-avail-h: max(220px, calc(var(--page-avail-h) - 212px));
   max-inline-size: min(1120px, calc(var(--wall-avail-h) * 16 / 9));
 }
 

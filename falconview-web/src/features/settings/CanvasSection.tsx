@@ -7,7 +7,7 @@
  *  - Semantic & Object Triggers
  */
 import { Plus, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getApiBase } from "@/api/baseUrl";
 import { useAuth } from "@/auth/useAuth";
@@ -69,6 +69,27 @@ function nextShapeId(prefix: string, existingKeys: readonly string[]): string {
   return `${prefix}_${idx}`;
 }
 
+/** Pointer travel (CSS px) before a vertex press becomes a drag. */
+const DRAG_THRESHOLD_PX = 3;
+/** Tallest the drawing stage may get before its width shrinks to fit. */
+const CANVAS_MAX_HEIGHT = "70dvh";
+
+type VertexDrag = {
+  idx: number;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  /** Pointer minus vertex at press time, in normalized units. */
+  grabDx: number;
+  grabDy: number;
+  moved: boolean;
+  latest: CanvasPoint | null;
+  raf: number;
+};
+
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
+const roundCoord = (value: number) => Number(value.toFixed(3));
+
 export function CanvasSection() {
   const { t } = useTranslation(["fv/settings"]);
   const { cameraLabel } = useAuth();
@@ -89,9 +110,19 @@ export function CanvasSection() {
     cam: string;
     ratio: number;
   } | null>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  const dragRef = useRef<{ idx: number; pointerId: number } | null>(null);
+  const dragRef = useRef<VertexDrag | null>(null);
+  // Live drag position; committed to the staged config once on pointerup.
+  const [dragPreview, setDragPreview] = useState<{
+    idx: number;
+    point: CanvasPoint;
+  } | null>(null);
+  useEffect(
+    () => () => {
+      if (dragRef.current?.raf) cancelAnimationFrame(dragRef.current.raf);
+    },
+    [],
+  );
 
   const zones =
     getValue<
@@ -170,6 +201,12 @@ export function CanvasSection() {
       ? { width: detectWidth, height: detectHeight }
       : undefined,
   );
+  const displayPoints =
+    dragPreview && dragPreview.idx < activePoints.length
+      ? activePoints.map((item, i) =>
+          i === dragPreview.idx ? dragPreview.point : item,
+        )
+      : activePoints;
 
   const commitPoints = (points: CanvasPoint[]) => {
     if (coordsReadOnly) return;
@@ -192,17 +229,28 @@ export function CanvasSection() {
     }
   };
 
+  /** Maps a pointer to [0, 1] coordinates on the drawing box (the svg). */
+  const pointerToNorm = (
+    clientX: number,
+    clientY: number,
+  ): [number, number] | null => {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    return [
+      (clientX - rect.left) / rect.width,
+      (clientY - rect.top) / rect.height,
+    ];
+  };
+
   const handleSvgClick = (e: React.MouseEvent<SVGSVGElement>) => {
     if (!polygonMode || coordsReadOnly) return;
     if (tab === "zones" && !resolvedZoneKey) return;
     if (tab === "motionMasks" && !resolvedMotionKey) return;
     if (tab === "objectMasks" && !resolvedObjectKey) return;
-    const svg = svgRef.current;
-    if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    const norm = pointerToNorm(e.clientX, e.clientY);
+    if (!norm) return;
+    const x = clamp01(norm[0]);
+    const y = clamp01(norm[1]);
     const next = [
       ...activePoints,
       [Number(x.toFixed(3)), Number(y.toFixed(3))] as CanvasPoint,
@@ -370,10 +418,14 @@ export function CanvasSection() {
         <div className={styles.canvasGrid}>
           <div className={styles.card}>
             <div
-              ref={stageRef}
               className={styles.canvasStage}
               data-testid="canvas-stage"
-              style={{ aspectRatio: String(stageAspectRatio) }}
+              style={{
+                aspectRatio: String(stageAspectRatio),
+                // Width follows the height cap, so tall (portrait) cameras
+                // stay on screen without breaking the aspect ratio.
+                inlineSize: `min(100%, calc(${CANVAS_MAX_HEIGHT} * ${stageAspectRatio}))`,
+              }}
             >
               <div className={styles.canvasImageClip}>
                 <img
@@ -399,9 +451,11 @@ export function CanvasSection() {
                 data-testid="canvas-svg"
                 onClick={handleSvgClick}
               >
-                {activePoints.length >= 2 ? (
+                {displayPoints.length >= 2 ? (
                   <polygon
-                    points={activePoints.map(([x, y]) => `${x},${y}`).join(" ")}
+                    points={displayPoints
+                      .map(([x, y]) => `${x},${y}`)
+                      .join(" ")}
                     fill="rgba(29, 100, 216, 0.25)"
                     stroke="#5e9beb"
                     strokeWidth="2"
@@ -410,7 +464,7 @@ export function CanvasSection() {
                 ) : null}
               </svg>
               <div className={styles.canvasOverlay}>
-                {activePoints.map(([x, y], idx) => (
+                {displayPoints.map(([x, y], idx) => (
                   <button
                     key={idx}
                     type="button"
@@ -436,56 +490,87 @@ export function CanvasSection() {
                       if (coordsReadOnly) return;
                       ev.stopPropagation();
                       setSelectedVertex(idx);
-                      dragRef.current = { idx, pointerId: ev.pointerId };
+                      const norm = pointerToNorm(ev.clientX, ev.clientY);
+                      if (!norm) return;
+                      // Keep the grab offset so the vertex does not jump to
+                      // the pointer, and wait for a small move before dragging.
+                      dragRef.current = {
+                        idx,
+                        pointerId: ev.pointerId,
+                        startX: ev.clientX,
+                        startY: ev.clientY,
+                        grabDx: norm[0] - x,
+                        grabDy: norm[1] - y,
+                        moved: false,
+                        latest: null,
+                        raf: 0,
+                      };
                       ev.currentTarget.setPointerCapture?.(ev.pointerId);
                     }}
                     onPointerMove={(ev) => {
+                      const drag = dragRef.current;
                       if (
-                        !dragRef.current ||
-                        dragRef.current.idx !== idx ||
-                        dragRef.current.pointerId !== ev.pointerId ||
+                        !drag ||
+                        drag.idx !== idx ||
+                        drag.pointerId !== ev.pointerId ||
                         coordsReadOnly
                       ) {
                         return;
                       }
-                      const stage = stageRef.current;
-                      if (!stage) return;
-                      const rect = stage.getBoundingClientRect();
-                      if (rect.width <= 0 || rect.height <= 0) return;
-                      const nx = Math.min(
-                        1,
-                        Math.max(0, (ev.clientX - rect.left) / rect.width),
-                      );
-                      const ny = Math.min(
-                        1,
-                        Math.max(0, (ev.clientY - rect.top) / rect.height),
-                      );
-                      const next = activePoints.map((item, i) =>
-                        i === idx
-                          ? ([
-                              Number(nx.toFixed(3)),
-                              Number(ny.toFixed(3)),
-                            ] as CanvasPoint)
-                          : item,
-                      );
-                      commitPoints(next);
+                      if (
+                        !drag.moved &&
+                        Math.hypot(
+                          ev.clientX - drag.startX,
+                          ev.clientY - drag.startY,
+                        ) < DRAG_THRESHOLD_PX
+                      ) {
+                        return;
+                      }
+                      const norm = pointerToNorm(ev.clientX, ev.clientY);
+                      if (!norm) return;
+                      drag.moved = true;
+                      drag.latest = [
+                        roundCoord(clamp01(norm[0] - drag.grabDx)),
+                        roundCoord(clamp01(norm[1] - drag.grabDy)),
+                      ];
+                      if (!drag.raf) {
+                        drag.raf = requestAnimationFrame(() => {
+                          const current = dragRef.current;
+                          if (!current) return;
+                          current.raf = 0;
+                          if (current.latest) {
+                            setDragPreview({
+                              idx: current.idx,
+                              point: current.latest,
+                            });
+                          }
+                        });
+                      }
                     }}
                     onPointerUp={(ev) => {
-                      if (dragRef.current?.pointerId === ev.pointerId) {
-                        dragRef.current = null;
-                        if (
-                          ev.currentTarget.hasPointerCapture?.(ev.pointerId)
-                        ) {
-                          ev.currentTarget.releasePointerCapture?.(
-                            ev.pointerId,
-                          );
-                        }
+                      const drag = dragRef.current;
+                      if (drag?.pointerId !== ev.pointerId) return;
+                      if (drag.raf) cancelAnimationFrame(drag.raf);
+                      dragRef.current = null;
+                      setDragPreview(null);
+                      if (ev.currentTarget.hasPointerCapture?.(ev.pointerId)) {
+                        ev.currentTarget.releasePointerCapture?.(ev.pointerId);
+                      }
+                      if (drag.moved && drag.latest) {
+                        const point = drag.latest;
+                        commitPoints(
+                          activePoints.map((item, i) =>
+                            i === drag.idx ? point : item,
+                          ),
+                        );
                       }
                     }}
                     onPointerCancel={(ev) => {
-                      if (dragRef.current?.pointerId === ev.pointerId) {
-                        dragRef.current = null;
-                      }
+                      const drag = dragRef.current;
+                      if (drag?.pointerId !== ev.pointerId) return;
+                      if (drag.raf) cancelAnimationFrame(drag.raf);
+                      dragRef.current = null;
+                      setDragPreview(null);
                     }}
                     onKeyDown={(ev) => handleVertexKeyDown(ev, idx)}
                   />

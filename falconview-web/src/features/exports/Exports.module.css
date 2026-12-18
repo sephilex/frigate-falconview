@@ -346,6 +346,14 @@
   opacity: 1;
 }
 
+/* Without hover there is no way to reveal it, so it stays visible on touch
+   screens instead of being an invisible tap target. */
+@media (hover: none) {
+  .cardSelectToggle {
+    opacity: 1;
+  }
+}
+
 .cardSelectToggle[aria-pressed="true"] {
   background: var(--accent);
   border-color: var(--accent);

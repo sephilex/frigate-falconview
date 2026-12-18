@@ -429,6 +429,10 @@ describe("Zero-YAML Settings (F5b)", () => {
       img.dispatchEvent(new Event("load", { bubbles: true }));
     });
     expect(stage.style.aspectRatio).toBe(String(1600 / 1200));
+    // Width follows the height cap so portrait cameras stay on screen.
+    expect(stage.getAttribute("style")).toContain(
+      `min(100%, calc(70dvh * ${1600 / 1200}))`,
+    );
 
     const vertex = byTestId(
       canvasView.container,
@@ -440,7 +444,8 @@ describe("Zero-YAML Settings (F5b)", () => {
     expect(vertex.getAttribute("aria-valuenow")).toBe("10");
     expect(vertex.getAttribute("aria-valuetext")).toBe("10%, 20%");
 
-    stage.getBoundingClientRect = () =>
+    const svg = byTestId(canvasView.container, "canvas-svg") as Element;
+    svg.getBoundingClientRect = () =>
       ({
         left: 0,
         top: 0,
@@ -485,5 +490,57 @@ describe("Zero-YAML Settings (F5b)", () => {
     expect(vertex.getAttribute("aria-valuenow")).toBe("30");
     expect(vertex.getAttribute("aria-valuetext")).toBe("30%, 50%");
     expect(byTestId(canvasView.container, "settings-save-bar")).not.toBeNull();
+
+    // A press with sub-threshold jitter selects without moving the vertex.
+    await act(async () => {
+      vertex.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          clientX: 126,
+          clientY: 156,
+        }),
+      );
+      vertex.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          clientX: 127,
+          clientY: 157,
+        }),
+      );
+      vertex.dispatchEvent(
+        new MouseEvent("pointerup", {
+          bubbles: true,
+          clientX: 127,
+          clientY: 157,
+        }),
+      );
+    });
+    expect(vertex.getAttribute("aria-valuetext")).toBe("30%, 50%");
+
+    // An off-center grab keeps its offset instead of snapping to the pointer.
+    await act(async () => {
+      vertex.dispatchEvent(
+        new MouseEvent("pointerdown", {
+          bubbles: true,
+          clientX: 126,
+          clientY: 156,
+        }),
+      );
+      vertex.dispatchEvent(
+        new MouseEvent("pointermove", {
+          bubbles: true,
+          clientX: 166,
+          clientY: 186,
+        }),
+      );
+      vertex.dispatchEvent(
+        new MouseEvent("pointerup", {
+          bubbles: true,
+          clientX: 166,
+          clientY: 186,
+        }),
+      );
+    });
+    expect(vertex.getAttribute("aria-valuetext")).toBe("40%, 60%");
   });
 });

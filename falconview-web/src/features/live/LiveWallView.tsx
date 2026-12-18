@@ -88,6 +88,13 @@ type DragState = {
   targetCamera: string | null;
 };
 
+/** Lower bound for the wall's available height, in CSS pixels. */
+const WALL_MIN_AVAIL_H = 220;
+/** Gap between the wall grid and the timeline dock (.wallBox gap). */
+const WALL_DOCK_GAP = 8;
+/** Breathing room kept below the dock at the bottom of the viewport. */
+const WALL_BOTTOM_PAD = 12;
+
 export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
   const { t } = useTranslation(["fv/live", "fv/common"]);
   const toast = useToast();
@@ -145,6 +152,7 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
   // Fullscreen & 3s idle HUD timer
   const wallBoxRef = useRef<HTMLDivElement | null>(null);
   const wallGridWrapRef = useRef<HTMLDivElement | null>(null);
+  const dockWrapRef = useRef<HTMLDivElement | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [fsIdle, setFsIdle] = useState(false);
   const fsTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -254,27 +262,44 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
   );
   const visiblePageCameras = paginated.items;
 
-  // Measure wall grid container for packWall()
+  // Measure the wall for packWall(). The available height is the single
+  // source of truth for both the column choice (JS) and the width clamp (CSS,
+  // via --wall-avail-h): viewport below the wall minus the dock's real height,
+  // so banners, a wrapped top bar and split timeline tracks are all counted.
   const [boxSize, setBoxSize] = useState({ width: 960, height: 540 });
   useEffect(() => {
     const el = wallGridWrapRef.current;
     if (!el) return;
     const measure = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 0) {
-        const viewportH =
-          typeof window !== "undefined" ? window.innerHeight : 900;
-        const maxAvailH = fullscreen
-          ? Math.max(240, viewportH - 96)
-          : Math.max(300, viewportH - 220);
-        setBoxSize({ width: rect.width, height: maxAvailH });
-      }
+      if (rect.width <= 0) return;
+      const dockH = dockWrapRef.current?.getBoundingClientRect().height ?? 0;
+      // The fullscreen box is fixed, so its offsets are already viewport ones.
+      const top = fullscreen ? rect.top : rect.top + window.scrollY;
+      const availH = Math.max(
+        WALL_MIN_AVAIL_H,
+        Math.round(
+          window.innerHeight - top - dockH - WALL_DOCK_GAP - WALL_BOTTOM_PAD,
+        ),
+      );
+      setBoxSize((prev) =>
+        prev.width === rect.width && prev.height === availH
+          ? prev
+          : { width: rect.width, height: availH },
+      );
     };
     measure();
-    if (typeof ResizeObserver === "undefined") return;
+    window.addEventListener("resize", measure);
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.removeEventListener("resize", measure);
+    }
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    return () => observer.disconnect();
+    if (dockWrapRef.current) observer.observe(dockWrapRef.current);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
   }, [fullscreen, inspectorOpen, mode]);
 
   const effectiveBigSet = useMemo(() => {
@@ -1018,6 +1043,7 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
                       "--wall-cols": packing.cols,
                       "--wall-rows": Math.max(1, packing.rows),
                       "--wall-gap": `${wallGap}px`,
+                      "--wall-avail-h": `${boxSize.height}px`,
                       gap: `${wallGap}px`,
                     } as React.CSSProperties
                   }
@@ -1205,6 +1231,7 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
             )}
 
             <div
+              ref={dockWrapRef}
               className={fullscreen ? styles.fsDockWrap : undefined}
               data-idle={fullscreen && fsIdle ? "true" : "false"}
             >

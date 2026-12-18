@@ -532,13 +532,163 @@ export function PlaybackTile({
         </div>
       )}
 
-      {/* Idle solid name + timestamp pill */}
-      <div className={tileStyles.pill}>
-        <span className={tileStyles.dotRec} aria-hidden="true" />
-        <span className={tileStyles.pillName}>{label}</span>
-        <span className={`mono ${tileStyles.wideText}`}>
-          {formatTimeHms(clockTime, { timeZone, timeFormat })}
-        </span>
+      {/* Bottom row shared with LiveTile: pill gives way beside the controls */}
+      <div className={tileStyles.bottomRow}>
+        {/* Idle solid name + timestamp pill */}
+        <div className={tileStyles.pill}>
+          <span className={tileStyles.dotRec} aria-hidden="true" />
+          <span className={tileStyles.pillName}>{label}</span>
+          <span className={`mono ${tileStyles.wideText}`}>
+            {formatTimeHms(clockTime, { timeZone, timeFormat })}
+          </span>
+        </div>
+
+        {/* Hover / focus control bar */}
+        <div
+          className={tileStyles.ctlBar}
+          data-blur={!useReducedBlur && controlsActive ? "true" : undefined}
+        >
+          <button
+            type="button"
+            className={tileStyles.ctl}
+            data-reduced-blur={useReducedBlur ? "true" : "false"}
+            aria-label={muted ? t("tile.unmute") : t("tile.mute")}
+            title={muted ? t("tile.unmute") : t("tile.mute")}
+            onClick={() => setMuted((m) => !m)}
+          >
+            {muted ? (
+              <VolumeX size={16} aria-hidden="true" />
+            ) : (
+              <Volume2 size={16} aria-hidden="true" />
+            )}
+          </button>
+
+          {!solo && onToggleAnchor && (
+            <button
+              type="button"
+              className={tileStyles.ctl}
+              data-reduced-blur={useReducedBlur ? "true" : "false"}
+              aria-pressed={isAnchor}
+              aria-label={isAnchor ? t("tile.unanchor") : t("tile.anchor")}
+              title={isAnchor ? t("tile.unanchor") : t("tile.anchor")}
+              onClick={onToggleAnchor}
+            >
+              <Anchor size={16} aria-hidden="true" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            className={`${tileStyles.ctl} ${tileStyles.w480}`}
+            data-reduced-blur={useReducedBlur ? "true" : "false"}
+            aria-label={t("tile.snapshot")}
+            title={t("tile.snapshot")}
+            onClick={() => void handleSnapshot()}
+          >
+            <Camera size={16} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className={`${tileStyles.ctl} ${tileStyles.w480}`}
+            data-reduced-blur={useReducedBlur ? "true" : "false"}
+            aria-label={t("tile.pip")}
+            title={t("tile.pip")}
+            onClick={() => void handlePip()}
+          >
+            <PictureInPicture2 size={16} aria-hidden="true" />
+          </button>
+
+          {!solo && onToggleBig && (
+            <button
+              type="button"
+              className={tileStyles.ctl}
+              data-reduced-blur={useReducedBlur ? "true" : "false"}
+              aria-pressed={big}
+              aria-label={big ? t("tile.restoreSize") : t("tile.enlarge")}
+              title={big ? t("tile.restoreSize") : t("tile.enlarge")}
+              onClick={onToggleBig}
+            >
+              {big ? (
+                <Minimize size={16} aria-hidden="true" />
+              ) : (
+                <Expand size={16} aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          {(!solo || onOpenMotionSearch) && (
+            <div className={tileStyles.menuHost} ref={moreRef}>
+              <button
+                type="button"
+                className={tileStyles.ctl}
+                data-reduced-blur={useReducedBlur ? "true" : "false"}
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                aria-label={t("tile.moreAria", { name: label })}
+                onClick={() => setMoreOpen((v) => !v)}
+              >
+                <Ellipsis size={16} aria-hidden="true" />
+              </button>
+
+              {moreOpen && (
+                <div
+                  className={tileStyles.tileMenu}
+                  data-reduced-blur={useReducedBlur ? "true" : "false"}
+                  role="menu"
+                >
+                  {solo && onOpenMotionSearch && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className={tileStyles.tileMenuItem}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        onOpenMotionSearch();
+                      }}
+                    >
+                      <ScanSearch size={14} aria-hidden="true" />
+                      <span>{t("tile.motionSearch")}</span>
+                    </button>
+                  )}
+                  {!solo && onMoveStep && (
+                    <>
+                      <div className={tileStyles.tileMenuHead}>
+                        {t("tile.positionSection")}
+                      </div>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={tileStyles.tileMenuItem}
+                        disabled={!canMoveEarlier}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onMoveStep(-1);
+                        }}
+                      >
+                        <ArrowLeft size={14} aria-hidden="true" />
+                        <span>{t("tile.moveEarlier")}</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={tileStyles.tileMenuItem}
+                        disabled={!canMoveLater}
+                        onClick={() => {
+                          setMoreOpen(false);
+                          onMoveStep(1);
+                        }}
+                      >
+                        <ArrowRight size={14} aria-hidden="true" />
+                        <span>{t("tile.moveLater")}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Top badges: preview indicator or active event */}
@@ -556,153 +706,6 @@ export function PlaybackTile({
           <span className={`${tileStyles.badge} ${tileStyles.badgeDetection}`}>
             <span>{t("tile.activityDetection", { label: eventLabel })}</span>
           </span>
-        )}
-      </div>
-
-      {/* Hover / focus control bar */}
-      <div
-        className={tileStyles.ctlBar}
-        data-blur={!useReducedBlur && controlsActive ? "true" : undefined}
-      >
-        <button
-          type="button"
-          className={tileStyles.ctl}
-          data-reduced-blur={useReducedBlur ? "true" : "false"}
-          aria-label={muted ? t("tile.unmute") : t("tile.mute")}
-          title={muted ? t("tile.unmute") : t("tile.mute")}
-          onClick={() => setMuted((m) => !m)}
-        >
-          {muted ? (
-            <VolumeX size={16} aria-hidden="true" />
-          ) : (
-            <Volume2 size={16} aria-hidden="true" />
-          )}
-        </button>
-
-        {!solo && onToggleAnchor && (
-          <button
-            type="button"
-            className={tileStyles.ctl}
-            data-reduced-blur={useReducedBlur ? "true" : "false"}
-            aria-pressed={isAnchor}
-            aria-label={isAnchor ? t("tile.unanchor") : t("tile.anchor")}
-            title={isAnchor ? t("tile.unanchor") : t("tile.anchor")}
-            onClick={onToggleAnchor}
-          >
-            <Anchor size={16} aria-hidden="true" />
-          </button>
-        )}
-
-        <button
-          type="button"
-          className={`${tileStyles.ctl} ${tileStyles.w480}`}
-          data-reduced-blur={useReducedBlur ? "true" : "false"}
-          aria-label={t("tile.snapshot")}
-          title={t("tile.snapshot")}
-          onClick={() => void handleSnapshot()}
-        >
-          <Camera size={16} aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          className={`${tileStyles.ctl} ${tileStyles.w480}`}
-          data-reduced-blur={useReducedBlur ? "true" : "false"}
-          aria-label={t("tile.pip")}
-          title={t("tile.pip")}
-          onClick={() => void handlePip()}
-        >
-          <PictureInPicture2 size={16} aria-hidden="true" />
-        </button>
-
-        {!solo && onToggleBig && (
-          <button
-            type="button"
-            className={tileStyles.ctl}
-            data-reduced-blur={useReducedBlur ? "true" : "false"}
-            aria-pressed={big}
-            aria-label={big ? t("tile.restoreSize") : t("tile.enlarge")}
-            title={big ? t("tile.restoreSize") : t("tile.enlarge")}
-            onClick={onToggleBig}
-          >
-            {big ? (
-              <Minimize size={16} aria-hidden="true" />
-            ) : (
-              <Expand size={16} aria-hidden="true" />
-            )}
-          </button>
-        )}
-
-        {(!solo || onOpenMotionSearch) && (
-          <div className={tileStyles.menuHost} ref={moreRef}>
-            <button
-              type="button"
-              className={tileStyles.ctl}
-              data-reduced-blur={useReducedBlur ? "true" : "false"}
-              aria-haspopup="menu"
-              aria-expanded={moreOpen}
-              aria-label={t("tile.moreAria", { name: label })}
-              onClick={() => setMoreOpen((v) => !v)}
-            >
-              <Ellipsis size={16} aria-hidden="true" />
-            </button>
-
-            {moreOpen && (
-              <div
-                className={tileStyles.tileMenu}
-                data-reduced-blur={useReducedBlur ? "true" : "false"}
-                role="menu"
-              >
-                {solo && onOpenMotionSearch && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={tileStyles.tileMenuItem}
-                    onClick={() => {
-                      setMoreOpen(false);
-                      onOpenMotionSearch();
-                    }}
-                  >
-                    <ScanSearch size={14} aria-hidden="true" />
-                    <span>{t("tile.motionSearch")}</span>
-                  </button>
-                )}
-                {!solo && onMoveStep && (
-                  <>
-                    <div className={tileStyles.tileMenuHead}>
-                      {t("tile.positionSection")}
-                    </div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={tileStyles.tileMenuItem}
-                      disabled={!canMoveEarlier}
-                      onClick={() => {
-                        setMoreOpen(false);
-                        onMoveStep(-1);
-                      }}
-                    >
-                      <ArrowLeft size={14} aria-hidden="true" />
-                      <span>{t("tile.moveEarlier")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={tileStyles.tileMenuItem}
-                      disabled={!canMoveLater}
-                      onClick={() => {
-                        setMoreOpen(false);
-                        onMoveStep(1);
-                      }}
-                    >
-                      <ArrowRight size={14} aria-hidden="true" />
-                      <span>{t("tile.moveLater")}</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
         )}
       </div>
     </div>

@@ -23,7 +23,6 @@
   flex: 1;
   min-inline-size: 0;
   padding-inline: var(--space-3) var(--space-5);
-  padding-block-end: var(--space-4);
   outline: none;
 }
 

@@ -68,13 +68,10 @@
   }
 }
 
+/* Combined with controls.select: never set the background or padding
+   shorthands here, or the chevron and its reserved space are lost. */
 .selectInput {
-  min-block-size: var(--ctl-h-sm);
-  padding-inline: var(--space-3);
-  border-radius: var(--radius-full);
-  border: 1px solid var(--border-control);
-  background: var(--surface-2);
-  color: var(--text-primary);
+  background-color: var(--surface-2);
   font-size: 13px;
   font-weight: 500;
 }
@@ -748,7 +745,10 @@
     inline-size: 100%;
   }
 
+  /* A definite height: .listScroll uses flex-basis 0 and would collapse
+     inside an auto-height column. */
   .listPanel {
-    max-block-size: 48dvh;
+    block-size: min(48dvh, 520px);
+    min-block-size: 240px;
   }
 }

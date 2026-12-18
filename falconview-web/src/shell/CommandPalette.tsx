@@ -98,15 +98,22 @@ function usePaletteItems(): PaletteItem[] {
       run: () => void setLanguage(lng),
     }));
 
+    // The probe route is admin-only, like its account-menu entry.
+    const probeAction: PaletteItem[] = auth.isAdmin
+      ? [
+          {
+            id: "action:probe",
+            label: t("actions.openProbe"),
+            hint: t("palette.kind.action"),
+            icon: Activity,
+            keywords: "probe",
+            run: () => navigate("/probe"),
+          },
+        ]
+      : [];
+
     const actions: PaletteItem[] = [
-      {
-        id: "action:probe",
-        label: t("actions.openProbe"),
-        hint: t("palette.kind.action"),
-        icon: Activity,
-        keywords: "probe",
-        run: () => navigate("/probe"),
-      },
+      ...probeAction,
       {
         id: "action:classic",
         label: t("actions.switchToClassic"),

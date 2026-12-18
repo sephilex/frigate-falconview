@@ -42,4 +42,9 @@ describe("dictionary paths", () => {
     expect(opts.load).toBe("currentOnly");
     expect(opts.fallbackLng).toBe("en");
   });
+
+  it("preloads the shared objects namespace so label lookups never suspend the root", () => {
+    const opts = buildI18nOptions("en");
+    expect(opts.ns).toEqual(["fv/common", "objects"]);
+  });
 });

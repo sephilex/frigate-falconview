@@ -15,6 +15,12 @@ export const FV_NAMESPACE_PREFIX = "fv/";
 export const FV_LANGUAGES = ["en", "zh-CN"] as const;
 export const DEFAULT_NAMESPACE = "fv/common";
 export const I18N_LOAD_MODE = "currentOnly" as const;
+/**
+ * Shared object labels (person, car, ...). Loaded with the default namespace
+ * at init so the first page that translates a label does not suspend the root
+ * boundary and blank the whole shell while the dictionary loads.
+ */
+export const OBJECTS_NAMESPACE = "objects";
 
 /** Builds the dictionary URL for one language and namespace. */
 export function resolveLoadPath(
@@ -85,7 +91,7 @@ export function buildI18nOptions(lng: string): InitOptions {
     lng,
     load: I18N_LOAD_MODE,
     fallbackLng: "en",
-    ns: [DEFAULT_NAMESPACE],
+    ns: [DEFAULT_NAMESPACE, OBJECTS_NAMESPACE],
     defaultNS: DEFAULT_NAMESPACE,
     // Namespaces contain "/" so ":" keeps the default separator usable.
     nsSeparator: ":",
