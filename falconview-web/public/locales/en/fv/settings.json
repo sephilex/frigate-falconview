@@ -7,7 +7,7 @@
     "restart": "Restart required",
     "sectionSummaryImmediate": "All items apply immediately",
     "sectionSummaryReconnect": "Includes camera reconnect items",
-    "sectionSummaryRestart": "Includes {{count}} restart-required item(s)"
+    "sectionSummaryRestart": "Includes {{count, number}} restart-required item(s)"
   },
   "inheritance": {
     "inherited": "Inherited from global",
@@ -18,7 +18,7 @@
     "modified": "Modified"
   },
   "saveBar": {
-    "pendingCount": "{{count}} unsaved change(s)",
+    "pendingCount": "{{count, number}} unsaved change(s)",
     "reconnectCameras": "Brief reconnect: {{cameras}}",
     "reconnectAllCameras": "All cameras briefly reconnect",
     "viewDiff": "View diff",
@@ -160,6 +160,10 @@
     "deletePolygon": "Delete",
     "clickHint": "Click canvas to append vertices (0-1 normalized), drag vertices to adjust, or select a vertex and use arrow keys (Shift for larger steps) and numeric X/Y inputs.",
     "vertices": "Vertices",
+    "vertexRole": "movable vertex",
+    "vertexLabel": "Vertex #{{index}} at {{x}}%, {{y}}%",
+    "vertexMoved": "Vertex #{{index}} moved to {{x}}%, {{y}}%",
+    "vertexRemoved": "Vertex #{{index}} removed",
     "nudgeHint": "Selected vertex #{{index}}: arrow keys nudge 0.005 (Shift 0.02), Delete removes vertex.",
     "pixelCoordsReadOnly": "Legacy pixel coordinates are read-only here until detect width and height are configured; edit them in Raw YAML.",
     "pixelCoordsNormalizedHint": "Converted legacy pixel coordinates using {{width}}x{{height}} detect resolution. Saving will write normalized coordinates.",
@@ -257,7 +261,7 @@
     "providerBaseUrl": "Base URL (optional)",
     "providerApiKey": "API key (leave ******** unchanged)",
     "probeProviderBtn": "Test provider models",
-    "probeOk": "Provider responded with {{count}} model(s).",
+    "probeOk": "Provider responded with {{count, number}} model(s).",
     "probeFail": "GenAI probe failed"
   },
   "profiles": {
@@ -273,7 +277,7 @@
     "createFriendlyPlaceholder": "Night mode",
     "createBtn": "Add scene mode",
     "deleteBtn": "Delete mode",
-    "camerasUsing": "Cameras with overrides: {{count}}",
+    "camerasUsing": "Cameras with overrides: {{count, number}}",
     "switchedToast": "Scene mode updated immediately",
     "switchFailed": "Failed to switch scene mode"
   },
@@ -319,8 +323,8 @@
     "deleteRuntimeStream": "Remove runtime",
     "streamAddFailed": "Failed to apply runtime stream",
     "streamRemoveFailed": "Failed to remove runtime stream",
-    "producers": "Producers: {{count}}",
-    "consumers": "Consumers: {{count}}",
+    "producers": "Producers: {{count, number}}",
+    "consumers": "Consumers: {{count, number}}",
     "mqttHeading": "MQTT broker & camera topics",
     "birdseyeHeading": "Birdseye composite view",
     "networkingHeading": "Ports & IPv6",

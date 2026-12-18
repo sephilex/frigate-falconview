@@ -5,7 +5,7 @@
     "statusFilterLabel": "投递状态",
     "statusAll": "全部状态",
     "quickMute": "快速静音",
-    "quickMuteActive": "快速静音已启用（{{count}}）"
+    "quickMuteActive": "快速静音已启用（{{count, number}}）"
   },
   "lead": {
     "channels": "新增、启用、停用与测试渠道都会立即生效，无需重启。",
@@ -104,13 +104,13 @@
     "deleteAria": "删除 {{name}}",
     "deleteTitle": "删除渠道「{{name}}」？",
     "deleteBody": "该渠道将被永久删除。",
-    "deleteBodyWithRules_one": "{{count}} 条规则正在使用此渠道，删除后将不再向其发送，且无法恢复。",
-    "deleteBodyWithRules_other": "{{count}} 条规则正在使用此渠道，删除后将不再向其发送，且无法恢复。",
+    "deleteBodyWithRules_one": "{{count, number}} 条规则正在使用此渠道，删除后将不再向其发送，且无法恢复。",
+    "deleteBodyWithRules_other": "{{count, number}} 条规则正在使用此渠道，删除后将不再向其发送，且无法恢复。",
     "deleteConfirm": "删除渠道",
     "deleting": "删除中",
     "deletedToast": "渠道已删除",
-    "deletedWithRulesToast_one": "渠道已删除（已更新 {{count}} 条规则）",
-    "deletedWithRulesToast_other": "渠道已删除（已更新 {{count}} 条规则）",
+    "deletedWithRulesToast_one": "渠道已删除（已更新 {{count, number}} 条规则）",
+    "deletedWithRulesToast_other": "渠道已删除（已更新 {{count, number}} 条规则）",
     "deleteFailed": "无法删除渠道：{{reason}}",
     "summary": {
       "url": "地址：{{url}}",

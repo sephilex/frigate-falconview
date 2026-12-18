@@ -4,6 +4,7 @@
  * below 640px it turns into a top bar. Collapsed labels stay in the DOM as
  * visually hidden text, so every link keeps its accessible name.
  */
+import { useCallback, useEffect, useState } from "react";
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -13,7 +14,11 @@ import { useUiStore } from "@/state/uiStore";
 import { visibleNavGroups } from "./navigation";
 import styles from "./Sidebar.module.css";
 
-export function Sidebar() {
+interface SidebarProps {
+  navRef?: (el: HTMLElement | null) => void;
+}
+
+export function Sidebar({ navRef }: SidebarProps = {}) {
   const { t } = useTranslation();
   const { isAdmin } = useAuth();
   const collapsed = useUiStore((s) => s.navCollapsed);
@@ -28,10 +33,42 @@ export function Sidebar() {
       : pathname === path || pathname.startsWith(`${path}/`);
   const toggleLabel = collapsed ? t("nav.expand") : t("nav.collapse");
 
+  // The mobile bar fades its trailing edge only while items remain hidden
+  // past it, so the last item is not blurred once scrolled into view.
+  const [navEl, setNavEl] = useState<HTMLElement | null>(null);
+  const [overflowEnd, setOverflowEnd] = useState(false);
+  const setRefs = useCallback(
+    (el: HTMLElement | null) => {
+      setNavEl(el);
+      navRef?.(el);
+    },
+    [navRef],
+  );
+  useEffect(() => {
+    if (!navEl) return;
+    const update = () =>
+      setOverflowEnd(
+        navEl.scrollLeft + navEl.clientWidth < navEl.scrollWidth - 1,
+      );
+    update();
+    navEl.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    observer?.observe(navEl);
+    return () => {
+      navEl.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+      observer?.disconnect();
+    };
+  }, [navEl, collapsed, groups.length]);
+
   return (
     <nav
+      ref={setRefs}
       className={styles.sidebar}
       data-collapsed={collapsed ? "true" : "false"}
+      data-overflow-end={overflowEnd ? "true" : undefined}
       aria-label={t("nav.label")}
     >
       <div className={styles.brand}>

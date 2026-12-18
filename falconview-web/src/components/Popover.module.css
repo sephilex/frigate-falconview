@@ -12,7 +12,7 @@
   gap: var(--space-1);
   min-inline-size: 240px;
   max-inline-size: min(340px, calc(100dvw - 2 * var(--space-4)));
-  max-block-size: calc(100dvh - var(--top-h) - var(--space-6));
+  max-block-size: calc(var(--page-avail-h) - var(--space-6));
   overflow: auto;
   padding: var(--space-2);
   border-radius: var(--radius-lg);

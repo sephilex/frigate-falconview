@@ -134,6 +134,13 @@
   }
 }
 
+/* Below 640px the nav is a sticky bar too: stick underneath it, not over it. */
+@media (max-width: 639.98px) {
+  .topbar {
+    inset-block-start: var(--mobile-nav-h, 0px);
+  }
+}
+
 /* Menus (on --glass-thick, secondary text allowed) */
 
 .menuHead {

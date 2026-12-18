@@ -456,6 +456,7 @@ function InstantFeatureSwitch({
       <Switch
         checked={checked}
         disabled={disabled || applying}
+        busy={applying}
         label={label}
         onChange={handleToggle}
       />

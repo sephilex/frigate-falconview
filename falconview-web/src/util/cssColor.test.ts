@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearCssColorCache,
+  onCssColorEnvironmentChange,
   resolveCssColor,
   resolveCssFont,
 } from "./cssColor";
@@ -85,6 +86,124 @@ describe("resolveCssColor", () => {
       "rgb(10, 20, 30)",
     );
     expect(spy).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("resolveCssColor environment", () => {
+  function mockComputedColors(...colors: string[]) {
+    const spy = vi.spyOn(window, "getComputedStyle");
+    for (const color of colors) {
+      spy.mockImplementationOnce(() => ({ color }) as CSSStyleDeclaration);
+    }
+    return spy;
+  }
+
+  function mockMedia(initial: Record<string, boolean>) {
+    const state = { ...initial };
+    const listeners = new Map<string, Set<() => void>>();
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          get matches() {
+            return state[query] ?? false;
+          },
+          media: query,
+          addEventListener: (_: string, cb: () => void) => {
+            if (!listeners.has(query)) listeners.set(query, new Set());
+            listeners.get(query)?.add(cb);
+          },
+          removeEventListener: (_: string, cb: () => void) => {
+            listeners.get(query)?.delete(cb);
+          },
+        }) as unknown as MediaQueryList,
+    );
+    return {
+      set(query: string, matches: boolean) {
+        state[query] = matches;
+        for (const cb of listeners.get(query) ?? []) cb();
+      },
+      listenerCount: (query: string) => listeners.get(query)?.size ?? 0,
+    };
+  }
+
+  it("does not cache the fallback while document.body is missing", () => {
+    const body = document.body;
+    body.remove();
+    try {
+      expect(resolveCssColor("--accent", "#123456", null, "light")).toBe(
+        "#123456",
+      );
+    } finally {
+      document.documentElement.appendChild(body);
+    }
+
+    mockComputedColors("rgb(1, 2, 3)");
+    expect(resolveCssColor("--accent", "#123456", null, "light")).toBe(
+      "rgb(1, 2, 3)",
+    );
+  });
+
+  it("probes inside the scope element, or a canvas's parent", () => {
+    const scope = document.createElement("div");
+    const canvas = document.createElement("canvas");
+    scope.appendChild(canvas);
+    document.body.appendChild(scope);
+    mockComputedColors("rgb(4, 5, 6)", "rgb(7, 8, 9)");
+
+    expect(resolveCssColor("--accent", "#000", scope, "light")).toBe(
+      "rgb(4, 5, 6)",
+    );
+    expect(scope.querySelector(':scope > span[aria-hidden="true"]')).not.toBe(
+      null,
+    );
+    // The body-scoped cache is separate from the scoped one.
+    expect(resolveCssColor("--accent", "#000", null, "light")).toBe(
+      "rgb(7, 8, 9)",
+    );
+
+    clearCssColorCache();
+    mockComputedColors("rgb(10, 11, 12)");
+    expect(resolveCssColor("--accent", "#000", canvas, "light")).toBe(
+      "rgb(10, 11, 12)",
+    );
+    expect(canvas.childElementCount).toBe(0);
+  });
+
+  it("keys the cache on contrast and forced colors media state", () => {
+    const media = mockMedia({});
+    const spy = mockComputedColors("rgb(1, 1, 1)", "rgb(2, 2, 2)");
+
+    expect(resolveCssColor("--accent", "#000", null, "light")).toBe(
+      "rgb(1, 1, 1)",
+    );
+    media.set("(forced-colors: active)", true);
+    expect(resolveCssColor("--accent", "#000", null, "light")).toBe(
+      "rgb(2, 2, 2)",
+    );
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the cache and notifies on a contrast preference change", () => {
+    const media = mockMedia({});
+    const listener = vi.fn();
+    const off = onCssColorEnvironmentChange(listener);
+    const spy = mockComputedColors("rgb(1, 1, 1)", "rgb(3, 3, 3)");
+
+    expect(resolveCssColor("--accent", "#000", null, "light")).toBe(
+      "rgb(1, 1, 1)",
+    );
+    media.set("(prefers-contrast: more)", true);
+    expect(listener).toHaveBeenCalledTimes(1);
+    media.set("(prefers-contrast: more)", false);
+    expect(listener).toHaveBeenCalledTimes(2);
+    // Same media state as the first call, yet the cache was cleared.
+    expect(resolveCssColor("--accent", "#000", null, "light")).toBe(
+      "rgb(3, 3, 3)",
+    );
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    off();
+    expect(media.listenerCount("(prefers-contrast: more)")).toBe(0);
   });
 });
 

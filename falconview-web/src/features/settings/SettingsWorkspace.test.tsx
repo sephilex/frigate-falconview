@@ -408,11 +408,11 @@ describe("Zero-YAML Settings (F5b)", () => {
       "Legacy pixel coordinates are read-only",
     );
     expect(
-      legacyView.container.querySelectorAll('[role="slider"]'),
+      legacyView.container.querySelectorAll('[data-testid^="canvas-vertex-"]'),
     ).toHaveLength(0);
   });
 
-  it("updates canvas stage aspect ratio on snapshot load and supports pointer dragging with ARIA slider attributes", async () => {
+  it("updates canvas stage aspect ratio on snapshot load and supports pointer dragging and keyboard moves with 2D vertex semantics", async () => {
     const canvasView = await renderSettings("/fv/settings/canvas");
     const stage = byTestId(canvasView.container, "canvas-stage") as HTMLElement;
     const img = stage.querySelector("img") as HTMLImageElement;
@@ -438,11 +438,14 @@ describe("Zero-YAML Settings (F5b)", () => {
       canvasView.container,
       "canvas-vertex-0",
     ) as HTMLButtonElement;
-    expect(vertex.getAttribute("role")).toBe("slider");
-    expect(vertex.getAttribute("aria-valuemin")).toBe("0");
-    expect(vertex.getAttribute("aria-valuemax")).toBe("100");
-    expect(vertex.getAttribute("aria-valuenow")).toBe("10");
-    expect(vertex.getAttribute("aria-valuetext")).toBe("10%, 20%");
+    // One slider value cannot carry both axes, so the vertex is a button
+    // whose name holds both coordinates.
+    expect(vertex.getAttribute("role")).toBeNull();
+    expect(vertex.getAttribute("aria-valuenow")).toBeNull();
+    expect(vertex.getAttribute("aria-roledescription")).toBe("movable vertex");
+    expect(vertex.getAttribute("aria-label")).toBe("Vertex #1 at 10%, 20%");
+    expect(vertex.getAttribute("aria-describedby")).toBeTruthy();
+    expect(vertex.closest('[role="group"]')).not.toBeNull();
 
     const svg = byTestId(canvasView.container, "canvas-svg") as Element;
     svg.getBoundingClientRect = () =>
@@ -487,8 +490,7 @@ describe("Zero-YAML Settings (F5b)", () => {
     });
 
     expect(setCapture).toHaveBeenCalled();
-    expect(vertex.getAttribute("aria-valuenow")).toBe("30");
-    expect(vertex.getAttribute("aria-valuetext")).toBe("30%, 50%");
+    expect(vertex.getAttribute("aria-label")).toBe("Vertex #1 at 30%, 50%");
     expect(byTestId(canvasView.container, "settings-save-bar")).not.toBeNull();
 
     // A press with sub-threshold jitter selects without moving the vertex.
@@ -515,7 +517,7 @@ describe("Zero-YAML Settings (F5b)", () => {
         }),
       );
     });
-    expect(vertex.getAttribute("aria-valuetext")).toBe("30%, 50%");
+    expect(vertex.getAttribute("aria-label")).toBe("Vertex #1 at 30%, 50%");
 
     // An off-center grab keeps its offset instead of snapping to the pointer.
     await act(async () => {
@@ -541,6 +543,23 @@ describe("Zero-YAML Settings (F5b)", () => {
         }),
       );
     });
-    expect(vertex.getAttribute("aria-valuetext")).toBe("40%, 60%");
+    expect(vertex.getAttribute("aria-label")).toBe("Vertex #1 at 40%, 60%");
+
+    // Vertical keyboard moves, which a horizontal slider value would hide,
+    // update the name and are announced through the live region.
+    await act(async () => {
+      vertex.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          key: "ArrowDown",
+          shiftKey: true,
+        }),
+      );
+    });
+    expect(vertex.getAttribute("aria-label")).toBe("Vertex #1 at 40%, 62%");
+    const status = canvasView.container.querySelector(
+      '[role="status"][aria-live="polite"]',
+    );
+    expect(status?.textContent).toBe("Vertex #1 moved to 40%, 62%");
   });
 });

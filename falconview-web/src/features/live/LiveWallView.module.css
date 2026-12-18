@@ -198,7 +198,8 @@
   .stageSplit:not([data-solo="true"])[data-inspector-open="true"]
     .inspectorSlot {
     position: fixed;
-    inset-block: calc(var(--top-h) + var(--space-2)) var(--space-3);
+    inset-block: calc(var(--page-top-offset, var(--top-h)) + var(--space-2))
+      var(--space-3);
     inset-inline-end: var(--space-3);
     inline-size: min(340px, calc(100vw - 24px));
     z-index: 45;

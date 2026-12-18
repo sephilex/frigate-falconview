@@ -20,7 +20,11 @@ import { useTranslation } from "react-i18next";
 import { reviewThumbnailUrl } from "@/api/media";
 import type { Recording } from "@/kernel/types/recording";
 import { useUiStore } from "@/state/uiStore";
-import { resolveCssColor, resolveCssFont } from "@/util/cssColor";
+import {
+  onCssColorEnvironmentChange,
+  resolveCssColor,
+  resolveCssFont,
+} from "@/util/cssColor";
 import { mergeRecordingIntervals } from "./playbackApi";
 import { formatTimeHms, type TimeFormatSetting } from "./timeFormat";
 import type {
@@ -171,6 +175,22 @@ export function TimelineCanvas({
     },
     [clockTime, labelGutterWidth, pxPerSec, viewStart],
   );
+
+  // Canvas text does not reflow when a web font arrives and canvas colors do
+  // not follow a contrast change, so both bump a counter that forces a redraw.
+  const [paintEpoch, setPaintEpoch] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const repaint = () => {
+      if (alive) setPaintEpoch((n) => n + 1);
+    };
+    void document.fonts?.ready.then(repaint);
+    const offEnv = onCssColorEnvironmentChange(repaint);
+    return () => {
+      alive = false;
+      offEnv();
+    };
+  }, []);
 
   // Render canvas tracks
   useEffect(() => {
@@ -389,6 +409,7 @@ export function TimelineCanvas({
     layers.motion,
     motionPoints,
     motionSearchMarks,
+    paintEpoch,
     plotWidth,
     pxPerSec,
     recordingsByCamera,

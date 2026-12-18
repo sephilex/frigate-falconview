@@ -7,7 +7,7 @@
  *  - Semantic & Object Triggers
  */
 import { Plus, Trash2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getApiBase } from "@/api/baseUrl";
 import { useAuth } from "@/auth/useAuth";
@@ -69,6 +69,14 @@ function nextShapeId(prefix: string, existingKeys: readonly string[]): string {
   return `${prefix}_${idx}`;
 }
 
+/** Arrow key to unit direction for keyboard vertex nudging. */
+const VERTEX_KEY_DELTAS: Partial<Record<string, [number, number]>> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+
 /** Pointer travel (CSS px) before a vertex press becomes a drag. */
 const DRAG_THRESHOLD_PX = 3;
 /** Tallest the drawing stage may get before its width shrinks to fit. */
@@ -106,6 +114,7 @@ export function CanvasSection() {
   const [tab, setTab] = useState<CanvasTab>("zones");
   const [activeKey, setActiveKey] = useState<string>("");
   const [selectedVertex, setSelectedVertex] = useState<number>(0);
+  const vertexHintId = useId();
   const [loadedAspect, setLoadedAspect] = useState<{
     cam: string;
     ratio: number;
@@ -259,45 +268,42 @@ export function CanvasSection() {
     commitPoints(next);
   };
 
-  const nudgeVertex = (dx: number, dy: number) => {
+  // A vertex moves on two axes, which a single-value slider cannot report,
+  // so keyboard moves are announced through a polite live region instead.
+  const [vertexAnnouncement, setVertexAnnouncement] = useState("");
+
+  const nudgeVertex = (idx: number, dx: number, dy: number) => {
     if (coordsReadOnly) return;
-    const pt = activePoints[selectedVertex];
+    const pt = activePoints[idx];
     if (!pt) return;
-    const next = activePoints.map((item, idx) =>
-      idx === selectedVertex
-        ? ([
-            Number(Math.min(1, Math.max(0, item[0] + dx)).toFixed(3)),
-            Number(Math.min(1, Math.max(0, item[1] + dy)).toFixed(3)),
-          ] as CanvasPoint)
-        : item,
+    const moved: CanvasPoint = [
+      Number(Math.min(1, Math.max(0, pt[0] + dx)).toFixed(3)),
+      Number(Math.min(1, Math.max(0, pt[1] + dy)).toFixed(3)),
+    ];
+    commitPoints(activePoints.map((item, i) => (i === idx ? moved : item)));
+    setVertexAnnouncement(
+      t("canvas.vertexMoved", {
+        index: idx + 1,
+        x: Math.round(moved[0] * 100),
+        y: Math.round(moved[1] * 100),
+      }),
     );
-    commitPoints(next);
   };
 
   const handleVertexKeyDown = (e: React.KeyboardEvent, idx: number) => {
     if (coordsReadOnly) return;
     const step = e.shiftKey ? 0.02 : 0.005;
-    if (e.key === "ArrowLeft") {
+    const delta = VERTEX_KEY_DELTAS[e.key];
+    if (delta) {
       e.preventDefault();
       setSelectedVertex(idx);
-      nudgeVertex(-step, 0);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      setSelectedVertex(idx);
-      nudgeVertex(step, 0);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setSelectedVertex(idx);
-      nudgeVertex(0, -step);
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setSelectedVertex(idx);
-      nudgeVertex(0, step);
+      nudgeVertex(idx, delta[0] * step, delta[1] * step);
     } else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       const next = activePoints.filter((_, i) => i !== idx);
       setSelectedVertex(Math.max(0, idx - 1));
       commitPoints(next);
+      setVertexAnnouncement(t("canvas.vertexRemoved", { index: idx + 1 }));
     }
   };
 
@@ -463,20 +469,25 @@ export function CanvasSection() {
                   />
                 ) : null}
               </svg>
-              <div className={styles.canvasOverlay}>
+              <div
+                className={styles.canvasOverlay}
+                role="group"
+                aria-label={t("canvas.vertices")}
+              >
                 {displayPoints.map(([x, y], idx) => (
                   <button
                     key={idx}
                     type="button"
-                    role="slider"
                     data-selected={idx === selectedVertex ? "true" : undefined}
                     data-testid={`canvas-vertex-${idx}`}
                     className={styles.canvasVertex}
-                    aria-label={`${t("canvas.vertices")} #${idx + 1}`}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={Math.round(x * 100)}
-                    aria-valuetext={`${Math.round(x * 100)}%, ${Math.round(y * 100)}%`}
+                    aria-roledescription={t("canvas.vertexRole")}
+                    aria-label={t("canvas.vertexLabel", {
+                      index: idx + 1,
+                      x: Math.round(x * 100),
+                      y: Math.round(y * 100),
+                    })}
+                    aria-describedby={coordsReadOnly ? undefined : vertexHintId}
                     style={{
                       left: `${x * 100}%`,
                       top: `${y * 100}%`,
@@ -577,7 +588,12 @@ export function CanvasSection() {
                 ))}
               </div>
             </div>
-            <p className={styles.metaText}>{t("canvas.clickHint")}</p>
+            <p id={vertexHintId} className={styles.metaText}>
+              {t("canvas.clickHint")}
+            </p>
+            <span className="sr" role="status" aria-live="polite">
+              {vertexAnnouncement}
+            </span>
           </div>
 
           <div className={styles.card}>

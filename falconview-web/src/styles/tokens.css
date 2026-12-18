@@ -308,7 +308,8 @@
   --ctl-h-lg: 40px;
   --nav-w: 208px;
   --top-h: 64px;
-  --page-avail-h: calc(100dvh - var(--top-h));
+  /* AppShell writes --page-top-offset on this element (shell/chrome.ts). */
+  --page-avail-h: calc(100dvh - var(--page-top-offset, var(--top-h)));
 }
 
 @media (pointer: coarse) {

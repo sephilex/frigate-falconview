@@ -12,7 +12,6 @@
 }
 
 .column {
-  --page-avail-h: calc(100dvh - var(--page-top-offset, var(--top-h)));
   display: flex;
   flex-direction: column;
   min-inline-size: 0;

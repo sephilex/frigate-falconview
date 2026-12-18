@@ -21,6 +21,7 @@ import { REPLAY_CAMERA_PREFIX } from "@/auth/types";
 import { useAuth } from "@/auth/useAuth";
 import { useToast } from "@/components/toastContext";
 import type { Recording } from "@/kernel/types/recording";
+import { onShellChromeChange } from "@/shell/chrome";
 import { isEditableTarget } from "@/shell/palette";
 import { useTopbarSlot } from "@/shell/topbarSlot";
 import { useUiStore } from "@/state/uiStore";
@@ -265,7 +266,8 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
   // Measure the wall for packWall(). The available height is the single
   // source of truth for both the column choice (JS) and the width clamp (CSS,
   // via --wall-avail-h): viewport below the wall minus the dock's real height,
-  // so banners, a wrapped top bar and split timeline tracks are all counted.
+  // so banners, a wrapped top bar and split timeline tracks are all counted
+  // (shell chrome changes are announced by AppShell, see shell/chrome.ts).
   const [boxSize, setBoxSize] = useState({ width: 960, height: 540 });
   useEffect(() => {
     const el = wallGridWrapRef.current;
@@ -290,14 +292,18 @@ export function LiveWallView({ soloCamera = null }: LiveWallViewProps) {
     };
     measure();
     window.addEventListener("resize", measure);
-    if (typeof ResizeObserver === "undefined") {
-      return () => window.removeEventListener("resize", measure);
-    }
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    if (dockWrapRef.current) observer.observe(dockWrapRef.current);
+    // A banner appearing or the top bar wrapping moves the wall down without
+    // resizing it, so the shell chrome change has to trigger a remeasure too.
+    const offChrome = onShellChromeChange(measure);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(measure);
+    observer?.observe(el);
+    if (dockWrapRef.current) observer?.observe(dockWrapRef.current);
     return () => {
-      observer.disconnect();
+      observer?.disconnect();
+      offChrome();
       window.removeEventListener("resize", measure);
     };
   }, [fullscreen, inspectorOpen, mode]);

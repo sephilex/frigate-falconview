@@ -54,7 +54,7 @@
       "profiles": "场景",
       "users": "用户安全",
       "network": "集成网络",
-      "advanced": "高级维护",
+      "advanced": "高级与维护",
       "yaml": "YAML"
     }
   },
@@ -80,7 +80,6 @@
   "theme": {
     "legend": "外观",
     "system": "跟随系统",
-    "systemResolved": "跟随系统（当前为{{scheme}}）",
     "currentScheme": "当前：{{scheme}}",
     "light": "浅色",
     "dark": "深色",
@@ -173,7 +172,8 @@
       "reconnect": "立即重连"
     },
     "restart": {
-      "count_other": "{{count}} 项修改等待重启：",
+      "count_one": "{{count, number}} 项修改等待重启：",
+      "count_other": "{{count, number}} 项修改等待重启：",
       "more": " 等",
       "alsoExternal": "配置文件也在 FalconView 之外被修改过。",
       "external": "配置文件在 FalconView 之外被修改，重启后生效。",
@@ -184,7 +184,8 @@
       "by": "{{user}} 修改",
       "externalDetail": "启动后配置文件在 FalconView 之外被修改，当前运行的配置还没有包含这次修改。",
       "confirmTitle": "现在重启 FalconView？",
-      "confirmBody_other": "重启期间，全部 {{count}} 路摄像头的直播、录像与检测都会中断，恢复后自动重新连接。",
+      "confirmBody_one": "重启期间，{{count, number}} 路摄像头的直播、录像与检测都会中断，恢复后自动重新连接。",
+      "confirmBody_other": "重启期间，全部 {{count, number}} 路摄像头的直播、录像与检测都会中断，恢复后自动重新连接。",
       "restarting": "重启中",
       "started": "正在重启，页面会自动重新连接。",
       "failed": "没有发起重启，请重试。"

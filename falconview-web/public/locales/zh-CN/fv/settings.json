@@ -7,7 +7,7 @@
     "restart": "需重启",
     "sectionSummaryImmediate": "本区更改保存后均即时生效",
     "sectionSummaryReconnect": "本区包含触发摄像头短暂重连的项目",
-    "sectionSummaryRestart": "含 {{count}} 项需重启"
+    "sectionSummaryRestart": "含 {{count, number}} 项需重启"
   },
   "inheritance": {
     "inherited": "继承全局",
@@ -18,7 +18,7 @@
     "modified": "已修改"
   },
   "saveBar": {
-    "pendingCount": "{{count}} 项未保存更改",
+    "pendingCount": "{{count, number}} 项未保存更改",
     "reconnectCameras": "受影响摄像头（短暂重连）：{{cameras}}",
     "reconnectAllCameras": "全部摄像头将短暂重连",
     "viewDiff": "查看差异",
@@ -160,6 +160,10 @@
     "deletePolygon": "删除",
     "clickHint": "点击画面添加归一化顶点 (0-1)，拖动顶点调整位置，或选中顶点后使用方向键微调（按住 Shift 步长更大）及下方 X/Y 坐标输入。",
     "vertices": "顶点列表",
+    "vertexRole": "可移动顶点",
+    "vertexLabel": "顶点 #{{index}}，位于 {{x}}%，{{y}}%",
+    "vertexMoved": "顶点 #{{index}} 已移动到 {{x}}%，{{y}}%",
+    "vertexRemoved": "已删除顶点 #{{index}}",
     "nudgeHint": "当前选中第 #{{index}} 个顶点：方向键微调 0.005（Shift 为 0.02），Delete 删除顶点。",
     "pixelCoordsReadOnly": "当前遮罩/区域使用旧版像素坐标，在未配置检测分辨率前为只读状态，避免保存时被截断；请使用“原始 YAML”编辑。",
     "pixelCoordsNormalizedHint": "已按检测分辨率 {{width}}x{{height}} 自动换算为归一化坐标，保存后将写入归一化格式。",
@@ -257,7 +261,7 @@
     "providerBaseUrl": "接口地址 Base URL（可选）",
     "providerApiKey": "API 密钥（保持 ******** 则不修改）",
     "probeProviderBtn": "测试模型连通性",
-    "probeOk": "探测成功，可用模型共 {{count}} 个。",
+    "probeOk": "探测成功，可用模型共 {{count, number}} 个。",
     "probeFail": "GenAI 连通性探测失败"
   },
   "profiles": {
@@ -273,7 +277,7 @@
     "createFriendlyPlaceholder": "例如：夜间模式",
     "createBtn": "创建场景模式",
     "deleteBtn": "删除模式",
-    "camerasUsing": "含此模式覆盖的摄像头数：{{count}}",
+    "camerasUsing": "含此模式覆盖的摄像头数：{{count, number}}",
     "switchedToast": "场景模式已即时生效",
     "switchFailed": "切换场景模式失败"
   },
@@ -319,8 +323,8 @@
     "deleteRuntimeStream": "从运行时移除",
     "streamAddFailed": "应用运行时流失败",
     "streamRemoveFailed": "移除运行时流失败",
-    "producers": "推流源：{{count}}",
-    "consumers": "拉流端：{{count}}",
+    "producers": "推流源：{{count, number}}",
+    "consumers": "拉流端：{{count, number}}",
     "mqttHeading": "MQTT 代理与摄像头消息",
     "birdseyeHeading": "Birdseye 全景合成",
     "networkingHeading": "网络端口与 IPv6",

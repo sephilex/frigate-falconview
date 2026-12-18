@@ -4,7 +4,7 @@
     "updatedAgo": "Updated {{minutes}} min ago",
     "updatedJustNow": "Updated just now",
     "sampleWindow": "Live snapshot",
-    "historyWindow": "Last {{count}} samples",
+    "historyWindow": "Last {{count, number}} samples",
     "stale": "Telemetry is stale",
     "unavailableTitle": "Telemetry endpoint unavailable",
     "unavailableBody": "This server version does not provide FalconView telemetry ({{endpoint}}). Only verified upstream metrics are shown.",
@@ -27,9 +27,9 @@
   },
   "health": {
     "heading": "System health",
-    "anomalies": "Needs attention ({{count}})",
+    "anomalies": "Needs attention ({{count, number}})",
     "allGood": "All monitored checks look healthy",
-    "showHealthy": "Show healthy checks ({{count}})",
+    "showHealthy": "Show healthy checks ({{count, number}})",
     "hideHealthy": "Hide healthy checks",
     "openSection": "Inspect",
     "items": {
@@ -41,7 +41,7 @@
       },
       "detectors": {
         "name": "Object detectors",
-        "ok": "{{count}} detector(s) running at {{ms}} ms avg",
+        "ok": "{{count, number}} detector(s) running at {{ms}} ms avg",
         "slow": "Detector latency elevated ({{ms}} ms avg)",
         "none": "No detector telemetry reported"
       },

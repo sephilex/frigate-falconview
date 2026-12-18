@@ -44,6 +44,47 @@ const GENAI_PROVIDERS = [
   { value: "llamacpp", label: "llama.cpp" },
 ];
 
+/**
+ * Config paths of every field the section renders, in one place so the
+ * SectionEffectSummary count cannot drift from the form. "genai" covers the
+ * per-provider fields keyed under it.
+ */
+const GLOBAL_FIELDS = {
+  semanticEnabled: "semantic_search.enabled",
+  semanticModel: "semantic_search.model",
+  semanticModelSize: "semantic_search.model_size",
+  semanticDevice: "semantic_search.device",
+  semanticIdleUnload: "semantic_search.text_model_idle_unload",
+  faceEnabled: "face_recognition.enabled",
+  faceModelSize: "face_recognition.model_size",
+  faceThreshold: "face_recognition.recognition_threshold",
+  faceUnknownScore: "face_recognition.unknown_score",
+  lprEnabled: "lpr.enabled",
+  lprModelSize: "lpr.model_size",
+  lprThreshold: "lpr.recognition_threshold",
+  lprEnhancement: "lpr.enhancement",
+  audioEnabled: "audio.enabled",
+  audioListen: "audio.listen",
+  transcriptionEnabled: "audio_transcription.enabled",
+  transcriptionLanguage: "audio_transcription.language",
+  transcriptionModelSize: "audio_transcription.model_size",
+  genai: "genai",
+  birdClassification: "classification.bird.enabled",
+} as const;
+
+/** Per-camera overrides shown when a camera scope is selected. */
+function cameraAiFields(camera: string) {
+  return {
+    faceEnabled: `cameras.${camera}.face_recognition.enabled`,
+    faceMinArea: `cameras.${camera}.face_recognition.min_area`,
+    lprEnabled: `cameras.${camera}.lpr.enabled`,
+    lprEnhancement: `cameras.${camera}.lpr.enhancement`,
+    audioEnabled: `cameras.${camera}.audio.enabled`,
+    audioListen: `cameras.${camera}.audio.listen`,
+    transcriptionEnabled: `cameras.${camera}.audio_transcription.enabled`,
+  } as const;
+}
+
 export function AiSection() {
   const { t } = useTranslation(["fv/settings"]);
   const { cameraLabel } = useAuth();
@@ -63,38 +104,9 @@ export function AiSection() {
   const genaiMap =
     getValue<Record<string, GenAiProviderConfig>>("genai", {}) ?? {};
 
-  const sectionPaths = isCam
-    ? [
-        `cameras.${scope}.face_recognition.enabled`,
-        `cameras.${scope}.face_recognition.min_area`,
-        `cameras.${scope}.lpr.enabled`,
-        `cameras.${scope}.lpr.enhancement`,
-        `cameras.${scope}.audio.enabled`,
-        `cameras.${scope}.audio.listen`,
-        `cameras.${scope}.audio_transcription.enabled`,
-      ]
-    : [
-        "semantic_search.enabled",
-        "semantic_search.model",
-        "semantic_search.model_size",
-        "semantic_search.device",
-        "semantic_search.text_model_idle_unload",
-        "face_recognition.enabled",
-        "face_recognition.model_size",
-        "face_recognition.recognition_threshold",
-        "face_recognition.unknown_score",
-        "lpr.enabled",
-        "lpr.model_size",
-        "lpr.recognition_threshold",
-        "lpr.enhancement",
-        "audio.enabled",
-        "audio.listen",
-        "audio_transcription.enabled",
-        "audio_transcription.language",
-        "audio_transcription.model_size",
-        "genai",
-        "classification.bird.enabled",
-      ];
+  // The summary counts exactly the fields this section renders.
+  const cameraFields = cameraAiFields(scope);
+  const sectionPaths = Object.values(isCam ? cameraFields : GLOBAL_FIELDS);
 
   const triggerReindex = async () => {
     if (reindexing) return;
@@ -177,28 +189,28 @@ export function AiSection() {
             </button>
           </div>
           <ConfigSwitchField
-            path="semantic_search.enabled"
+            path={GLOBAL_FIELDS.semanticEnabled}
             label={t("ai.fields.semanticEnabled")}
           />
           <ConfigSelectField
-            path="semantic_search.model"
+            path={GLOBAL_FIELDS.semanticModel}
             label={t("ai.fields.semanticModel")}
             options={SEMANTIC_MODELS}
             fallback="jinav1"
           />
           <ConfigSelectField
-            path="semantic_search.model_size"
+            path={GLOBAL_FIELDS.semanticModelSize}
             label={t("ai.fields.semanticModelSize")}
             options={MODEL_SIZES}
             fallback="small"
           />
           <ConfigTextField
-            path="semantic_search.device"
+            path={GLOBAL_FIELDS.semanticDevice}
             label={t("ai.fields.semanticDevice")}
             placeholder="CPU / GPU"
           />
           <ConfigNumberField
-            path="semantic_search.text_model_idle_unload"
+            path={GLOBAL_FIELDS.semanticIdleUnload}
             label={t("ai.fields.textIdleUnload")}
             min={0}
             fallback={0}
@@ -211,12 +223,12 @@ export function AiSection() {
         {isCam ? (
           <>
             <ConfigSwitchField
-              path={`cameras.${scope}.face_recognition.enabled`}
+              path={cameraFields.faceEnabled}
               globalPath="face_recognition.enabled"
               label={t("ai.fields.faceEnabled")}
             />
             <ConfigNumberField
-              path={`cameras.${scope}.face_recognition.min_area`}
+              path={cameraFields.faceMinArea}
               globalPath="face_recognition.min_area"
               label={t("ai.fields.faceMinArea")}
               min={0}
@@ -226,17 +238,17 @@ export function AiSection() {
         ) : (
           <>
             <ConfigSwitchField
-              path="face_recognition.enabled"
+              path={GLOBAL_FIELDS.faceEnabled}
               label={t("ai.fields.faceEnabled")}
             />
             <ConfigSelectField
-              path="face_recognition.model_size"
+              path={GLOBAL_FIELDS.faceModelSize}
               label={t("ai.fields.faceModelSize")}
               options={MODEL_SIZES}
               fallback="small"
             />
             <ConfigNumberField
-              path="face_recognition.recognition_threshold"
+              path={GLOBAL_FIELDS.faceThreshold}
               label={t("ai.fields.faceThreshold")}
               step="0.01"
               min={0}
@@ -244,7 +256,7 @@ export function AiSection() {
               fallback={0.9}
             />
             <ConfigNumberField
-              path="face_recognition.unknown_score"
+              path={GLOBAL_FIELDS.faceUnknownScore}
               label={t("ai.fields.faceUnknownScore")}
               step="0.01"
               min={0}
@@ -260,12 +272,12 @@ export function AiSection() {
         {isCam ? (
           <>
             <ConfigSwitchField
-              path={`cameras.${scope}.lpr.enabled`}
+              path={cameraFields.lprEnabled}
               globalPath="lpr.enabled"
               label={t("ai.fields.lprEnabled")}
             />
             <ConfigNumberField
-              path={`cameras.${scope}.lpr.enhancement`}
+              path={cameraFields.lprEnhancement}
               globalPath="lpr.enhancement"
               label={t("ai.fields.lprEnhancement")}
               min={0}
@@ -276,17 +288,17 @@ export function AiSection() {
         ) : (
           <>
             <ConfigSwitchField
-              path="lpr.enabled"
+              path={GLOBAL_FIELDS.lprEnabled}
               label={t("ai.fields.lprEnabled")}
             />
             <ConfigSelectField
-              path="lpr.model_size"
+              path={GLOBAL_FIELDS.lprModelSize}
               label={t("ai.fields.lprModelSize")}
               options={MODEL_SIZES}
               fallback="small"
             />
             <ConfigNumberField
-              path="lpr.recognition_threshold"
+              path={GLOBAL_FIELDS.lprThreshold}
               label={t("ai.fields.lprThreshold")}
               step="0.01"
               min={0}
@@ -294,7 +306,7 @@ export function AiSection() {
               fallback={0.9}
             />
             <ConfigNumberField
-              path="lpr.enhancement"
+              path={GLOBAL_FIELDS.lprEnhancement}
               label={t("ai.fields.lprEnhancement")}
               min={0}
               max={10}
@@ -309,17 +321,17 @@ export function AiSection() {
         {isCam ? (
           <>
             <ConfigSwitchField
-              path={`cameras.${scope}.audio.enabled`}
+              path={cameraFields.audioEnabled}
               globalPath="audio.enabled"
               label={t("ai.fields.audioEnabled")}
             />
             <ConfigTagsField
-              path={`cameras.${scope}.audio.listen`}
+              path={cameraFields.audioListen}
               globalPath="audio.listen"
               label={t("ai.fields.audioListen")}
             />
             <ConfigSwitchField
-              path={`cameras.${scope}.audio_transcription.enabled`}
+              path={cameraFields.transcriptionEnabled}
               globalPath="audio_transcription.enabled"
               label={t("ai.fields.audioTranscribeEnabled")}
             />
@@ -327,24 +339,24 @@ export function AiSection() {
         ) : (
           <>
             <ConfigSwitchField
-              path="audio.enabled"
+              path={GLOBAL_FIELDS.audioEnabled}
               label={t("ai.fields.audioEnabled")}
             />
             <ConfigTagsField
-              path="audio.listen"
+              path={GLOBAL_FIELDS.audioListen}
               label={t("ai.fields.audioListen")}
             />
             <ConfigSwitchField
-              path="audio_transcription.enabled"
+              path={GLOBAL_FIELDS.transcriptionEnabled}
               label={t("ai.fields.audioTranscribeEnabled")}
             />
             <ConfigTextField
-              path="audio_transcription.language"
+              path={GLOBAL_FIELDS.transcriptionLanguage}
               label={t("ai.fields.audioTranscribeLang")}
               placeholder="en"
             />
             <ConfigSelectField
-              path="audio_transcription.model_size"
+              path={GLOBAL_FIELDS.transcriptionModelSize}
               label={t("ai.fields.audioTranscribeSize")}
               options={MODEL_SIZES}
               fallback="small"
@@ -359,7 +371,7 @@ export function AiSection() {
             <div className={styles.cardHeader}>
               <div>
                 <h3>{t("ai.cards.genai")}</h3>
-                <EffectBadge path="genai" />
+                <EffectBadge path={GLOBAL_FIELDS.genai} />
               </div>
               <div className={styles.btnGroup}>
                 <input
@@ -454,7 +466,7 @@ export function AiSection() {
               </Link>
             </div>
             <ConfigSwitchField
-              path="classification.bird.enabled"
+              path={GLOBAL_FIELDS.birdClassification}
               label={t("ai.fields.birdClassify")}
             />
           </section>

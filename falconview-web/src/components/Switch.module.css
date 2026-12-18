@@ -34,6 +34,13 @@
   flex: none;
 }
 
+/* Touch: a 44px tall hit area around the unchanged track. */
+@media (pointer: coarse) {
+  .switch {
+    min-block-size: var(--ctl-h);
+  }
+}
+
 .switch:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

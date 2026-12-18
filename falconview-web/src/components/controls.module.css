@@ -193,4 +193,13 @@
   .segment:has(.segmentInput:checked) {
     outline: 2px solid Highlight;
   }
+
+  /* The chevron is a background image, which forced colors removes. */
+  .select,
+  .selectField {
+    appearance: auto;
+    -webkit-appearance: auto;
+    background-image: none;
+    padding-inline-end: var(--space-3);
+  }
 }

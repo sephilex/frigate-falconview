@@ -80,7 +80,6 @@
   "theme": {
     "legend": "Appearance",
     "system": "Match system",
-    "systemResolved": "Match system (currently {{scheme}})",
     "currentScheme": "Current: {{scheme}}",
     "light": "Light",
     "dark": "Dark",
@@ -173,8 +172,8 @@
       "reconnect": "Reconnect now"
     },
     "restart": {
-      "count_one": "{{count}} change waits for a restart:",
-      "count_other": "{{count}} changes wait for a restart:",
+      "count_one": "{{count, number}} change waits for a restart:",
+      "count_other": "{{count, number}} changes wait for a restart:",
       "more": " and more",
       "alsoExternal": "The config file was also edited outside FalconView.",
       "external": "The config file was edited outside FalconView. Restart to apply it.",
@@ -185,8 +184,8 @@
       "by": "by {{user}}",
       "externalDetail": "The config file changed outside FalconView since startup. The running configuration does not include that edit yet.",
       "confirmTitle": "Restart FalconView now?",
-      "confirmBody_one": "Live view, recording and detection of {{count}} camera stop during the restart and reconnect by themselves afterwards.",
-      "confirmBody_other": "Live view, recording and detection of all {{count}} cameras stop during the restart and reconnect by themselves afterwards.",
+      "confirmBody_one": "Live view, recording and detection of {{count, number}} camera stop during the restart and reconnect by themselves afterwards.",
+      "confirmBody_other": "Live view, recording and detection of all {{count, number}} cameras stop during the restart and reconnect by themselves afterwards.",
       "restarting": "Restarting",
       "started": "Restarting. The page reconnects by itself.",
       "failed": "The restart could not be started. Try again."

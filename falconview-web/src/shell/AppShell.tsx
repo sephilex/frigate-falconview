@@ -7,6 +7,11 @@ import { useCallback, useEffect, useState } from "react";
 import { Outlet } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import styles from "./AppShell.module.css";
+import {
+  applyShellChrome,
+  clearShellChrome,
+  SHELL_CHROME_EVENT,
+} from "./chrome";
 import { CommandPalette } from "./CommandPalette";
 import { GlobalBanners } from "./GlobalBanners";
 import { usePaletteShortcut } from "./palette";
@@ -16,35 +21,54 @@ import { TopbarSlotContext } from "./topbarSlot";
 
 export const MAIN_ID = "fv-main";
 
+/** Matches the Sidebar.module.css breakpoint where the nav becomes a bar. */
+const MOBILE_NAV_QUERY = "(max-width: 639.98px)";
+
 export function AppShell() {
   const { t } = useTranslation();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [toolsEl, setToolsEl] = useState<HTMLDivElement | null>(null);
-  const [columnEl, setColumnEl] = useState<HTMLDivElement | null>(null);
+  const [navEl, setNavEl] = useState<HTMLElement | null>(null);
   const [bannersEl, setBannersEl] = useState<HTMLDivElement | null>(null);
   const [topbarEl, setTopbarEl] = useState<HTMLElement | null>(null);
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   usePaletteShortcut(openPalette);
 
   useEffect(() => {
-    if (!columnEl) return;
-    const updateOffset = () => {
+    const root = document.documentElement;
+    const mobile = window.matchMedia?.(MOBILE_NAV_QUERY);
+    const update = () => {
+      // Below 640px the nav is a sticky bar above the column, so the top
+      // bar sticks under it and the page loses its height too.
+      let navH = 0;
+      if (navEl && mobile?.matches) {
+        const style = getComputedStyle(navEl);
+        navH =
+          navEl.getBoundingClientRect().height +
+          (parseFloat(style.marginBlockStart) || 0) +
+          (parseFloat(style.marginBlockEnd) || 0);
+      }
       const bannersH = bannersEl?.getBoundingClientRect().height ?? 0;
       const topbarH = topbarEl?.getBoundingClientRect().height ?? 0;
-      const totalHeight = Math.round(bannersH + topbarH);
-      if (totalHeight > 0) {
-        columnEl.style.setProperty("--page-top-offset", `${totalHeight}px`);
-      } else {
-        columnEl.style.removeProperty("--page-top-offset");
-      }
+      const changed = applyShellChrome(root, {
+        navH,
+        topOffset: navH + bannersH + topbarH,
+      });
+      if (changed) window.dispatchEvent(new Event(SHELL_CHROME_EVENT));
     };
-    updateOffset();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(updateOffset);
-    if (bannersEl) observer.observe(bannersEl);
-    if (topbarEl) observer.observe(topbarEl);
-    return () => observer.disconnect();
-  }, [columnEl, bannersEl, topbarEl]);
+    update();
+    mobile?.addEventListener?.("change", update);
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    for (const el of [navEl, bannersEl, topbarEl]) {
+      if (el) observer?.observe(el);
+    }
+    return () => {
+      observer?.disconnect();
+      mobile?.removeEventListener?.("change", update);
+      clearShellChrome(root);
+    };
+  }, [navEl, bannersEl, topbarEl]);
 
   return (
     <div className={styles.shell}>
@@ -59,8 +83,8 @@ export function AppShell() {
       >
         {t("shell.skipToContent")}
       </a>
-      <Sidebar />
-      <div ref={setColumnEl} className={styles.column}>
+      <Sidebar navRef={setNavEl} />
+      <div className={styles.column}>
         <div ref={setBannersEl}>
           <GlobalBanners />
         </div>

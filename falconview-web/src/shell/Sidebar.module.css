@@ -152,7 +152,8 @@
   .sidebar,
   .sidebar[data-collapsed="true"] {
     position: sticky;
-    inset-block-start: 0;
+    /* Keeps its margin when stuck; AppShell counts it into --mobile-nav-h. */
+    inset-block-start: var(--space-2);
     flex-direction: row;
     align-items: center;
     gap: var(--space-1);
@@ -163,13 +164,17 @@
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
+    border-radius: var(--radius-full);
+  }
+
+  /* Fade the trailing edge only while more items are scrolled out of view. */
+  .sidebar[data-overflow-end="true"] {
     -webkit-mask-image: linear-gradient(
       to right,
       #000 calc(100% - 20px),
       transparent
     );
     mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
-    border-radius: var(--radius-full);
   }
 
   .sidebar::-webkit-scrollbar {

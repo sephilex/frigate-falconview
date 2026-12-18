@@ -41,6 +41,19 @@ export function OrganizeCamerasDialog({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const rowMoveRef = useRef<Record<string, HTMLButtonElement | null>>({});
+  // Keys to try, in order, once the reordered rows commit: a button that the
+  // move just disabled (top of the list) cannot take focus, which would drop
+  // keyboard focus to <body>.
+  const pendingFocusRef = useRef<string[] | null>(null);
+  useEffect(() => {
+    const keys = pendingFocusRef.current;
+    if (!keys) return;
+    pendingFocusRef.current = null;
+    const target = keys
+      .map((key) => rowMoveRef.current[key])
+      .find((el) => el && !el.disabled);
+    target?.focus();
+  }, [order]);
 
   const initialSnapshot = useMemo(() => {
     const initialNames: Record<string, string> = {};
@@ -83,9 +96,7 @@ export function OrganizeCamerasDialog({
     [next[index], next[nextIndex]] = [next[nextIndex], next[index]];
     setOrder(next);
     setErrorMsg(null);
-    queueMicrotask(() => {
-      rowMoveRef.current[`${cameraId}:${delta}`]?.focus();
-    });
+    pendingFocusRef.current = [`${cameraId}:${delta}`, `${cameraId}:${-delta}`];
   };
 
   const moveToTop = (cameraId: string) => {
@@ -98,9 +109,8 @@ export function OrganizeCamerasDialog({
     ];
     setOrder(next);
     setErrorMsg(null);
-    queueMicrotask(() => {
-      rowMoveRef.current[`${cameraId}:top`]?.focus();
-    });
+    // The row is now first, so its "top" and "up" buttons are disabled.
+    pendingFocusRef.current = [`${cameraId}:1`];
   };
 
   const handleSave = async () => {

@@ -5,7 +5,7 @@
     "statusFilterLabel": "Delivery status",
     "statusAll": "All statuses",
     "quickMute": "Quick mute",
-    "quickMuteActive": "Quick mute active ({{count}})"
+    "quickMuteActive": "Quick mute active ({{count, number}})"
   },
   "lead": {
     "channels": "Add, enable, disable, or test channels. Changes apply immediately without restarting.",
@@ -104,13 +104,13 @@
     "deleteAria": "Delete {{name}}",
     "deleteTitle": "Delete channel \"{{name}}\"?",
     "deleteBody": "This channel will be permanently removed.",
-    "deleteBodyWithRules_one": "{{count}} rule currently uses this channel and will no longer send to it. This cannot be undone.",
-    "deleteBodyWithRules_other": "{{count}} rules currently use this channel and will no longer send to it. This cannot be undone.",
+    "deleteBodyWithRules_one": "{{count, number}} rule currently uses this channel and will no longer send to it. This cannot be undone.",
+    "deleteBodyWithRules_other": "{{count, number}} rules currently use this channel and will no longer send to it. This cannot be undone.",
     "deleteConfirm": "Delete channel",
     "deleting": "Deleting",
     "deletedToast": "Channel deleted",
-    "deletedWithRulesToast_one": "Channel deleted ({{count}} rule updated)",
-    "deletedWithRulesToast_other": "Channel deleted ({{count}} rules updated)",
+    "deletedWithRulesToast_one": "Channel deleted ({{count, number}} rule updated)",
+    "deletedWithRulesToast_other": "Channel deleted ({{count, number}} rules updated)",
     "deleteFailed": "Could not delete channel: {{reason}}",
     "summary": {
       "url": "Endpoint: {{url}}",

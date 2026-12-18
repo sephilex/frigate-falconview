@@ -89,10 +89,6 @@ export function ReviewWorkspace() {
   const { allowedCameras, canAccessCamera, cameraLabel, isAdmin, config } =
     useAuth();
   const objectLabel = useObjectLabel();
-  const numberFormat = useMemo(
-    () => new Intl.NumberFormat(i18n.language),
-    [i18n.language],
-  );
   const extConfig = config as ExtendedShellConfig | undefined;
   const timeZone = extConfig?.ui?.timezone;
   const timeFormat = extConfig?.ui?.time_format;
@@ -639,15 +635,13 @@ export function ReviewWorkspace() {
           {
             value: "alert",
             label: t("fv/events:review.severity.alertCount", {
-              count: numberFormat.format(alertUnreadCount) as unknown as number,
+              count: alertUnreadCount,
             }),
           },
           {
             value: "detection",
             label: t("fv/events:review.severity.detectionCount", {
-              count: numberFormat.format(
-                detectionUnreadCount,
-              ) as unknown as number,
+              count: detectionUnreadCount,
             }),
           },
         ]}

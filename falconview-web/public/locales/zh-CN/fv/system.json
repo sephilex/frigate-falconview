@@ -4,7 +4,7 @@
     "updatedAgo": "更新于 {{minutes}} 分钟前",
     "updatedJustNow": "刚刚更新",
     "sampleWindow": "实时采样",
-    "historyWindow": "最近 {{count}} 次采样",
+    "historyWindow": "最近 {{count, number}} 次采样",
     "stale": "数据已过期",
     "unavailableTitle": "遥测接口暂未就绪",
     "unavailableBody": "当前后端版本未提供 FalconView 扩展遥测接口（{{endpoint}}），仅展示已获取的真实上游指标。",
@@ -27,9 +27,9 @@
   },
   "health": {
     "heading": "健康总览",
-    "anomalies": "需关注项（{{count}}）",
+    "anomalies": "需关注项（{{count, number}}）",
     "allGood": "全部监控项状态正常",
-    "showHealthy": "展开正常项（{{count}}）",
+    "showHealthy": "展开正常项（{{count, number}}）",
     "hideHealthy": "收起正常项",
     "openSection": "查看详情",
     "items": {
@@ -41,7 +41,7 @@
       },
       "detectors": {
         "name": "目标检测器",
-        "ok": "{{count}} 个检测器运行正常，平均耗时 {{ms}} ms",
+        "ok": "{{count, number}} 个检测器运行正常，平均耗时 {{ms}} ms",
         "slow": "检测推理耗时偏高（平均 {{ms}} ms）",
         "none": "未上报检测器性能数据"
       },

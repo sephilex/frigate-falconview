@@ -26,6 +26,8 @@ type SwitchProps = {
   checked: boolean;
   onChange: () => void;
   disabled?: boolean;
+  /** Marks the switch as waiting for its change to apply (aria-busy). */
+  busy?: boolean;
   label?: ReactNode;
   labelPosition?: "start" | "end";
   statusText?: string;
@@ -39,6 +41,7 @@ export function Switch({
   checked,
   onChange,
   disabled = false,
+  busy = false,
   label,
   labelPosition = "start",
   statusText,
@@ -65,6 +68,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-disabled={disabled || undefined}
+      aria-busy={busy || undefined}
       aria-labelledby={hasVisibleLabel ? labelId : undefined}
       aria-label={!hasVisibleLabel ? ariaLabel : undefined}
       className={styles.switch}
