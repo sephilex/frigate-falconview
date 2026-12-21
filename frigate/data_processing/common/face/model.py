@@ -222,19 +222,31 @@ class FaceNetRecognizer(FaceRecognizer):
         self.mean_embs: dict[str, np.ndarray] = {}
         self.face_embedder: FaceNetEmbedding = FaceNetEmbedding()
         self.model_builder_queue: queue.Queue | None = None
+        self._shutdown_event = threading.Event()
 
     def clear(self) -> None:
+        self._shutdown_event.set()
         self.mean_embs = {}
 
     def run_build_task(self) -> None:
-        self.model_builder_queue = queue.Queue()
+        self._shutdown_event = threading.Event()
+        shutdown_event = self._shutdown_event
+        build_queue: queue.Queue = queue.Queue()
+        self.model_builder_queue = build_queue
 
         def build_model() -> None:
+            embedder = self.face_embedder
+            if embedder is None or shutdown_event.is_set():
+                return
+
             face_embeddings_map: dict[str, list[np.ndarray]] = {}
             idx = 0
 
             dir = FACE_DIR
             for name in os.listdir(dir):
+                if shutdown_event.is_set():
+                    return
+
                 if name == "train":
                     continue
 
@@ -245,19 +257,24 @@ class FaceNetRecognizer(FaceRecognizer):
 
                 face_embeddings_map[name] = []
                 for image in os.listdir(face_folder):
+                    if shutdown_event.is_set():
+                        return
+
                     img = cv2.imread(os.path.join(face_folder, image))
 
                     if img is None:
                         continue  # type: ignore[unreachable]
 
                     img = self.align_face(img, img.shape[1], img.shape[0])
-                    emb = self.face_embedder([img])[0].squeeze()
+                    emb = embedder([img])[0].squeeze()
                     face_embeddings_map[name].append(emb)
 
                 idx += 1
 
-            assert self.model_builder_queue is not None
-            self.model_builder_queue.put(face_embeddings_map)
+            if shutdown_event.is_set():
+                return
+
+            build_queue.put(face_embeddings_map)
 
         thread = threading.Thread(target=build_model, daemon=True)
         thread.start()
@@ -333,19 +350,31 @@ class ArcFaceRecognizer(FaceRecognizer):
         self.mean_embs: dict[str, np.ndarray] = {}
         self.face_embedder: ArcfaceEmbedding = ArcfaceEmbedding(config.face_recognition)
         self.model_builder_queue: queue.Queue | None = None
+        self._shutdown_event = threading.Event()
 
     def clear(self) -> None:
+        self._shutdown_event.set()
         self.mean_embs = {}
 
     def run_build_task(self) -> None:
-        self.model_builder_queue = queue.Queue()
+        self._shutdown_event = threading.Event()
+        shutdown_event = self._shutdown_event
+        build_queue: queue.Queue = queue.Queue()
+        self.model_builder_queue = build_queue
 
         def build_model() -> None:
+            embedder = self.face_embedder
+            if embedder is None or shutdown_event.is_set():
+                return
+
             face_embeddings_map: dict[str, list[np.ndarray]] = {}
             idx = 0
 
             dir = FACE_DIR
             for name in os.listdir(dir):
+                if shutdown_event.is_set():
+                    return
+
                 if name == "train":
                     continue
 
@@ -356,19 +385,24 @@ class ArcFaceRecognizer(FaceRecognizer):
 
                 face_embeddings_map[name] = []
                 for image in os.listdir(face_folder):
+                    if shutdown_event.is_set():
+                        return
+
                     img = cv2.imread(os.path.join(face_folder, image))
 
                     if img is None:
                         continue  # type: ignore[unreachable]
 
                     img = self.align_face(img, img.shape[1], img.shape[0])
-                    emb = self.face_embedder([img])[0].squeeze()  # type: ignore[arg-type]
+                    emb = embedder([img])[0].squeeze()  # type: ignore[arg-type]
                     face_embeddings_map[name].append(emb)
 
                 idx += 1
 
-            assert self.model_builder_queue is not None
-            self.model_builder_queue.put(face_embeddings_map)
+            if shutdown_event.is_set():
+                return
+
+            build_queue.put(face_embeddings_map)
 
         thread = threading.Thread(target=build_model, daemon=True)
         thread.start()

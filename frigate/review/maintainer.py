@@ -284,6 +284,7 @@ class ReviewSegmentMaintainer(threading.Thread):
                 CameraConfigUpdateEnum.add,
                 CameraConfigUpdateEnum.enabled,
                 CameraConfigUpdateEnum.record,
+                CameraConfigUpdateEnum.refresh,
                 CameraConfigUpdateEnum.remove,
                 CameraConfigUpdateEnum.review,
             ],
@@ -668,6 +669,14 @@ class ReviewSegmentMaintainer(threading.Thread):
 
                 if "enabled" in updated_topics:
                     for camera in updated_topics["enabled"]:
+                        self.forcibly_end_segment(camera)
+
+                if "refresh" in updated_topics:
+                    for camera in updated_topics["refresh"]:
+                        if hasattr(self.frame_manager, "close_camera_slots"):
+                            self.frame_manager.close_camera_slots(camera)
+                        else:
+                            self.frame_manager.close_prefix(f"{camera}_frame")
                         self.forcibly_end_segment(camera)
 
                 result = self.detection_subscriber.check_for_update(timeout=1)

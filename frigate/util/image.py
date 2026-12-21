@@ -1050,6 +1050,12 @@ class UntrackedSharedMemory(_mpshm.SharedMemory):
                 _mprt.unregister(self._name, "shared_memory")
 
 
+def is_camera_frame_slot(name: str, camera: str) -> bool:
+    """Return True if name is a per-frame SHM slot for camera."""
+    prefix = f"{camera}_frame"
+    return name.startswith(prefix) and name[len(prefix) :].isdigit()
+
+
 class SharedMemoryFrameManager(FrameManager):
     def __init__(self):
         self.shm_store: dict[str, UntrackedSharedMemory] = {}
@@ -1109,6 +1115,26 @@ class SharedMemoryFrameManager(FrameManager):
         if name in self.shm_store:
             self.shm_store[name].close()
             del self.shm_store[name]
+
+    def close_camera_slots(self, camera: str) -> int:
+        """Close and remove cached per-frame SHM handles for camera without unlinking.
+
+        Returns the number of cached entries closed.
+        """
+        names = [
+            name for name in list(self.shm_store) if is_camera_frame_slot(name, camera)
+        ]
+        closed = 0
+        for name in names:
+            shm = self.shm_store.pop(name, None)
+            if shm is None:
+                continue
+            try:
+                shm.close()
+            except (OSError, BufferError, ValueError) as exc:
+                logger.debug("Could not close SHM %s: %s", name, exc)
+            closed += 1
+        return closed
 
     def close_prefix(self, prefix: str) -> int:
         """Close and remove cached SHM handles matching prefix without unlinking.

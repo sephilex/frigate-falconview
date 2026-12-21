@@ -81,7 +81,6 @@ class TrackedObjectProcessor(threading.Thread):
             self.config.cameras,
             [
                 CameraConfigUpdateEnum.add,
-                CameraConfigUpdateEnum.detect,
                 CameraConfigUpdateEnum.enabled,
                 CameraConfigUpdateEnum.motion,
                 CameraConfigUpdateEnum.mqtt,
@@ -724,13 +723,24 @@ class TrackedObjectProcessor(threading.Thread):
 
     def handle_camera_refresh(self, camera: str) -> None:
         """Refresh camera config reference and close stale SHM handles."""
-        updated_config = self.camera_config_subscriber.camera_configs.get(
+        updated_config = self.config.cameras.get(
             camera
-        ) or self.config.cameras.get(camera)
+        ) or self.camera_config_subscriber.camera_configs.get(camera)
         camera_state = self.camera_states.get(camera)
         if camera_state is not None and updated_config is not None:
-            camera_state.camera_config = updated_config
-        self.frame_manager.close_prefix(f"{camera}_frame")
+            if camera_state.camera_config is not updated_config:
+                camera_state.camera_config = updated_config
+            if (
+                hasattr(camera_state, "_last_frame_shape")
+                and updated_config.frame_shape_yuv != camera_state._last_frame_shape
+            ):
+                camera_state.end_active_events()
+                with camera_state.current_frame_lock:
+                    camera_state.tracked_objects.clear()
+                    camera_state.motion_boxes = []
+                    camera_state.regions = []
+                camera_state._last_frame_shape = updated_config.frame_shape_yuv
+        self.frame_manager.close_camera_slots(camera)
 
     def run(self) -> None:
         while not self.stop_event.is_set():
@@ -759,9 +769,7 @@ class TrackedObjectProcessor(threading.Thread):
 
                 self.requestor.send_data(UPDATE_CAMERA_ACTIVITY, self.camera_activity)
 
-            refreshed_cameras = set(updated_topics.get("detect", [])) | set(
-                updated_topics.get("refresh", [])
-            )
+            refreshed_cameras = set(updated_topics.get("refresh", []))
             for camera in refreshed_cameras:
                 self.handle_camera_refresh(camera)
 

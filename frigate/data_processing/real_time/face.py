@@ -50,6 +50,7 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
         metrics: DataProcessorMetrics,
     ):
         super().__init__(config, metrics)
+        self._shutdown = False
         self.face_config = config.face_recognition
         self.requestor = requestor
         self.sub_label_publisher = sub_label_publisher
@@ -119,12 +120,13 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
 
     def shutdown(self) -> None:
         """Release face detector and recognizer resources."""
+        self._shutdown = True
         self.face_detector = None
         recognizer = getattr(self, "recognizer", None)
         if recognizer is not None:
             recognizer.clear()
             if hasattr(recognizer, "face_embedder"):
-                recognizer.face_embedder = None  # type: ignore[attr-defined]
+                recognizer.face_embedder = None
             if hasattr(recognizer, "landmark_detector"):
                 recognizer.landmark_detector = None
             self.recognizer = None  # type: ignore[assignment]
@@ -144,6 +146,9 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
             logger.error(f"Failed to download {path}: {e}")
 
     def __build_detector(self) -> None:
+        if getattr(self, "_shutdown", False):
+            logger.debug("Skipping face detector build after shutdown")
+            return
         self.face_detector = cv2.FaceDetectorYN.create(
             os.path.join(MODEL_CACHE_DIR, "facedet/facedet.onnx"),
             config="",

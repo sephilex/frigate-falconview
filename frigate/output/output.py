@@ -114,16 +114,12 @@ class OutputProcess(FrigateProcess):
             camera_config,
             self.config,
             cam_stop_event,
-            websocket_server,  # type: ignore[arg-type]
+            websocket_server,
         )
         preview_recorders[camera] = PreviewRecorder(camera_config)
         preview_write_times[camera] = 0
 
-        if (
-            birdseye is not None
-            and self.config.birdseye.enabled
-            and camera_config.birdseye.enabled
-        ):
+        if birdseye is not None and self.config.birdseye.enabled:
             birdseye.add_camera(camera)
 
     def remove_camera(
@@ -138,7 +134,7 @@ class OutputProcess(FrigateProcess):
         camera_stop_events: dict[str, threading.Event] | None = None,
     ) -> None:
         """Stop output workers and close cached SHM handles for a camera."""
-        frame_manager.close_prefix(f"{camera}_frame")
+        frame_manager.close_camera_slots(camera)
 
         if camera_stop_events is not None:
             cam_stop_event = camera_stop_events.pop(camera, None)
@@ -308,8 +304,8 @@ class OutputProcess(FrigateProcess):
                 )
 
             refreshed_cameras = set(
-                updates.get(CameraConfigUpdateEnum.detect.name, [])
-            ) | set(updates.get(CameraConfigUpdateEnum.refresh.name, []))
+                updates.get(CameraConfigUpdateEnum.refresh.name, [])
+            )
             for camera in refreshed_cameras:
                 self.recycle_camera(
                     camera,

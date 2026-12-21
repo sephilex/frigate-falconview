@@ -6,6 +6,7 @@ import threading
 from multiprocessing import Queue
 from multiprocessing.managers import DictProxy, SyncManager
 from multiprocessing.synchronize import Event as MpEvent
+from types import SimpleNamespace
 
 from frigate.camera import CameraMetrics, PTZMetrics
 from frigate.config import FrigateConfig
@@ -17,7 +18,11 @@ from frigate.config.camera.updater import (
 from frigate.const import REPLAY_CAMERA_PREFIX
 from frigate.models import Regions
 from frigate.util.builtin import empty_and_close_queue
-from frigate.util.image import SharedMemoryFrameManager, UntrackedSharedMemory
+from frigate.util.image import (
+    SharedMemoryFrameManager,
+    UntrackedSharedMemory,
+    is_camera_frame_slot,
+)
 from frigate.util.object import get_camera_regions_grid
 from frigate.util.services import (
     calculate_camera_recycle_shm_plan,
@@ -58,6 +63,8 @@ class CameraMaintainer(threading.Thread):
             ],
         )
         self.shm_count = self.__calculate_shm_frame_count()
+        self.camera_shm_counts: dict[str, int] = {}
+        self.camera_last_frame_shapes: dict[str, tuple[int, int]] = {}
         self.camera_processes: dict[str, mp.Process] = {}
         self.capture_processes: dict[str, mp.Process] = {}
         self.camera_stop_events: dict[str, MpEvent] = {}
@@ -185,6 +192,13 @@ class CameraMaintainer(threading.Thread):
             frame_size = config.frame_shape_yuv[0] * config.frame_shape_yuv[1]
             self.frame_manager.create(f"{config.name}_frame{i}", frame_size)
 
+        self.camera_shm_counts[name] = count
+        if config.detect.width and config.detect.height:
+            self.camera_last_frame_shapes[name] = (
+                config.detect.width,
+                config.detect.height,
+            )
+
         capture_process = CameraCapture(
             config,
             count,
@@ -226,8 +240,11 @@ class CameraMaintainer(threading.Thread):
         they call frame_manager.get with a shape that no longer fits
         (the get path drops and reopens stale refs).
         """
-        prefix = f"{camera}_frame"
-        names = [n for n in list(self.frame_manager.shm_store) if n.startswith(prefix)]
+        names = [
+            n
+            for n in list(self.frame_manager.shm_store)
+            if is_camera_frame_slot(n, camera)
+        ]
         for name in names:
             try:
                 self.frame_manager.delete(name)
@@ -248,6 +265,7 @@ class CameraMaintainer(threading.Thread):
             metrics.ffmpeg_pid.value = 0
             metrics.process_pid.value = 0
             metrics.capture_process_pid.value = 0
+            self.camera_metrics[camera] = metrics
 
         ptz_metrics = self.ptz_metrics.get(camera)
         if ptz_metrics is not None:
@@ -273,6 +291,8 @@ class CameraMaintainer(threading.Thread):
             self.__unlink_camera_frame_slots(camera)
             self.capture_processes.pop(camera, None)
             self.camera_processes.pop(camera, None)
+            self.camera_shm_counts.pop(camera, None)
+            self.camera_last_frame_shapes.pop(camera, None)
             self.__reset_camera_metrics_for_recycle(camera, new_config)
             return
 
@@ -280,7 +300,24 @@ class CameraMaintainer(threading.Thread):
         if is_replay:
             target_shm_count = 10
         else:
-            shm_plan = calculate_camera_recycle_shm_plan(self.config, camera)
+            old_cameras = dict(self.config.cameras)
+            last_shape = self.camera_last_frame_shapes.get(camera)
+            if last_shape is not None:
+                old_cameras[camera] = SimpleNamespace(
+                    enabled_in_config=True,
+                    detect=SimpleNamespace(width=last_shape[0], height=last_shape[1]),
+                )  # type: ignore[assignment]
+            old_config = SimpleNamespace(
+                cameras=old_cameras,
+                birdseye=self.config.birdseye,
+            )
+            shm_plan = calculate_camera_recycle_shm_plan(
+                self.config,
+                camera,
+                old_config=old_config,
+                current_camera_counts=self.camera_shm_counts,
+                default_slot_count=self.shm_count or None,
+            )
             if not shm_plan["feasible"]:
                 logger.warning(
                     "Aborting hot recycle for camera %s due to insufficient /dev/shm: %s",
@@ -375,6 +412,8 @@ class CameraMaintainer(threading.Thread):
                         self.region_grids.pop(camera, None)
                         self.camera_metrics.pop(camera, None)
                         self.ptz_metrics.pop(camera, None)
+                        self.camera_shm_counts.pop(camera, None)
+                        self.camera_last_frame_shapes.pop(camera, None)
                 elif update_type == CameraConfigUpdateEnum.refresh.name:
                     # Recycle cameras so detect width/height/fps and
                     # motion.frame_height propagate through ffmpeg args,

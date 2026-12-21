@@ -332,10 +332,15 @@ class EmbeddingMaintainer(threading.Thread):
 
         refreshed_cameras = updated_topics.get(CameraConfigUpdateEnum.refresh.name, [])
         if refreshed_cameras:
-            close_prefix = getattr(self.frame_manager, "close_prefix", None)
-            if callable(close_prefix):
+            close_camera_slots = getattr(self.frame_manager, "close_camera_slots", None)
+            if callable(close_camera_slots):
                 for camera in refreshed_cameras:
-                    close_prefix(f"{camera}_frame")
+                    close_camera_slots(camera)
+            else:
+                close_prefix = getattr(self.frame_manager, "close_prefix", None)
+                if callable(close_prefix):
+                    for camera in refreshed_cameras:
+                        close_prefix(f"{camera}_frame")
 
         if updated_topics.keys() & GENAI_UPDATE_TOPICS:
             self._sync_genai_processors()
@@ -522,7 +527,7 @@ class EmbeddingMaintainer(threading.Thread):
                     self.event_metadata_publisher,
                     self.metrics,
                 )
-            except Exception:
+            except (OSError, RuntimeError, ValueError, ImportError):
                 logger.exception("Failed to initialize FaceRealTimeProcessor")
                 return
 
@@ -532,15 +537,23 @@ class EmbeddingMaintainer(threading.Thread):
 
         current = self.config.face_recognition
         effective_payload = payload
+        updates: dict[str, Any] = {}
         if payload.model_size != current.model_size:
             logger.warning(
                 "Face recognition model_size change requires a restart; keeping active model_size=%s",
                 current.model_size,
             )
-            if hasattr(payload, "model_copy"):
-                effective_payload = payload.model_copy(
-                    update={"model_size": current.model_size}
-                )
+            updates["model_size"] = current.model_size
+        current_device = getattr(current, "device", None)
+        payload_device = getattr(payload, "device", None)
+        if payload_device != current_device:
+            logger.warning(
+                "Face recognition device change requires a restart; keeping active device=%s",
+                current_device,
+            )
+            updates["device"] = current_device
+        if updates and hasattr(payload, "model_copy"):
+            effective_payload = payload.model_copy(update=updates)
 
         self.config.face_recognition = effective_payload
         for processor in existing_processors:
@@ -618,7 +631,7 @@ class EmbeddingMaintainer(threading.Thread):
                     model_runner,
                     self.detected_license_plates,
                 )
-            except Exception:
+            except (OSError, RuntimeError, ValueError, ImportError):
                 if rt_processor is not None:
                     rt_processor.shutdown()
                 if post_processor is not None:
@@ -697,7 +710,7 @@ class EmbeddingMaintainer(threading.Thread):
                     self.event_metadata_publisher,
                     self.metrics,
                 )
-            except Exception:
+            except (OSError, RuntimeError, ValueError, ImportError):
                 logger.exception("Failed to initialize BirdRealTimeProcessor")
                 return
 

@@ -1,4 +1,5 @@
 import logging
+import ssl
 import threading
 from collections.abc import Callable
 from typing import Any
@@ -59,21 +60,21 @@ class MqttClient(Communicator):
                 qos=qos,
                 retain=retain,
             )
-        except Exception as err:
+        except (OSError, ValueError, RuntimeError) as err:
             logger.warning("Failed to publish MQTT topic %s: %s", topic, err)
 
     def _teardown_client(self, old_client: mqtt.Client) -> None:
         """Disconnect and stop a paho client outside the internal lock."""
         try:
             old_client.disconnect()
-        except Exception as err:
+        except (OSError, ValueError, RuntimeError) as err:
             logger.warning("Failed to disconnect MQTT client cleanly: %s", err)
 
         # Never call loop_stop() from the paho client's own network thread
         if threading.current_thread() is not getattr(old_client, "_thread", None):
             try:
                 old_client.loop_stop()
-            except Exception as err:
+            except (OSError, ValueError, RuntimeError) as err:
                 logger.warning("Failed to stop MQTT client loop cleanly: %s", err)
 
     def publish(self, topic: str, payload: Any, retain: bool = False) -> None:
@@ -153,17 +154,13 @@ class MqttClient(Communicator):
                     getattr(old_mqtt, field) != getattr(new_mqtt, field)
                     for field in _RECONNECT_FIELDS
                 )
-                if not needs_reconnect:
-                    if (
-                        old_mqtt.qos != new_mqtt.qos
-                        and self.connected
-                        and self.client is not None
-                    ):
+                if not needs_reconnect and self.client is not None:
+                    if old_mqtt.qos != new_mqtt.qos and self.connected:
                         try:
                             self.client.subscribe(
                                 f"{new_mqtt.topic_prefix}/#", qos=new_mqtt.qos
                             )
-                        except Exception as err:
+                        except (OSError, ValueError, RuntimeError) as err:
                             logger.warning(
                                 "Failed to re-subscribe MQTT topics with QoS %s: %s",
                                 new_mqtt.qos,
@@ -518,7 +515,7 @@ class MqttClient(Communicator):
                 client.tls_insecure_set(mqtt_config.tls_insecure)
             if mqtt_config.user is not None:
                 client.username_pw_set(mqtt_config.user, password=mqtt_config.password)
-        except Exception as err:
+        except (OSError, ValueError, ssl.SSLError, RuntimeError) as err:
             logger.error("Unable to configure MQTT client: %s", err)
             return
 
@@ -530,7 +527,7 @@ class MqttClient(Communicator):
             # with connect_async, retries are handled automatically
             client.connect_async(mqtt_config.host, mqtt_config.port, 60)
             client.loop_start()
-        except Exception as err:
+        except (OSError, ValueError, ssl.SSLError, RuntimeError) as err:
             logger.error("Unable to connect to MQTT server: %s", err)
             with self._lock:
                 if self.client is client:

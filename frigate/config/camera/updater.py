@@ -95,9 +95,32 @@ class CameraConfigUpdateSubscriber:
             self.camera_configs[camera] = shared
             return
         elif update_type == CameraConfigUpdateEnum.refresh:
+            existing = (
+                self.config.cameras.get(camera) if self.config is not None else None
+            ) or self.camera_configs.get(camera)
+            if existing is not None and type(existing) is type(updated_config):
+                existing.__dict__.update(updated_config.__dict__)
+                if hasattr(existing, "__pydantic_fields_set__") and hasattr(
+                    updated_config, "__pydantic_fields_set__"
+                ):
+                    existing.__pydantic_fields_set__ = set(
+                        updated_config.__pydantic_fields_set__
+                    )
+                if hasattr(existing, "__pydantic_private__") and hasattr(
+                    updated_config, "__pydantic_private__"
+                ):
+                    existing.__pydantic_private__ = (
+                        dict(updated_config.__pydantic_private__)
+                        if updated_config.__pydantic_private__ is not None
+                        else None
+                    )
+                target = existing
+            else:
+                target = updated_config
+
             if self.config is not None:
-                self.config.cameras[camera] = updated_config
-            self.camera_configs[camera] = updated_config
+                self.config.cameras[camera] = target
+            self.camera_configs[camera] = target
             return
         elif update_type == CameraConfigUpdateEnum.remove:
             self.config.cameras.pop(camera, None)

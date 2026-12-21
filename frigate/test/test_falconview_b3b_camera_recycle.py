@@ -1,5 +1,6 @@
 """Unit tests for FalconView B3b-1 regular camera hot recycle."""
 
+import multiprocessing as mp
 import os
 import threading
 import unittest
@@ -9,10 +10,19 @@ from unittest.mock import MagicMock, patch
 
 from frigate.camera import CameraMetrics, PTZMetrics
 from frigate.camera.maintainer import CameraMaintainer
+from frigate.camera.state import CameraState
+from frigate.config.camera.updater import (
+    CameraConfigUpdateEnum,
+    CameraConfigUpdateSubscriber,
+)
 from frigate.const import REPLAY_CAMERA_PREFIX, SHM_FRAMES_VAR
+from frigate.output.birdseye import BirdsEyeFrameManager
+from frigate.output.camera import FFMpegConverter, JsmpegCamera
 from frigate.output.output import OutputProcess
+from frigate.review.maintainer import PendingReviewSegment, ReviewSegmentMaintainer
+from frigate.review.types import SeverityEnum
 from frigate.track.object_processing import TrackedObjectProcessor
-from frigate.util.image import SharedMemoryFrameManager
+from frigate.util.image import SharedMemoryFrameManager, is_camera_frame_slot
 from frigate.util.services import calculate_camera_recycle_shm_plan
 
 DiskUsage = namedtuple("DiskUsage", ["total", "used", "free"])
@@ -162,6 +172,106 @@ class TestCalculateCameraRecycleShmPlan(unittest.TestCase):
         self.assertEqual(plan["shm_frame_count"], 0)
         self.assertEqual(plan["reason"], "/dev/shm is unavailable")
 
+    def test_four_720p_to_4k_on_1gb_prevents_over_allocation(self) -> None:
+        base_cameras = {
+            f"cam{i}": _make_camera_config(f"cam{i}", 1280, 720) for i in range(1, 5)
+        }
+        counts = {f"cam{i}": 50 for i in range(1, 5)}
+        # 4 * 50 * 1.6MB = 320MB used, 704MB free on 1024MB /dev/shm.
+        used_mb = 4 * 50 * 1.6
+
+        # cam1: 720p -> 4K (12.1MB/frame)
+        old_cfg_1 = _make_frigate_config(
+            {
+                k: _make_camera_config(k, v.detect.width, v.detect.height)
+                for k, v in base_cameras.items()
+            }
+        )
+        base_cameras["cam1"] = _make_camera_config("cam1", 3840, 2160)
+        cfg_1 = _make_frigate_config(base_cameras)
+        plan_1 = calculate_camera_recycle_shm_plan(
+            cfg_1,
+            "cam1",
+            old_config=old_cfg_1,
+            current_camera_counts=counts,
+            default_slot_count=50,
+            disk_usage_fn=lambda _path: DiskUsage(
+                _mb(1024), _mb(used_mb), _mb(1024 - used_mb)
+            ),
+        )
+        self.assertTrue(plan_1["feasible"])
+        self.assertLessEqual(plan_1["shm_frame_count"], 50)
+        self.assertGreaterEqual(plan_1["shm_frame_count"], 10)
+        used_mb = used_mb - 50 * 1.6 + plan_1["shm_frame_count"] * 12.1
+        counts["cam1"] = plan_1["shm_frame_count"]
+
+        # cam2: 720p -> 4K (should clamp around ~13 slots)
+        old_cfg_2 = _make_frigate_config(
+            {
+                k: _make_camera_config(k, v.detect.width, v.detect.height)
+                for k, v in base_cameras.items()
+            }
+        )
+        base_cameras["cam2"] = _make_camera_config("cam2", 3840, 2160)
+        cfg_2 = _make_frigate_config(base_cameras)
+        plan_2 = calculate_camera_recycle_shm_plan(
+            cfg_2,
+            "cam2",
+            old_config=old_cfg_2,
+            current_camera_counts=counts,
+            default_slot_count=50,
+            disk_usage_fn=lambda _path: DiskUsage(
+                _mb(1024), _mb(used_mb), _mb(1024 - used_mb)
+            ),
+        )
+        self.assertTrue(plan_2["feasible"])
+        self.assertGreaterEqual(plan_2["shm_frame_count"], 10)
+        self.assertLessEqual(plan_2["shm_frame_count"], 20)
+        used_mb = used_mb - 50 * 1.6 + plan_2["shm_frame_count"] * 12.1
+        counts["cam2"] = plan_2["shm_frame_count"]
+
+        # cam3: 720p -> 4K (must be infeasible to avoid SIGBUS)
+        old_cfg_3 = _make_frigate_config(
+            {
+                k: _make_camera_config(k, v.detect.width, v.detect.height)
+                for k, v in base_cameras.items()
+            }
+        )
+        base_cameras["cam3"] = _make_camera_config("cam3", 3840, 2160)
+        cfg_3 = _make_frigate_config(base_cameras)
+        plan_3 = calculate_camera_recycle_shm_plan(
+            cfg_3,
+            "cam3",
+            old_config=old_cfg_3,
+            current_camera_counts=counts,
+            default_slot_count=50,
+            disk_usage_fn=lambda _path: DiskUsage(
+                _mb(1024), _mb(used_mb), _mb(1024 - used_mb)
+            ),
+        )
+        self.assertFalse(plan_3["feasible"])
+        self.assertEqual(plan_3["shm_frame_count"], 0)
+
+    def test_small_64mb_shm_fps_change_is_feasible(self) -> None:
+        old_cfg = _make_frigate_config(
+            {"front": _make_camera_config("front", 1920, 1080, fps=5)}
+        )
+        new_cfg = _make_frigate_config(
+            {"front": _make_camera_config("front", 1920, 1080, fps=10)}
+        )
+        plan = calculate_camera_recycle_shm_plan(
+            new_cfg,
+            "front",
+            old_config=old_cfg,
+            current_camera_counts={"front": 4},
+            default_slot_count=4,
+            min_slots=10,
+            max_slots=50,
+            disk_usage_fn=lambda _path: DiskUsage(_mb(64), _mb(12.8), _mb(51.2)),
+        )
+        self.assertTrue(plan["feasible"])
+        self.assertEqual(plan["shm_frame_count"], 4)
+
 
 class TestSharedMemoryFrameManagerClosePrefix(unittest.TestCase):
     def test_close_prefix_closes_only_matching_entries_without_unlinking(self) -> None:
@@ -185,6 +295,30 @@ class TestSharedMemoryFrameManagerClosePrefix(unittest.TestCase):
         back_0.close.assert_not_called()
         back_0.unlink.assert_not_called()
         self.assertEqual(list(manager.shm_store.keys()), ["back_frame0"])
+
+    def test_close_camera_slots_strict_match(self) -> None:
+        manager = SharedMemoryFrameManager()
+        cam_0 = MagicMock()
+        cam_12 = MagicMock()
+        sibling_0 = MagicMock()
+        manager.shm_store = {
+            "cam_frame0": cam_0,
+            "cam_frame12": cam_12,
+            "cam_frame_2_frame0": sibling_0,
+        }
+
+        self.assertTrue(is_camera_frame_slot("cam_frame0", "cam"))
+        self.assertTrue(is_camera_frame_slot("cam_frame12", "cam"))
+        self.assertFalse(is_camera_frame_slot("cam_frame_2_frame0", "cam"))
+
+        closed = manager.close_camera_slots("cam")
+
+        self.assertEqual(closed, 2)
+        cam_0.close.assert_called_once()
+        cam_12.close.assert_called_once()
+        sibling_0.close.assert_not_called()
+        sibling_0.unlink.assert_not_called()
+        self.assertEqual(list(manager.shm_store.keys()), ["cam_frame_2_frame0"])
 
 
 class TestCameraMaintainerRecycle(unittest.TestCase):
@@ -421,6 +555,30 @@ class TestCameraMaintainerRecycle(unittest.TestCase):
         self.assertNotIn("front", maintainer.camera_processes)
         self.assertNotIn("front", maintainer.capture_processes)
 
+    def test_reset_camera_metrics_persists_frame_queue_on_real_dict_proxy(
+        self,
+    ) -> None:
+        front_cfg = _make_camera_config("front", 1280, 720, fps=5)
+        maintainer, _fake_mgr, _sub = self._build_maintainer({"front": front_cfg})
+        with mp.Manager() as real_mgr:
+            metrics_dict = real_mgr.dict()
+            metrics = CameraMetrics(real_mgr)
+            old_queue = metrics.frame_queue
+            old_audio_rms = metrics.audio_rms
+            metrics_dict["front"] = metrics
+
+            maintainer.camera_metrics = metrics_dict
+            maintainer.metrics_manager = real_mgr
+            maintainer._CameraMaintainer__reset_camera_metrics_for_recycle(  # type: ignore[attr-defined]
+                "front", front_cfg
+            )
+
+            persisted = metrics_dict["front"]
+            self.assertIsNot(persisted.frame_queue, old_queue)
+            self.assertEqual(persisted.audio_rms._token.id, old_audio_rms._token.id)
+            old_audio_rms.value = 42.5
+            self.assertEqual(persisted.audio_rms.value, 42.5)
+
 
 class TestDownstreamConsumers(unittest.TestCase):
     def test_output_process_recycle_camera_rebuilds_workers_and_closes_prefix(
@@ -459,7 +617,7 @@ class TestDownstreamConsumers(unittest.TestCase):
                 camera_stop_events=camera_stop_events,
             )
 
-        frame_manager.close_prefix.assert_called_once_with("front_frame")
+        frame_manager.close_camera_slots.assert_called_once_with("front")
         self.assertTrue(old_stop.is_set())
         old_jsmpeg.stop.assert_called_once()
         old_preview.stop.assert_called_once()
@@ -470,6 +628,63 @@ class TestDownstreamConsumers(unittest.TestCase):
         self.assertEqual(failed_frame_requests["front"], 0)
         self.assertIsNot(camera_stop_events["front"], old_stop)
         self.assertFalse(camera_stop_events["front"].is_set())
+
+    def test_output_process_add_camera_registers_birdseye_even_when_camera_disabled(
+        self,
+    ) -> None:
+        cam_cfg = _make_camera_config("front", 1280, 720, birdseye_enabled=False)
+        config = _make_frigate_config({"front": cam_cfg}, birdseye_enabled=True)
+        output = OutputProcess(config, threading.Event())  # type: ignore[arg-type]
+        birdseye = MagicMock()
+
+        with (
+            patch("frigate.output.output.JsmpegCamera", return_value=MagicMock()),
+            patch("frigate.output.output.PreviewRecorder", return_value=MagicMock()),
+        ):
+            output.add_camera("front", MagicMock(), {}, {}, {}, birdseye)
+
+        birdseye.add_camera.assert_called_once_with("front")
+
+    def test_birdseye_update_guards_missing_camera_state(self) -> None:
+        cam_cfg = _make_camera_config("front", 1280, 720)
+        config = _make_frigate_config({"front": cam_cfg})
+        manager = BirdsEyeFrameManager.__new__(BirdsEyeFrameManager)
+        manager.config = config  # type: ignore[assignment]
+        manager.cameras = {}
+
+        frame_changed, layout_changed = manager.update(
+            "front", 1, 1, 100.0, MagicMock()
+        )
+        self.assertFalse(frame_changed)
+        self.assertFalse(layout_changed)
+
+    def test_jsmpeg_camera_stop_terminates_and_kills_stuck_converter(self) -> None:
+        cam = JsmpegCamera.__new__(JsmpegCamera)
+        converter = MagicMock()
+        converter.is_alive.return_value = True
+        converter.process.poll.return_value = None
+        broadcaster = MagicMock()
+        cam.converter = converter
+        cam.broadcaster = broadcaster
+
+        cam.stop()
+
+        converter.terminate.assert_called_once()
+        self.assertEqual(converter.join.call_count, 2)
+        broadcaster.join.assert_called_once_with(timeout=5)
+        converter.process.kill.assert_called_once()
+
+    def test_ffmpeg_converter_terminate_closes_stdin(self) -> None:
+        converter = FFMpegConverter.__new__(FFMpegConverter)
+        stdin_mock = MagicMock()
+        stdin_mock.closed = False
+        process_mock = MagicMock(stdin=stdin_mock)
+        converter.process = process_mock
+
+        converter.terminate()
+
+        process_mock.terminate.assert_called_once()
+        stdin_mock.close.assert_called_once()
 
     def test_output_process_recycle_skips_replay_camera(self) -> None:
         replay_name = f"{REPLAY_CAMERA_PREFIX}test"
@@ -488,7 +703,7 @@ class TestDownstreamConsumers(unittest.TestCase):
             None,
         )
 
-        frame_manager.close_prefix.assert_not_called()
+        frame_manager.close_camera_slots.assert_not_called()
 
     def test_output_process_remove_camera_cleans_up(self) -> None:
         config = _make_frigate_config({"front": _make_camera_config("front")})
@@ -515,7 +730,7 @@ class TestDownstreamConsumers(unittest.TestCase):
             camera_stop_events=camera_stop_events,
         )
 
-        frame_manager.close_prefix.assert_called_once_with("front_frame")
+        frame_manager.close_camera_slots.assert_called_once_with("front")
         self.assertTrue(old_stop.is_set())
         old_jsmpeg.stop.assert_called_once()
         old_preview.stop.assert_called_once()
@@ -544,4 +759,81 @@ class TestDownstreamConsumers(unittest.TestCase):
         processor.handle_camera_refresh("front")
 
         self.assertIs(camera_state.camera_config, new_cfg)
-        processor.frame_manager.close_prefix.assert_called_once_with("front_frame")
+        processor.frame_manager.close_camera_slots.assert_called_once_with("front")
+
+    def test_camera_state_resolution_change_ends_active_events(self) -> None:
+        state = CameraState.__new__(CameraState)
+        state.name = "front"
+        state.camera_config = _make_camera_config("front", 1920, 1080)  # type: ignore[assignment]
+        state._last_frame_shape = (1080, 1280)
+        state.previous_frame_id = "frame-42"
+        state.current_frame_lock = threading.Lock()
+        obj = SimpleNamespace(obj_data={"id": "obj1"})
+        state.tracked_objects = {"obj1": obj}  # type: ignore[dict-item]
+        state.motion_boxes = [(0, 0, 10, 10)]
+        state.regions = [(0, 0, 100, 100)]
+        end_cb = MagicMock()
+        state.callbacks = {"end": [end_cb]}
+
+        state._discard_stale_resolution_state({})
+
+        self.assertIn("end_time", obj.obj_data)
+        end_cb.assert_called_once_with("front", obj, "frame-42")
+        self.assertEqual(state.tracked_objects, {})
+        self.assertEqual(state._last_frame_shape, state.camera_config.frame_shape_yuv)
+
+    def test_refresh_mutates_existing_config_in_place_for_shared_subscribers(
+        self,
+    ) -> None:
+        class _DummyCameraConfig:
+            def __init__(self, width: int, zones: dict[str, str]) -> None:
+                self.width = width
+                self.zones = zones
+
+        shared_cam = _DummyCameraConfig(1280, {})
+        shared_config = SimpleNamespace(cameras={"front": shared_cam})
+
+        sub1 = CameraConfigUpdateSubscriber.__new__(CameraConfigUpdateSubscriber)
+        sub1.config = shared_config  # type: ignore[assignment]
+        sub1.camera_configs = shared_config.cameras
+        sub1.topics = [CameraConfigUpdateEnum.refresh, CameraConfigUpdateEnum.zones]
+
+        sub2 = CameraConfigUpdateSubscriber.__new__(CameraConfigUpdateSubscriber)
+        sub2.config = shared_config  # type: ignore[assignment]
+        sub2.camera_configs = shared_config.cameras
+        sub2.topics = [CameraConfigUpdateEnum.refresh, CameraConfigUpdateEnum.zones]
+
+        updated = _DummyCameraConfig(1920, {})
+        sub1._CameraConfigUpdateSubscriber__update_config(  # type: ignore[attr-defined]
+            "front", CameraConfigUpdateEnum.refresh, updated
+        )
+        sub2._CameraConfigUpdateSubscriber__update_config(  # type: ignore[attr-defined]
+            "front", CameraConfigUpdateEnum.refresh, updated
+        )
+        self.assertIs(sub1.camera_configs["front"], shared_cam)
+        self.assertIs(sub2.camera_configs["front"], shared_cam)
+        self.assertEqual(shared_cam.width, 1920)
+
+        new_zones = {"driveway": "zone-a"}
+        sub1._CameraConfigUpdateSubscriber__update_config(  # type: ignore[attr-defined]
+            "front", CameraConfigUpdateEnum.zones, new_zones
+        )
+        self.assertEqual(sub1.camera_configs["front"].zones, new_zones)
+        self.assertEqual(sub2.camera_configs["front"].zones, new_zones)
+
+    def test_review_maintainer_forcibly_ends_segment_without_frame(self) -> None:
+        maintainer = ReviewSegmentMaintainer.__new__(ReviewSegmentMaintainer)
+        maintainer.active_review_segments = {}
+        maintainer.indefinite_events = {}
+        maintainer.requestor = MagicMock()
+        maintainer.review_publisher = MagicMock()
+        segment = PendingReviewSegment(
+            "front", 100.0, SeverityEnum.alert, {"e1": "person"}, {}, [], set()
+        )
+        self.assertFalse(segment.has_frame)
+        maintainer.active_review_segments["front"] = segment
+
+        maintainer.forcibly_end_segment("front")
+
+        self.assertIsNone(maintainer.active_review_segments["front"])
+        maintainer.review_publisher.publish.assert_called_once()

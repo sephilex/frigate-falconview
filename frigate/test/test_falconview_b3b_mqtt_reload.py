@@ -221,6 +221,43 @@ class TestMqttClientReload(unittest.TestCase):
             self.assertIsNone(client.client)
             self.assertFalse(client.connected)
 
+    def test_reload_retries_same_config_after_tls_failure(self) -> None:
+        mqtt_cfg = _make_mqtt_config(
+            enabled=True,
+            host="tls.broker",
+            port=8883,
+            tls_ca_certs="/etc/ssl/ca.pem",
+        )
+        cfg_initial = _make_config(mqtt_cfg)
+        cfg_resaved = _make_config(_make_mqtt_config(**vars(mqtt_cfg)))
+
+        failing_paho = MagicMock()
+        failing_paho.tls_set.side_effect = OSError("missing CA cert")
+        working_paho = MagicMock()
+
+        with patch(
+            "frigate.comms.mqtt.mqtt.Client",
+            side_effect=[failing_paho, working_paho],
+        ) as client_cls:
+            client = MqttClient(cfg_initial)
+            with self.assertLogs("frigate.comms.mqtt", level="ERROR") as logs:
+                client.subscribe(MagicMock())
+
+            self.assertTrue(
+                any("Unable to configure MQTT client" in msg for msg in logs.output)
+            )
+            self.assertIsNone(client.client)
+            self.assertFalse(client.connected)
+
+            # Re-saving identical config after fixing certs on disk must retry _start()
+            client.reload(cfg_resaved)
+
+            self.assertEqual(client_cls.call_count, 2)
+            working_paho.tls_set.assert_called_once_with("/etc/ssl/ca.pem")
+            working_paho.connect_async.assert_called_once_with("tls.broker", 8883, 60)
+            working_paho.loop_start.assert_called_once()
+            self.assertIs(client.client, working_paho)
+
     def test_stale_callbacks_ignored(self) -> None:
         cfg = _make_config(_make_mqtt_config(enabled=True))
         client = MqttClient(cfg)

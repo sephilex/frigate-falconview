@@ -23,6 +23,8 @@ def _make_camera(
     detect_height: int = 720,
     detect_fps: int = 5,
     motion_frame_height: int = 100,
+    face_enabled: bool = False,
+    lpr_enabled: bool = False,
     zones: dict | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
@@ -37,6 +39,8 @@ def _make_camera(
         ),
         motion=SimpleNamespace(enabled=True, frame_height=motion_frame_height),
         mqtt=SimpleNamespace(enabled=True, quality=70),
+        face_recognition=SimpleNamespace(enabled=face_enabled),
+        lpr=SimpleNamespace(enabled=lpr_enabled),
         objects=SimpleNamespace(track=["person"]),
         zones=zones or {"yard": SimpleNamespace(objects=["person"])},
     )
@@ -51,6 +55,7 @@ def _make_config(
     semantic_device: str = "CPU",
     semantic_reindex: bool = False,
     face_model_size: str = "small",
+    face_device: str = "CPU",
     face_enabled: bool = False,
     face_min_area: int = 750,
     lpr_model_size: str = "small",
@@ -82,6 +87,7 @@ def _make_config(
         face_recognition=SimpleNamespace(
             enabled=face_enabled,
             model_size=face_model_size,
+            device=face_device,
             min_area=face_min_area,
         ),
         lpr=SimpleNamespace(
@@ -197,8 +203,10 @@ class TestCameraConfigUpdateSubscriberB3b(unittest.TestCase):
 
         updated = sub.check_for_updates()
         self.assertEqual(updated, {"refresh": ["front"]})
-        self.assertIs(global_cfg.cameras["front"], new_cam)
-        self.assertIs(local_cams["front"], new_cam)
+        self.assertIs(global_cfg.cameras["front"], old_cam)
+        self.assertIs(local_cams["front"], old_cam)
+        self.assertEqual(global_cfg.cameras["front"].detect.width, 1920)
+        self.assertEqual(global_cfg.cameras["front"].detect.height, 1080)
 
     def test_refresh_handles_none_global_config(self) -> None:
         old_cam = _make_camera("front")
@@ -217,7 +225,8 @@ class TestCameraConfigUpdateSubscriberB3b(unittest.TestCase):
 
         updated = sub.check_for_updates()
         self.assertEqual(updated, {"refresh": ["front"]})
-        self.assertIs(local_cams["front"], new_cam)
+        self.assertIs(local_cams["front"], old_cam)
+        self.assertEqual(local_cams["front"].detect.fps, 10)
 
     def test_mqtt_updates_camera_mqtt_config(self) -> None:
         cam = _make_camera("front")
@@ -304,7 +313,7 @@ class TestB3bConfigSetApi(unittest.TestCase):
         body: AppConfigSetBody,
         *,
         shm_plan: dict | None = None,
-    ) -> tuple[dict, SimpleNamespace, RestartStateTracker]:
+    ) -> tuple[dict, SimpleNamespace, dict]:
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_path = os.path.join(tmpdir, "config.yml")
             with open(cfg_path, "w") as f:
@@ -331,8 +340,9 @@ class TestB3bConfigSetApi(unittest.TestCase):
             ):
                 response = app_api.config_set(request, body)
 
+            snapshot = tracker.snapshot()
             payload = json.loads(response.body.decode("utf-8"))
-            return payload, request, tracker
+            return payload, request, snapshot
 
     def test_camera_detect_resize_feasible_publishes_refresh_without_pending(
         self,
@@ -347,7 +357,7 @@ class TestB3bConfigSetApi(unittest.TestCase):
             config_data={"cameras": {"front": {"detect": {"width": 1920}}}},
         )
 
-        payload, request, tracker = self._run_config_set(
+        payload, request, snapshot = self._run_config_set(
             old_cfg,
             new_cfg,
             body,
@@ -367,7 +377,44 @@ class TestB3bConfigSetApi(unittest.TestCase):
                 "config/cameras/front/refresh",
             ],
         )
-        self.assertFalse(tracker.snapshot()["restart_required"])
+        self.assertFalse(snapshot["restart_required"])
+        self.assertEqual(snapshot["pending_changes"], [])
+
+    def test_camera_detect_infeasible_with_update_topic_skips_detect_and_refresh(
+        self,
+    ) -> None:
+        old_cfg = _make_config()
+        new_cfg = _make_config(
+            cameras={"front": _make_camera("front", detect_width=1920)}
+        )
+        body = AppConfigSetBody(
+            requires_restart=0,
+            update_topic="config/cameras/front/detect",
+            config_data={"cameras": {"front": {"detect": {"width": 1920}}}},
+        )
+
+        payload, request, snapshot = self._run_config_set(
+            old_cfg,
+            new_cfg,
+            body,
+            shm_plan={
+                "feasible": False,
+                "shm_frame_count": 0,
+                "reason": "Insufficient /dev/shm for front",
+            },
+        )
+
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["requires_restart"])
+        self.assertEqual(payload["restart_reason"], "Insufficient /dev/shm for front")
+        topics = [t for t, _ in request.app.config_publisher.camera_events]
+        self.assertNotIn("config/cameras/front/detect", topics)
+        self.assertNotIn("config/cameras/front/refresh", topics)
+        self.assertTrue(snapshot["restart_required"])
+        self.assertEqual(
+            [e["key"] for e in snapshot["pending_changes"]],
+            ["cameras.front.detect.width"],
+        )
 
     def test_camera_motion_frame_height_infeasible_skips_refresh_and_records_pending(
         self,
@@ -381,7 +428,7 @@ class TestB3bConfigSetApi(unittest.TestCase):
             config_data={"cameras": {"front": {"motion": {"frame_height": 200}}}},
         )
 
-        payload, request, tracker = self._run_config_set(
+        payload, request, snapshot = self._run_config_set(
             old_cfg,
             new_cfg,
             body,
@@ -397,7 +444,69 @@ class TestB3bConfigSetApi(unittest.TestCase):
         self.assertEqual(payload["restart_reason"], "Insufficient /dev/shm for front")
         topics = [t for t, _ in request.app.config_publisher.camera_events]
         self.assertNotIn("config/cameras/front/refresh", topics)
-        self.assertTrue(tracker.snapshot()["restart_required"])
+        self.assertTrue(snapshot["restart_required"])
+        self.assertEqual(
+            [e["key"] for e in snapshot["pending_changes"]],
+            ["cameras.front.motion.frame_height"],
+        )
+
+    def test_requires_restart_1_with_camera_detect_topic_does_not_recycle(self) -> None:
+        old_cfg = _make_config()
+        new_cfg = _make_config(
+            cameras={"front": _make_camera("front", detect_width=1920)}
+        )
+        body = AppConfigSetBody(
+            requires_restart=1,
+            update_topic="config/cameras/front/detect",
+            config_data={"cameras": {"front": {"detect": {"width": 1920}}}},
+        )
+
+        payload, request, snapshot = self._run_config_set(old_cfg, new_cfg, body)
+
+        self.assertTrue(payload["success"])
+        topics = [t for t, _ in request.app.config_publisher.camera_events]
+        self.assertEqual(topics, ["config/cameras/front/detect"])
+        self.assertNotIn("config/cameras/front/refresh", topics)
+        self.assertEqual(snapshot["pending_changes"], [])
+
+    def test_unchanged_camera_detect_fps_does_not_publish_refresh(self) -> None:
+        old_cfg = _make_config()
+        new_cfg = _make_config(cameras={"front": _make_camera("front", detect_fps=5)})
+        body = AppConfigSetBody(
+            requires_restart=0,
+            config_data={"cameras": {"front": {"detect": {"fps": 5}}}},
+        )
+
+        payload, request, snapshot = self._run_config_set(old_cfg, new_cfg, body)
+
+        self.assertTrue(payload["success"])
+        self.assertNotIn("requires_restart", payload)
+        topics = [t for t, _ in request.app.config_publisher.camera_events]
+        self.assertNotIn("config/cameras/front/refresh", topics)
+        self.assertFalse(snapshot["restart_required"])
+        self.assertEqual(snapshot["pending_changes"], [])
+
+    def test_wildcard_camera_detect_blocked_by_global_tier3_guard(self) -> None:
+        old_cfg = _make_config(global_detect_width=1280)
+        new_cfg = _make_config(global_detect_width=1920)
+        body = AppConfigSetBody(
+            requires_restart=0,
+            update_topic="config/cameras/*/detect",
+            config_data={"detect": {"width": 1920}},
+        )
+
+        payload, request, snapshot = self._run_config_set(old_cfg, new_cfg, body)
+
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["requires_restart"])
+        self.assertIn("detect.width", payload["restart_reason"])
+        topics = [t for t, _ in request.app.config_publisher.camera_events]
+        self.assertEqual(topics, [])
+        self.assertTrue(snapshot["restart_required"])
+        self.assertEqual(
+            [e["key"] for e in snapshot["pending_changes"]],
+            ["detect.width"],
+        )
 
     def test_global_detect_fps_hits_tier3_guard(self) -> None:
         old_cfg = _make_config(global_detect_fps=5)
@@ -407,14 +516,18 @@ class TestB3bConfigSetApi(unittest.TestCase):
             config_data={"detect": {"fps": 10}},
         )
 
-        payload, request, tracker = self._run_config_set(old_cfg, new_cfg, body)
+        payload, request, snapshot = self._run_config_set(old_cfg, new_cfg, body)
 
         self.assertTrue(payload["success"])
         self.assertTrue(payload["requires_restart"])
         self.assertIn("detect.fps", payload["restart_reason"])
         topics = [t for t, _ in request.app.config_publisher.camera_events]
         self.assertEqual(topics, [])
-        self.assertTrue(tracker.snapshot()["restart_required"])
+        self.assertTrue(snapshot["restart_required"])
+        self.assertEqual(
+            [e["key"] for e in snapshot["pending_changes"]],
+            ["detect.fps"],
+        )
 
     def test_global_and_camera_mqtt_reload(self) -> None:
         old_cfg = _make_config(mqtt_stats_interval=60)
@@ -427,7 +540,7 @@ class TestB3bConfigSetApi(unittest.TestCase):
             },
         )
 
-        payload, request, tracker = self._run_config_set(old_cfg, new_cfg, body)
+        payload, request, snapshot = self._run_config_set(old_cfg, new_cfg, body)
 
         self.assertTrue(payload["success"])
         self.assertNotIn("requires_restart", payload)
@@ -436,11 +549,17 @@ class TestB3bConfigSetApi(unittest.TestCase):
         camera_topics = [t for t, _ in request.app.config_publisher.camera_events]
         self.assertIn("config/mqtt", global_topics)
         self.assertIn("config/cameras/front/mqtt", camera_topics)
-        self.assertFalse(tracker.snapshot()["restart_required"])
+        self.assertFalse(snapshot["restart_required"])
+        self.assertEqual(snapshot["pending_changes"], [])
 
-    def test_safe_ai_updates_publish_without_pending_restart(self) -> None:
+    def test_safe_ai_updates_publish_global_and_per_camera_without_pending(
+        self,
+    ) -> None:
         old_cfg = _make_config()
         new_cfg = _make_config(
+            cameras={
+                "front": _make_camera("front", face_enabled=True, lpr_enabled=True)
+            },
             face_enabled=True,
             face_min_area=900,
             lpr_enabled=True,
@@ -456,35 +575,48 @@ class TestB3bConfigSetApi(unittest.TestCase):
             },
         )
 
-        payload, request, tracker = self._run_config_set(old_cfg, new_cfg, body)
+        payload, request, snapshot = self._run_config_set(old_cfg, new_cfg, body)
 
         self.assertTrue(payload["success"])
         self.assertNotIn("requires_restart", payload)
         global_topics = [t for t, _ in request.app.config_publisher.publisher.events]
+        camera_topics = [t for t, _ in request.app.config_publisher.camera_events]
         self.assertIn("config/face_recognition", global_topics)
         self.assertIn("config/lpr", global_topics)
         self.assertIn("config/classification", global_topics)
-        self.assertFalse(tracker.snapshot()["restart_required"])
+        self.assertIn("config/cameras/front/face_recognition", camera_topics)
+        self.assertIn("config/cameras/front/lpr", camera_topics)
+        self.assertFalse(snapshot["restart_required"])
+        self.assertEqual(snapshot["pending_changes"], [])
 
     def test_unsafe_ai_updates_blocked_by_tier3_guard(self) -> None:
-        for update_topic, field_data, override in (
+        for update_topic, field_data, override, expected_key in (
             (
                 "config/lpr",
                 {"lpr": {"device": "GPU"}},
                 {"lpr_device": "GPU"},
+                "lpr.device",
             ),
             (
                 "config/face_recognition",
                 {"face_recognition": {"model_size": "large"}},
                 {"face_model_size": "large"},
+                "face_recognition.model_size",
+            ),
+            (
+                "config/face_recognition",
+                {"face_recognition": {"device": "GPU"}},
+                {"face_device": "GPU"},
+                "face_recognition.device",
             ),
             (
                 "config/semantic_search",
                 {"semantic_search": {"model": "jinav2"}},
                 {"semantic_model": "jinav2"},
+                "semantic_search.model",
             ),
         ):
-            with self.subTest(update_topic=update_topic):
+            with self.subTest(update_topic=update_topic, expected_key=expected_key):
                 old_cfg = _make_config()
                 new_cfg = _make_config(**override)
                 body = AppConfigSetBody(
@@ -493,7 +625,9 @@ class TestB3bConfigSetApi(unittest.TestCase):
                     config_data=field_data,
                 )
 
-                payload, request, tracker = self._run_config_set(old_cfg, new_cfg, body)
+                payload, request, snapshot = self._run_config_set(
+                    old_cfg, new_cfg, body
+                )
 
                 self.assertTrue(payload["success"])
                 self.assertTrue(payload["requires_restart"])
@@ -501,7 +635,52 @@ class TestB3bConfigSetApi(unittest.TestCase):
                     t for t, _ in request.app.config_publisher.publisher.events
                 ]
                 self.assertNotIn(update_topic, global_topics)
-                self.assertTrue(tracker.snapshot()["restart_required"])
+                self.assertTrue(snapshot["restart_required"])
+                self.assertEqual(
+                    [e["key"] for e in snapshot["pending_changes"]],
+                    [expected_key],
+                )
+
+    def test_mixed_tier3_shm_failure_and_hot_logger_records_exact_pending_keys(
+        self,
+    ) -> None:
+        old_cfg = _make_config()
+        new_cfg = _make_config(
+            cameras={"front": _make_camera("front", detect_width=1920)},
+            lpr_model_size="large",
+        )
+        body = AppConfigSetBody(
+            requires_restart=0,
+            config_data={
+                "lpr": {"model_size": "large", "min_area": 500},
+                "cameras": {"front": {"detect": {"width": 1920}}},
+                "logger": {"default": "debug"},
+            },
+        )
+
+        with patch.object(app_api, "apply_log_levels"):
+            payload, request, snapshot = self._run_config_set(
+                old_cfg,
+                new_cfg,
+                body,
+                shm_plan={
+                    "feasible": False,
+                    "shm_frame_count": 0,
+                    "reason": "Insufficient /dev/shm for front",
+                },
+            )
+
+        self.assertTrue(payload["success"])
+        self.assertTrue(payload["requires_restart"])
+        global_topics = [t for t, _ in request.app.config_publisher.publisher.events]
+        self.assertNotIn("config/lpr", global_topics)
+        self.assertIn("config/logger", global_topics)
+        pending_keys = [e["key"] for e in snapshot["pending_changes"]]
+        self.assertEqual(
+            set(pending_keys),
+            {"lpr.model_size", "lpr.min_area", "cameras.front.detect.width"},
+        )
+        self.assertNotIn("logger.default", pending_keys)
 
 
 if __name__ == "__main__":

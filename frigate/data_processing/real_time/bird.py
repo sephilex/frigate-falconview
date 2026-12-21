@@ -35,6 +35,7 @@ class BirdRealTimeProcessor(RealTimeProcessorApi):
         metrics: DataProcessorMetrics,
     ):
         super().__init__(config, metrics)
+        self._shutdown = False
         self.interpreter: Interpreter | None = None
         self.sub_label_publisher = sub_label_publisher
         self.tensor_input_details: list[dict[str, Any]] | None = None
@@ -81,6 +82,9 @@ class BirdRealTimeProcessor(RealTimeProcessorApi):
             logger.error(f"Failed to download {path}: {e}")
 
     def __build_detector(self) -> None:
+        if getattr(self, "_shutdown", False):
+            logger.debug("Skipping bird detector build after shutdown")
+            return
         # Suppress TFLite delegate creation messages that bypass Python logging
         with suppress_stderr_during("tflite_interpreter_init"):
             self.interpreter = Interpreter(
@@ -185,6 +189,7 @@ class BirdRealTimeProcessor(RealTimeProcessorApi):
 
     def shutdown(self) -> None:
         """Release bird classification interpreter and cached state."""
+        self._shutdown = True
         self.interpreter = None
         self.tensor_input_details = None
         self.tensor_output_details = None

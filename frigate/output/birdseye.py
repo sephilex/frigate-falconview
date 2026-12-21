@@ -759,23 +759,27 @@ class BirdsEyeFrameManager:
         if camera_config is None:
             return False, False
 
+        cam_state = self.cameras.get(camera)
+        if cam_state is None:
+            return False, False
+
         force_update = False
 
         # disabling birdseye is a little tricky
         if not camera_config.birdseye.enabled or not camera_config.enabled:
             # if we've rendered a frame (we have a value for last_active_frame)
             # then we need to set it to zero
-            if self.cameras[camera]["last_active_frame"] > 0:
-                self.cameras[camera]["last_active_frame"] = 0
+            if cam_state["last_active_frame"] > 0:
+                cam_state["last_active_frame"] = 0
                 force_update = True
             else:
                 return False, False
 
         # update the last active frame for the camera
-        self.cameras[camera]["current_frame"] = frame.copy()
-        self.cameras[camera]["current_frame_time"] = frame_time
+        cam_state["current_frame"] = frame.copy()
+        cam_state["current_frame_time"] = frame_time
         if self.camera_active(camera_config.birdseye.mode, object_count, motion_count):
-            self.cameras[camera]["last_active_frame"] = frame_time
+            cam_state["last_active_frame"] = frame_time
 
         now = datetime.datetime.now().timestamp()
 

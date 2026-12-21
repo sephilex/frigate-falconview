@@ -551,8 +551,19 @@ class TestLiveUiAndTelemetryHotReload(unittest.TestCase):
             patch("frigate.stats.emitter.ConfigSubscriber") as mock_sub_cls,
             patch("frigate.stats.emitter.LoggerConfigSubscriber") as mock_log_sub_cls,
         ):
-            mock_sub = mock_sub_cls.return_value
-            mock_sub.check_for_update.return_value = (None, None)
+            mock_telemetry_sub = MagicMock()
+            mock_telemetry_sub.check_for_update.return_value = (None, None)
+            mock_mqtt_sub = MagicMock()
+            mock_mqtt_sub.check_for_update.return_value = (None, None)
+
+            def _make_config_sub(topic: str, **_kwargs):
+                if topic == "config/telemetry":
+                    return mock_telemetry_sub
+                if topic == "config/mqtt":
+                    return mock_mqtt_sub
+                raise AssertionError(f"Unexpected ConfigSubscriber topic: {topic}")
+
+            mock_sub_cls.side_effect = _make_config_sub
             mock_log_sub = mock_log_sub_cls.return_value
             emitter = StatsEmitter(cfg_on, tracking, MpEvent(), config_holder=holder)
             self.addCleanup(emitter.stop)
@@ -589,7 +600,7 @@ class TestLiveUiAndTelemetryHotReload(unittest.TestCase):
             with patch(
                 "frigate.stats.emitter.get_latest_version", return_value="0.18.0"
             ):
-                mock_sub.check_for_update.side_effect = [
+                mock_telemetry_sub.check_for_update.side_effect = [
                     ("config/telemetry", TelemetryConfig(version_check=True)),
                     (None, None),
                 ]

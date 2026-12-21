@@ -17,13 +17,18 @@ from frigate.config.classification import (
     SemanticSearchConfig,
     SemanticSearchModelEnum,
 )
+
+# Import EmbeddingMaintainer before data_processing to avoid circular import
+# when running this test module standalone.
+# isort: off
+from frigate.embeddings.maintainer import EmbeddingMaintainer
 from frigate.data_processing.post.license_plate import LicensePlatePostProcessor
 from frigate.data_processing.real_time.bird import BirdRealTimeProcessor
 from frigate.data_processing.real_time.face import FaceRealTimeProcessor
 from frigate.data_processing.real_time.license_plate import (
     LicensePlateRealTimeProcessor,
 )
-from frigate.embeddings.maintainer import EmbeddingMaintainer
+# isort: on
 
 
 def _make_camera(
@@ -131,7 +136,7 @@ def _make_bird_processor(config: SimpleNamespace) -> BirdRealTimeProcessor:
 class TestShmRefreshCleanup(unittest.TestCase):
     """Verify CameraConfigUpdateEnum.refresh closes stale SHM frame slots."""
 
-    def test_refresh_calls_close_prefix_for_each_camera(self) -> None:
+    def test_refresh_prefers_close_camera_slots_for_each_camera(self) -> None:
         maintainer = _make_maintainer()
         maintainer.config_updater.check_for_updates.return_value = {
             CameraConfigUpdateEnum.refresh.name: ["front", "driveway"]
@@ -140,7 +145,28 @@ class TestShmRefreshCleanup(unittest.TestCase):
         maintainer._check_camera_config_updates()
 
         self.assertEqual(
-            maintainer.frame_manager.close_prefix.call_args_list,
+            maintainer.frame_manager.close_camera_slots.call_args_list,
+            [
+                unittest.mock.call("front"),
+                unittest.mock.call("driveway"),
+            ],
+        )
+        maintainer.frame_manager.close_prefix.assert_not_called()
+
+    def test_refresh_falls_back_to_close_prefix_when_no_close_camera_slots(
+        self,
+    ) -> None:
+        maintainer = _make_maintainer()
+        close_prefix = MagicMock()
+        maintainer.frame_manager = SimpleNamespace(close_prefix=close_prefix)
+        maintainer.config_updater.check_for_updates.return_value = {
+            CameraConfigUpdateEnum.refresh.name: ["front", "driveway"]
+        }
+
+        maintainer._check_camera_config_updates()
+
+        self.assertEqual(
+            close_prefix.call_args_list,
             [
                 unittest.mock.call("front_frame"),
                 unittest.mock.call("driveway_frame"),
@@ -270,12 +296,14 @@ class TestFaceRecognitionHotReload(unittest.TestCase):
         ]
 
         with (
-            patch("frigate.embeddings.maintainer.FaceRealTimeProcessor") as mock_cls,
+            patch.object(
+                FaceRealTimeProcessor, "__init__", return_value=None
+            ) as mock_init,
             self.assertLogs("frigate.embeddings.maintainer", level="WARNING") as cm,
         ):
             maintainer._check_enrichment_config_updates()
 
-        mock_cls.assert_not_called()
+        mock_init.assert_not_called()
         self.assertIs(proc.recognizer, orig_recognizer)
         self.assertEqual(
             maintainer.config.face_recognition.model_size, ModelSizeEnum.small
@@ -284,6 +312,51 @@ class TestFaceRecognitionHotReload(unittest.TestCase):
         self.assertTrue(
             any("model_size" in msg and "restart" in msg for msg in cm.output)
         )
+
+    def test_device_change_while_enabled_is_blocked_with_warning(self) -> None:
+        initial = FaceRecognitionConfig(
+            enabled=True, device="CPU", recognition_threshold=0.9
+        )
+        maintainer = _make_maintainer(face_config=initial)
+        proc = _make_face_processor(maintainer.config)
+        orig_recognizer = proc.recognizer
+        maintainer.realtime_processors.append(proc)
+
+        updated = FaceRecognitionConfig(
+            enabled=True, device="GPU", recognition_threshold=0.81
+        )
+        maintainer.enrichment_config_subscriber.check_for_update.side_effect = [
+            ("config/face_recognition", updated),
+            (None, None),
+        ]
+
+        with (
+            patch.object(
+                FaceRealTimeProcessor, "__init__", return_value=None
+            ) as mock_init,
+            self.assertLogs("frigate.embeddings.maintainer", level="WARNING") as cm,
+        ):
+            maintainer._check_enrichment_config_updates()
+
+        mock_init.assert_not_called()
+        self.assertIs(proc.recognizer, orig_recognizer)
+        self.assertEqual(maintainer.config.face_recognition.device, "CPU")
+        self.assertEqual(proc.face_config.recognition_threshold, 0.81)
+        self.assertTrue(any("device" in msg and "restart" in msg for msg in cm.output))
+
+    def test_build_detector_after_shutdown_is_noop(self) -> None:
+        maintainer = _make_maintainer(face_config=FaceRecognitionConfig(enabled=True))
+        proc = _make_face_processor(maintainer.config)
+        proc._shutdown = False
+        proc.shutdown()
+
+        with patch(
+            "frigate.data_processing.real_time.face.cv2.FaceDetectorYN.create"
+        ) as mock_create:
+            proc._FaceRealTimeProcessor__build_detector()
+
+        mock_create.assert_not_called()
+        self.assertIsNone(proc.face_detector)
 
     def test_lazy_startup_exception_logs_and_keeps_maintainer_alive(self) -> None:
         maintainer = _make_maintainer(face_config=FaceRecognitionConfig(enabled=False))
@@ -601,6 +674,19 @@ class TestBirdClassificationHotReload(unittest.TestCase):
             maintainer._check_enrichment_config_updates()
 
         self.assertEqual(maintainer.realtime_processors, [])
+
+    def test_build_detector_after_shutdown_is_noop(self) -> None:
+        initial = ClassificationConfig(bird=BirdClassificationConfig(enabled=True))
+        maintainer = _make_maintainer(classification_config=initial)
+        proc = _make_bird_processor(maintainer.config)
+        proc._shutdown = False
+        proc.shutdown()
+
+        with patch("frigate.data_processing.real_time.bird.Interpreter") as mock_interp:
+            proc._BirdRealTimeProcessor__build_detector()
+
+        mock_interp.assert_not_called()
+        self.assertIsNone(proc.interpreter)
 
 
 class TestSemanticSearchReloadGuard(unittest.TestCase):
