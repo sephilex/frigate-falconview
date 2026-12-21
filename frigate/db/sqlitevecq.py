@@ -19,7 +19,7 @@ class SqliteVecQueueDatabase(SqliteQueueDatabase):
         self.load_vec_extension: bool = load_vec_extension
         # no extension necessary, sqlite will load correctly for each platform
         self.sqlite_vec_path = "/usr/local/lib/vec0"
-        self.upsert_lock = threading.Lock()
+        self.upsert_lock = threading.RLock()
         super().__init__(*args, **kwargs)
 
     def _connect(self, *args: Any, **kwargs: Any) -> sqlite3.Connection:
@@ -72,19 +72,22 @@ class SqliteVecQueueDatabase(SqliteQueueDatabase):
         )
         return cursor.fetchone() is not None
 
-    def _delete_embeddings(self, table: str, event_ids: list[str]) -> None:
+    def _delete_embeddings(self, table: str, event_ids: list[str]) -> bool:
         """Delete embeddings for the given events, if the table exists.
 
         Embeddings outlive the events they belong to when semantic search is
         disabled, so deletes are attempted regardless of the current config.
+
+        Returns:
+            True when the delete executed cleanly, False if skipped or failed.
         """
         if not event_ids or not self.load_vec_extension:
-            return
+            return False
 
         # the embeddings tables are only created once semantic search has run
         if not self._table_exists(table):
             logger.debug("Skipping %s cleanup, table does not exist", table)
-            return
+            return False
 
         ids = ",".join(["?" for _ in event_ids])
 
@@ -93,6 +96,9 @@ class SqliteVecQueueDatabase(SqliteQueueDatabase):
             self.execute_write(f"DELETE FROM {table} WHERE id IN ({ids})", event_ids)
         except DatabaseError:
             logger.exception("Failed to delete embeddings from %s", table)
+            return False
+
+        return True
 
     def delete_embeddings_thumbnail(self, event_ids: list[str]) -> None:
         self._delete_embeddings("vec_thumbnails", event_ids)

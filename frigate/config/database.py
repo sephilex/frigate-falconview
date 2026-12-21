@@ -67,6 +67,12 @@ class SqliteConfig(FrigateBaseModel):
         title="Cache size (MB)",
         description="Size of the SQLite page cache for each database connection, in megabytes.",
     )
+    vector_index_idle_unload: int = Field(
+        default=600,
+        ge=0,
+        title="Vector index idle unload (seconds)",
+        description="Seconds of inactivity after which the in-memory SQLite vector search index is unloaded and reloaded on the next search. Set to 0 to keep it loaded.",
+    )
     vacuum: SqliteVacuumConfig = Field(
         default_factory=SqliteVacuumConfig,
         title="Vacuum",

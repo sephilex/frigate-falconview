@@ -93,9 +93,13 @@ FRIGATE_TABLES: tuple[str, ...] = (
 )
 
 # FalconView migrations after the baseline, in the 500+ range so they never
-# collide with upstream numbers. Each exists in migrations/ and, with the same
-# name, in migrations_pg/, and the SQLite import tool knows their tables.
-FALCONVIEW_MIGRATIONS: tuple[str, ...] = ("500_fv_create_notify_tables",)
+# collide with upstream numbers. Schema-table migrations have a matching file
+# in migrations_pg/, while SQLite-only index parity migrations (such as 501)
+# are covered on PostgreSQL by baseline.sql and 002_recordings_summary_covering.
+FALCONVIEW_MIGRATIONS: tuple[str, ...] = (
+    "500_fv_create_notify_tables",
+    "501_fv_recordings_summary_covering",
+)
 
 MIGRATIONS_PG_DIR = Path(frigate.db.migrations_pg.__file__).parent
 

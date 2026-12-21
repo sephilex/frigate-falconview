@@ -270,6 +270,8 @@ jobs:
             frigate.test.test_db_factory \
             frigate.test.test_db_maintenance \
             frigate.test.test_vector_store_sqlite \
+            frigate.test.test_sqlite_numpy_vector \
+            frigate.test.test_sqlite_recordings_summary_index \
             frigate.test.test_sqlitevecq_embeddings \
             frigate.test.test_sqlitevecq_regexp \
             frigate.test.test_memory_and_lazy_embeddings \
@@ -326,6 +328,8 @@ jobs:
           docker run --rm --entrypoint python3 "${IMAGE}" -u -m unittest -v \
             frigate.test.test_db_factory \
             frigate.test.test_vector_store_sqlite \
+            frigate.test.test_sqlite_numpy_vector \
+            frigate.test.test_sqlite_recordings_summary_index \
             frigate.test.test_sqlitevecq_embeddings \
             frigate.test.test_memory_and_lazy_embeddings \
             frigate.test.test_query_perf_and_affinity \

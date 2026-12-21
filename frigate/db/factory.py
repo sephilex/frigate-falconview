@@ -114,6 +114,7 @@ def create_database(
         pragmas=build_sqlite_pragmas(cfg.sqlite),
         timeout=timeout,
         load_vec_extension=vectors,
+        vector_index_idle_unload=cfg.sqlite.vector_index_idle_unload,
     )
 
 

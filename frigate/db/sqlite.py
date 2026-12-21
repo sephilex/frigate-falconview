@@ -7,6 +7,10 @@ from typing import Any
 from frigate.config.database import SqliteConfig
 from frigate.db.sqlitevecq import SqliteVecQueueDatabase
 from frigate.db.vector.base import VECTOR_TABLES, VectorKind, vector_table
+from frigate.db.vector.sqlite_numpy import (
+    DEFAULT_IDLE_UNLOAD_SECONDS,
+    SqliteNumpyVectorIndex,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +41,54 @@ def build_sqlite_pragmas(cfg: SqliteConfig) -> dict[str, Any]:
 
 class FrigateSqliteDatabase(SqliteVecQueueDatabase):
     """Queue backed SQLite database that also implements the vector read API."""
+
+    def __init__(
+        self,
+        *args: Any,
+        vector_index_idle_unload: int = DEFAULT_IDLE_UNLOAD_SECONDS,
+        enable_vector_index: bool = True,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._vector_index: SqliteNumpyVectorIndex | None = (
+            SqliteNumpyVectorIndex(self, idle_timeout=vector_index_idle_unload)
+            if enable_vector_index
+            else None
+        )
+
+    def stop(self) -> Any:
+        """Stop the idle vector index watcher before closing the queue."""
+        if self._vector_index is not None:
+            self._vector_index.stop()
+        return super().stop()
+
+    def create_embeddings_tables(self) -> None:
+        """Create vec0 tables and initialize the quantized numpy cache tables."""
+        super().create_embeddings_tables()
+        if self._vector_index is not None and self.load_vec_extension:
+            self._vector_index.on_tables_created()
+
+    def drop_embeddings_tables(self) -> None:
+        """Drop vec0 tables and invalidate the quantized numpy vector cache."""
+        super().drop_embeddings_tables()
+        if self._vector_index is not None:
+            self._vector_index.on_tables_dropped()
+
+    def _kind_for_table(self, table: str, column: str) -> VectorKind | None:
+        for kind, target in VECTOR_TABLES.items():
+            if target == (table, column):
+                return kind
+        return None
+
+    def delete_embeddings_thumbnail(self, event_ids: list[str]) -> None:
+        deleted = self._delete_embeddings("vec_thumbnails", event_ids)
+        if deleted and self._vector_index is not None:
+            self._vector_index.on_delete("thumbnail", event_ids)
+
+    def delete_embeddings_description(self, event_ids: list[str]) -> None:
+        deleted = self._delete_embeddings("vec_descriptions", event_ids)
+        if deleted and self._vector_index is not None:
+            self._vector_index.on_delete("description", event_ids)
 
     def _vec_extension_loaded(self) -> bool:
         """Read the flag again, connecting may have turned it off."""
@@ -103,10 +155,14 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
             ValueError: If table and column are not a known embeddings column,
                 they are interpolated into the SQL
         """
-        if (table, column) not in VECTOR_TABLES.values():
+        kind = self._kind_for_table(table, column)
+        if kind is None:
             raise ValueError(f"Unknown embeddings table {table}.{column}")
 
-        super().upsert_embeddings(table, column, embeddings)
+        with self.upsert_lock:
+            super().upsert_embeddings(table, column, embeddings)
+            if self._vector_index is not None and self.load_vec_extension:
+                self._vector_index.on_upsert(kind, embeddings)
 
     def search_embeddings(
         self,
@@ -139,6 +195,24 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
 
         table, column = source
 
+        if event_ids is not None and not event_ids:
+            return []
+
+        if self._vector_index is not None:
+            indexed = self._vector_index.search(kind, query, k=k, event_ids=event_ids)
+            if indexed is not None:
+                return indexed
+
+        return self._search_embeddings_vec0(table, column, query, k, event_ids)
+
+    def _search_embeddings_vec0(
+        self,
+        table: str,
+        column: str,
+        query: bytes,
+        k: int,
+        event_ids: list[str] | None,
+    ) -> list[tuple[str, float]]:
         # k is validated above, so it is safe to inline as vec0 expects
         base_sql = f"""
             SELECT
