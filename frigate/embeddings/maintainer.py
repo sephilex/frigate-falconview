@@ -2,8 +2,10 @@
 
 import base64
 import datetime
+import gc
 import json
 import logging
+import os
 import threading
 from multiprocessing.synchronize import Event as MpEvent
 from typing import Any
@@ -36,6 +38,7 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateSubscriber,
 )
 from frigate.config.classification import ObjectClassificationType
+from frigate.const import FACE_DIR
 from frigate.data_processing.common.license_plate.model import (
     LicensePlateModelRunner,
 )
@@ -72,6 +75,7 @@ from frigate.types import TrackedObjectUpdateTypesEnum
 from frigate.util.builtin import serialize
 from frigate.util.file import get_event_thumbnail_bytes
 from frigate.util.image import SharedMemoryFrameManager
+from frigate.util.memory import trim_heap
 
 from .embeddings import (
     TEXT_MODEL_SEMANTIC_SEARCH_DISABLED,
@@ -122,6 +126,7 @@ class EmbeddingMaintainer(threading.Thread):
                 CameraConfigUpdateEnum.motion,
                 CameraConfigUpdateEnum.objects,
                 CameraConfigUpdateEnum.object_genai,
+                CameraConfigUpdateEnum.refresh,
                 CameraConfigUpdateEnum.review,
                 CameraConfigUpdateEnum.review_genai,
                 CameraConfigUpdateEnum.semantic_search,
@@ -175,8 +180,9 @@ class EmbeddingMaintainer(threading.Thread):
         self.detected_license_plates: dict[str, dict[str, Any]] = {}
 
         # model runners to share between realtime and post processors
+        self.lpr_model_runner: LicensePlateModelRunner | None = None
         if self.config.lpr.enabled:
-            lpr_model_runner = LicensePlateModelRunner(
+            self.lpr_model_runner = LicensePlateModelRunner(
                 self.requestor,
                 device=self.config.lpr.device,
                 model_size=self.config.lpr.model_size,
@@ -208,7 +214,7 @@ class EmbeddingMaintainer(threading.Thread):
                     self.requestor,
                     self.event_metadata_publisher,
                     metrics,
-                    lpr_model_runner,
+                    self.lpr_model_runner,
                     self.detected_license_plates,
                 )
             )
@@ -241,7 +247,7 @@ class EmbeddingMaintainer(threading.Thread):
                     self.requestor,
                     self.event_metadata_publisher,
                     metrics,
-                    lpr_model_runner,
+                    self.lpr_model_runner,
                     self.detected_license_plates,
                 )
             )
@@ -324,6 +330,13 @@ class EmbeddingMaintainer(threading.Thread):
         """Apply camera config updates and register newly enabled processors."""
         updated_topics = self.config_updater.check_for_updates()
 
+        refreshed_cameras = updated_topics.get(CameraConfigUpdateEnum.refresh.name, [])
+        if refreshed_cameras:
+            close_prefix = getattr(self.frame_manager, "close_prefix", None)
+            if callable(close_prefix):
+                for camera in refreshed_cameras:
+                    close_prefix(f"{camera}_frame")
+
         if updated_topics.keys() & GENAI_UPDATE_TOPICS:
             self._sync_genai_processors()
 
@@ -380,6 +393,18 @@ class EmbeddingMaintainer(threading.Thread):
                 self._handle_custom_classification_update(topic, payload)
                 continue
 
+            if topic == "config/face_recognition":
+                self._handle_face_recognition_update(topic, payload)
+                continue
+
+            if topic == "config/lpr":
+                self._handle_lpr_update(topic, payload)
+                continue
+
+            if topic == "config/classification":
+                self._handle_classification_update(topic, payload)
+                continue
+
             if topic == "config/logger":
                 if payload is not None:
                     self.config.logger = payload
@@ -411,8 +436,35 @@ class EmbeddingMaintainer(threading.Thread):
                             )
             elif topic == "config/semantic_search":
                 if payload is not None:
-                    self.config.semantic_search = payload
-                    idle_unload = getattr(payload, "text_model_idle_unload", None)
+                    current = self.config.semantic_search
+                    updates: dict[str, Any] = {}
+                    if self.embeddings is None and payload.enabled:
+                        logger.warning(
+                            "Enabling semantic_search requires a restart; keeping semantic_search disabled"
+                        )
+                        updates["enabled"] = False
+                    elif self.embeddings is not None and (
+                        payload.model != current.model
+                        or payload.model_size != current.model_size
+                        or payload.device != current.device
+                    ):
+                        logger.warning(
+                            "Semantic search model, model_size, or device change requires a restart; keeping active model %s",
+                            current.model,
+                        )
+                        updates["model"] = current.model
+                        updates["model_size"] = current.model_size
+                        updates["device"] = current.device
+
+                    effective_payload = (
+                        payload.model_copy(update=updates)
+                        if updates and hasattr(payload, "model_copy")
+                        else payload
+                    )
+                    self.config.semantic_search = effective_payload
+                    idle_unload = getattr(
+                        effective_payload, "text_model_idle_unload", None
+                    )
                     if self.embeddings is not None and idle_unload is not None:
                         try:
                             self.embeddings.update_idle_unload(idle_unload)
@@ -434,6 +486,227 @@ class EmbeddingMaintainer(threading.Thread):
 
             for processor in self.post_processors:
                 processor.update_config(topic, payload)
+
+    def _handle_face_recognition_update(self, topic: str, payload: Any) -> None:
+        """Apply live updates, teardown, or lazy startup for face recognition."""
+        if payload is None:
+            return
+
+        existing_processors = [
+            p for p in self.realtime_processors if isinstance(p, FaceRealTimeProcessor)
+        ]
+
+        if not payload.enabled:
+            self.config.face_recognition = payload
+            if existing_processors:
+                for processor in existing_processors:
+                    processor.shutdown()
+                self.realtime_processors = [
+                    p
+                    for p in self.realtime_processors
+                    if not isinstance(p, FaceRealTimeProcessor)
+                ]
+                existing_processors.clear()
+                gc.collect()
+                trim_heap()
+                logger.info("Disabled face recognition processor and reclaimed memory")
+            return
+
+        if not existing_processors:
+            self.config.face_recognition = payload
+            try:
+                os.makedirs(FACE_DIR, exist_ok=True)
+                processor = FaceRealTimeProcessor(
+                    self.config,
+                    self.requestor,
+                    self.event_metadata_publisher,
+                    self.metrics,
+                )
+            except Exception:
+                logger.exception("Failed to initialize FaceRealTimeProcessor")
+                return
+
+            self.realtime_processors.append(processor)
+            logger.info("Enabled face recognition processor dynamically")
+            return
+
+        current = self.config.face_recognition
+        effective_payload = payload
+        if payload.model_size != current.model_size:
+            logger.warning(
+                "Face recognition model_size change requires a restart; keeping active model_size=%s",
+                current.model_size,
+            )
+            if hasattr(payload, "model_copy"):
+                effective_payload = payload.model_copy(
+                    update={"model_size": current.model_size}
+                )
+
+        self.config.face_recognition = effective_payload
+        for processor in existing_processors:
+            processor.update_config(topic, effective_payload)
+
+    def _handle_lpr_update(self, topic: str, payload: Any) -> None:
+        """Apply live updates, teardown, or lazy startup for LPR."""
+        if payload is None:
+            return
+
+        existing_rt = [
+            p
+            for p in self.realtime_processors
+            if isinstance(p, LicensePlateRealTimeProcessor)
+        ]
+        existing_post = [
+            p for p in self.post_processors if isinstance(p, LicensePlatePostProcessor)
+        ]
+        is_initialized = bool(
+            existing_rt or existing_post or self.lpr_model_runner is not None
+        )
+
+        if not payload.enabled:
+            self.config.lpr = payload
+            if is_initialized:
+                for processor in existing_rt:
+                    processor.shutdown()
+                for processor in existing_post:
+                    shutdown_fn = getattr(processor, "shutdown", None)
+                    if callable(shutdown_fn):
+                        shutdown_fn()
+                self.realtime_processors = [
+                    p
+                    for p in self.realtime_processors
+                    if not isinstance(p, LicensePlateRealTimeProcessor)
+                ]
+                self.post_processors = [
+                    p
+                    for p in self.post_processors
+                    if not isinstance(p, LicensePlatePostProcessor)
+                ]
+                self.lpr_model_runner = None
+                self.detected_license_plates.clear()
+                existing_rt.clear()
+                existing_post.clear()
+                gc.collect()
+                trim_heap()
+                logger.info("Disabled LPR processors and reclaimed memory")
+            return
+
+        if not is_initialized:
+            self.config.lpr = payload
+            model_runner: LicensePlateModelRunner | None = None
+            rt_processor: LicensePlateRealTimeProcessor | None = None
+            post_processor: LicensePlatePostProcessor | None = None
+            try:
+                model_runner = LicensePlateModelRunner(
+                    self.requestor,
+                    device=payload.device,
+                    model_size=payload.model_size,
+                )
+                rt_processor = LicensePlateRealTimeProcessor(
+                    self.config,
+                    self.requestor,
+                    self.event_metadata_publisher,
+                    self.metrics,
+                    model_runner,
+                    self.detected_license_plates,
+                )
+                post_processor = LicensePlatePostProcessor(
+                    self.config,
+                    self.requestor,
+                    self.event_metadata_publisher,
+                    self.metrics,
+                    model_runner,
+                    self.detected_license_plates,
+                )
+            except Exception:
+                if rt_processor is not None:
+                    rt_processor.shutdown()
+                if post_processor is not None:
+                    post_processor.shutdown()
+                model_runner = None
+                rt_processor = None
+                post_processor = None
+                gc.collect()
+                trim_heap()
+                logger.exception("Failed to initialize LPR processors")
+                return
+
+            self.lpr_model_runner = model_runner
+            self.realtime_processors.append(rt_processor)
+            self.post_processors.append(post_processor)
+            logger.info("Enabled LPR processors dynamically")
+            return
+
+        current = self.config.lpr
+        effective_payload = payload
+        if payload.model_size != current.model_size or payload.device != current.device:
+            logger.warning(
+                "LPR model_size or device change requires a restart; keeping active model_size=%s device=%s",
+                current.model_size,
+                current.device,
+            )
+            if hasattr(payload, "model_copy"):
+                effective_payload = payload.model_copy(
+                    update={
+                        "model_size": current.model_size,
+                        "device": current.device,
+                    }
+                )
+
+        self.config.lpr = effective_payload
+        for processor in existing_rt:
+            processor.update_config(topic, effective_payload)
+        for processor in existing_post:
+            processor.update_config(topic, effective_payload)
+
+    def _handle_classification_update(self, topic: str, payload: Any) -> None:
+        """Apply live updates, teardown, or lazy startup for bird classification."""
+        if payload is None:
+            return
+
+        self.config.classification = payload
+        bird_config = getattr(payload, "bird", None)
+        if bird_config is None:
+            return
+
+        existing_bird = [
+            p for p in self.realtime_processors if isinstance(p, BirdRealTimeProcessor)
+        ]
+
+        if not bird_config.enabled:
+            if existing_bird:
+                for processor in existing_bird:
+                    processor.shutdown()
+                self.realtime_processors = [
+                    p
+                    for p in self.realtime_processors
+                    if not isinstance(p, BirdRealTimeProcessor)
+                ]
+                existing_bird.clear()
+                gc.collect()
+                trim_heap()
+                logger.info(
+                    "Disabled bird classification processor and reclaimed memory"
+                )
+            return
+
+        if not existing_bird:
+            try:
+                processor = BirdRealTimeProcessor(
+                    self.config,
+                    self.event_metadata_publisher,
+                    self.metrics,
+                )
+            except Exception:
+                logger.exception("Failed to initialize BirdRealTimeProcessor")
+                return
+
+            self.realtime_processors.append(processor)
+            logger.info("Enabled bird classification processor dynamically")
+            return
+
+        for processor in existing_bird:
+            processor.update_config(topic, payload)
 
     def _remove_custom_classification_processor(self, model_name: str) -> None:
         """Shut down and drop any running processor for a custom model."""

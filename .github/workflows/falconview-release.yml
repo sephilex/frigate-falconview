@@ -289,7 +289,11 @@ jobs:
             frigate.test.test_falconview_hot_reload \
             frigate.test.test_falconview_notify \
             frigate.test.test_falconview_notify_engine \
-            frigate.test.test_falconview_trajectory
+            frigate.test.test_falconview_trajectory \
+            frigate.test.test_falconview_b3b_camera_recycle \
+            frigate.test.test_falconview_b3b_mqtt_reload \
+            frigate.test.test_falconview_b3b_ai_reload \
+            frigate.test.test_falconview_b3b_api
 
   test_container_arm64:
     name: Verify Built Image (arm64)
@@ -332,7 +336,11 @@ jobs:
             frigate.test.test_falconview_hot_reload \
             frigate.test.test_falconview_notify \
             frigate.test.test_falconview_notify_engine \
-            frigate.test.test_falconview_trajectory
+            frigate.test.test_falconview_trajectory \
+            frigate.test.test_falconview_b3b_camera_recycle \
+            frigate.test.test_falconview_b3b_mqtt_reload \
+            frigate.test.test_falconview_b3b_ai_reload \
+            frigate.test.test_falconview_b3b_api
 
   publish:
     name: Publish Multi-Arch & RK Tags

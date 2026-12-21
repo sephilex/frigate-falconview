@@ -81,9 +81,12 @@ class TrackedObjectProcessor(threading.Thread):
             self.config.cameras,
             [
                 CameraConfigUpdateEnum.add,
+                CameraConfigUpdateEnum.detect,
                 CameraConfigUpdateEnum.enabled,
                 CameraConfigUpdateEnum.motion,
+                CameraConfigUpdateEnum.mqtt,
                 CameraConfigUpdateEnum.objects,
+                CameraConfigUpdateEnum.refresh,
                 CameraConfigUpdateEnum.remove,
                 CameraConfigUpdateEnum.timestamp_style,
                 CameraConfigUpdateEnum.zones,
@@ -719,6 +722,16 @@ class TrackedObjectProcessor(threading.Thread):
                         {"enabled": False, "motion": 0, "objects": []},
                     )
 
+    def handle_camera_refresh(self, camera: str) -> None:
+        """Refresh camera config reference and close stale SHM handles."""
+        updated_config = self.camera_config_subscriber.camera_configs.get(
+            camera
+        ) or self.config.cameras.get(camera)
+        camera_state = self.camera_states.get(camera)
+        if camera_state is not None and updated_config is not None:
+            camera_state.camera_config = updated_config
+        self.frame_manager.close_prefix(f"{camera}_frame")
+
     def run(self) -> None:
         while not self.stop_event.is_set():
             # check for config updates
@@ -745,6 +758,12 @@ class TrackedObjectProcessor(threading.Thread):
                     self.last_motion_detected.pop(camera, None)
 
                 self.requestor.send_data(UPDATE_CAMERA_ACTIVITY, self.camera_activity)
+
+            refreshed_cameras = set(updated_topics.get("detect", [])) | set(
+                updated_topics.get("refresh", [])
+            )
+            for camera in refreshed_cameras:
+                self.handle_camera_refresh(camera)
 
             # manage camera disabled state
             for camera, config in self.config.cameras.items():

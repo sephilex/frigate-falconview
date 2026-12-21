@@ -177,11 +177,20 @@ class BirdRealTimeProcessor(RealTimeProcessorApi):
 
     def update_config(self, topic: str, payload: Any) -> None:
         """Update bird classification config at runtime."""
-        if topic != self.CONFIG_UPDATE_TOPIC:
+        if topic != self.CONFIG_UPDATE_TOPIC or payload is None:
             return
 
         self.config.classification = payload
         logger.debug("Bird classification config updated dynamically")
+
+    def shutdown(self) -> None:
+        """Release bird classification interpreter and cached state."""
+        self.interpreter = None
+        self.tensor_input_details = None
+        self.tensor_output_details = None
+        self.detected_birds.clear()
+        self.labelmap.clear()
+        logger.debug("BirdRealTimeProcessor shut down")
 
     def handle_request(
         self, topic: str, request_data: dict[str, Any]

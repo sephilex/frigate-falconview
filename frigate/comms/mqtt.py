@@ -11,6 +11,19 @@ from frigate.config import FrigateConfig
 
 logger = logging.getLogger(__name__)
 
+_RECONNECT_FIELDS = (
+    "host",
+    "port",
+    "topic_prefix",
+    "client_id",
+    "user",
+    "password",
+    "tls_ca_certs",
+    "tls_client_cert",
+    "tls_client_key",
+    "tls_insecure",
+)
+
 
 class MqttClient(Communicator):
     """Frigate wrapper for mqtt client."""
@@ -19,28 +32,164 @@ class MqttClient(Communicator):
         self.config = config
         self.mqtt_config = config.mqtt
         self.connected = False
+        self.client: mqtt.Client | None = None
+        self._dispatcher: Callable | None = None
+        self._lock = threading.RLock()
 
     def subscribe(self, receiver: Callable) -> None:
         """Wrapper for allowing dispatcher to subscribe."""
         self._dispatcher = receiver
-        self._start()
+        if self.mqtt_config.enabled:
+            self._start()
+
+    def _publish_on_client(
+        self,
+        client: mqtt.Client,
+        prefix: str,
+        qos: int,
+        topic: str,
+        payload: Any,
+        retain: bool = False,
+    ) -> None:
+        """Publish directly to a specific paho client instance."""
+        try:
+            client.publish(
+                f"{prefix}/{topic}",
+                payload,
+                qos=qos,
+                retain=retain,
+            )
+        except Exception as err:
+            logger.warning("Failed to publish MQTT topic %s: %s", topic, err)
+
+    def _teardown_client(self, old_client: mqtt.Client) -> None:
+        """Disconnect and stop a paho client outside the internal lock."""
+        try:
+            old_client.disconnect()
+        except Exception as err:
+            logger.warning("Failed to disconnect MQTT client cleanly: %s", err)
+
+        # Never call loop_stop() from the paho client's own network thread
+        if threading.current_thread() is not getattr(old_client, "_thread", None):
+            try:
+                old_client.loop_stop()
+            except Exception as err:
+                logger.warning("Failed to stop MQTT client loop cleanly: %s", err)
 
     def publish(self, topic: str, payload: Any, retain: bool = False) -> None:
         """Wrapper for publishing when client is in valid state."""
-        if not self.connected:
-            logger.debug(f"Unable to publish to {topic}: client is not connected")
-            return
+        with self._lock:
+            mqtt_config = self.mqtt_config
+            if not mqtt_config.enabled:
+                return
+            if not self.connected or self.client is None:
+                logger.debug("Unable to publish to %s: client is not connected", topic)
+                return
+            client = self.client
+            prefix = mqtt_config.topic_prefix
+            qos = mqtt_config.qos
 
-        self.client.publish(
-            f"{self.mqtt_config.topic_prefix}/{topic}",
-            payload,
-            qos=self.config.mqtt.qos,
-            retain=retain,
-        )
+            client.publish(
+                f"{prefix}/{topic}",
+                payload,
+                qos=qos,
+                retain=retain,
+            )
 
     def stop(self) -> None:
-        self.publish("available", "stopped", retain=True)
-        self.client.disconnect()
+        """Stop the MQTT client if it is running."""
+        with self._lock:
+            old_client = self.client
+            mqtt_config = self.mqtt_config
+            if old_client is not None and self.connected:
+                self._publish_on_client(
+                    old_client,
+                    mqtt_config.topic_prefix,
+                    mqtt_config.qos,
+                    "available",
+                    "stopped",
+                    retain=True,
+                )
+            self.client = None
+            self.connected = False
+
+        if old_client is not None:
+            self._teardown_client(old_client)
+
+    def reload(self, new_config: FrigateConfig) -> None:
+        """Reload MQTT client settings from a new configuration."""
+        old_client: mqtt.Client | None = None
+        should_start = False
+
+        with self._lock:
+            old_mqtt = self.mqtt_config
+            new_mqtt = new_config.mqtt
+            self.config = new_config
+            self.mqtt_config = new_mqtt
+
+            old_enabled = bool(old_mqtt.enabled)
+            new_enabled = bool(new_mqtt.enabled)
+
+            if not old_enabled and not new_enabled:
+                return
+
+            if old_enabled and not new_enabled:
+                if self.client is not None and self.connected:
+                    self._publish_on_client(
+                        self.client,
+                        old_mqtt.topic_prefix,
+                        old_mqtt.qos,
+                        "available",
+                        "offline",
+                        retain=True,
+                    )
+                old_client = self.client
+                self.client = None
+                self.connected = False
+            elif not old_enabled and new_enabled:
+                should_start = True
+            else:
+                needs_reconnect = any(
+                    getattr(old_mqtt, field) != getattr(new_mqtt, field)
+                    for field in _RECONNECT_FIELDS
+                )
+                if not needs_reconnect:
+                    if (
+                        old_mqtt.qos != new_mqtt.qos
+                        and self.connected
+                        and self.client is not None
+                    ):
+                        try:
+                            self.client.subscribe(
+                                f"{new_mqtt.topic_prefix}/#", qos=new_mqtt.qos
+                            )
+                        except Exception as err:
+                            logger.warning(
+                                "Failed to re-subscribe MQTT topics with QoS %s: %s",
+                                new_mqtt.qos,
+                                err,
+                            )
+                    return
+
+                if self.client is not None and self.connected:
+                    self._publish_on_client(
+                        self.client,
+                        old_mqtt.topic_prefix,
+                        old_mqtt.qos,
+                        "available",
+                        "offline",
+                        retain=True,
+                    )
+                old_client = self.client
+                self.client = None
+                self.connected = False
+                should_start = True
+
+        if old_client is not None:
+            self._teardown_client(old_client)
+
+        if should_start:
+            self._start()
 
     def _notifications_enabled_in_config(self) -> bool:
         """Whether notifications are configured globally or on any camera.
@@ -192,8 +341,13 @@ class MqttClient(Communicator):
     def on_mqtt_command(
         self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage
     ) -> None:
-        self._dispatcher(
-            message.topic.replace(f"{self.mqtt_config.topic_prefix}/", "", 1),
+        with self._lock:
+            dispatcher = self._dispatcher
+            prefix = self.mqtt_config.topic_prefix
+        if dispatcher is None:
+            return
+        dispatcher(
+            message.topic.replace(f"{prefix}/", "", 1),
             message.payload.decode(),
         )
 
@@ -224,9 +378,15 @@ class MqttClient(Communicator):
                     reason_code.getName(),
                 )
 
-        self.connected = True
+        with self._lock:
+            if client is not self.client:
+                return
+            self.connected = True
+            prefix = self.mqtt_config.topic_prefix
+            qos = self.mqtt_config.qos
+
         logger.debug("MQTT connected")
-        client.subscribe(f"{self.mqtt_config.topic_prefix}/#", qos=self.config.mqtt.qos)
+        client.subscribe(f"{prefix}/#", qos=qos)
         self._set_initial_topics()
 
     def _on_disconnect(
@@ -238,19 +398,26 @@ class MqttClient(Communicator):
         properties: Any,
     ) -> None:
         """Mqtt disconnection callback."""
-        self.connected = False
+        with self._lock:
+            if client is not self.client:
+                return
+            self.connected = False
         logger.error("MQTT disconnected")
 
     def _start(self) -> None:
         """Start mqtt client."""
-        self.client = mqtt.Client(
+        with self._lock:
+            config = self.config
+            mqtt_config = self.mqtt_config
+
+        client = mqtt.Client(
             callback_api_version=CallbackAPIVersion.VERSION2,
-            client_id=self.mqtt_config.client_id,
+            client_id=mqtt_config.client_id,
         )
-        self.client.on_connect = self._on_connect
-        self.client.on_disconnect = self._on_disconnect
-        self.client.will_set(
-            self.mqtt_config.topic_prefix + "/available",
+        client.on_connect = self._on_connect
+        client.on_disconnect = self._on_disconnect
+        client.will_set(
+            mqtt_config.topic_prefix + "/available",
             payload="offline",
             qos=1,
             retain=True,
@@ -278,85 +445,95 @@ class MqttClient(Communicator):
             "notifications",
         ]
 
-        for name in self.config.cameras.keys():
+        for name in config.cameras.keys():
             for callback in callback_types:
-                self.client.message_callback_add(
-                    f"{self.mqtt_config.topic_prefix}/{name}/{callback}/set",
+                client.message_callback_add(
+                    f"{mqtt_config.topic_prefix}/{name}/{callback}/set",
                     self.on_mqtt_command,
                 )
 
             # notifications suspend doesn't follow the /set topic pattern
-            self.client.message_callback_add(
-                f"{self.mqtt_config.topic_prefix}/{name}/notifications/suspend",
+            client.message_callback_add(
+                f"{mqtt_config.topic_prefix}/{name}/notifications/suspend",
                 self.on_mqtt_command,
             )
 
-            if self.config.cameras[name].onvif.host:
-                self.client.message_callback_add(
-                    f"{self.mqtt_config.topic_prefix}/{name}/ptz",
+            if config.cameras[name].onvif.host:
+                client.message_callback_add(
+                    f"{mqtt_config.topic_prefix}/{name}/ptz",
                     self.on_mqtt_command,
                 )
 
-            for mask_name in self.config.cameras[name].motion.mask.keys():
-                self.client.message_callback_add(
-                    f"{self.mqtt_config.topic_prefix}/{name}/motion_mask/{mask_name}/set",
+            for mask_name in config.cameras[name].motion.mask.keys():
+                client.message_callback_add(
+                    f"{mqtt_config.topic_prefix}/{name}/motion_mask/{mask_name}/set",
                     self.on_mqtt_command,
                 )
 
-            for mask_name in self.config.cameras[name].objects.mask.keys():
-                self.client.message_callback_add(
-                    f"{self.mqtt_config.topic_prefix}/{name}/object_mask/{mask_name}/set",
+            for mask_name in config.cameras[name].objects.mask.keys():
+                client.message_callback_add(
+                    f"{mqtt_config.topic_prefix}/{name}/object_mask/{mask_name}/set",
                     self.on_mqtt_command,
                 )
 
-            for zone_name in self.config.cameras[name].zones.keys():
-                self.client.message_callback_add(
-                    f"{self.mqtt_config.topic_prefix}/{name}/zone/{zone_name}/set",
+            for zone_name in config.cameras[name].zones.keys():
+                client.message_callback_add(
+                    f"{mqtt_config.topic_prefix}/{name}/zone/{zone_name}/set",
                     self.on_mqtt_command,
                 )
 
         if self._notifications_enabled_in_config():
-            self.client.message_callback_add(
-                f"{self.mqtt_config.topic_prefix}/notifications/set",
+            client.message_callback_add(
+                f"{mqtt_config.topic_prefix}/notifications/set",
                 self.on_mqtt_command,
             )
 
-        self.client.message_callback_add(
-            f"{self.mqtt_config.topic_prefix}/profile/set",
+        client.message_callback_add(
+            f"{mqtt_config.topic_prefix}/profile/set",
             self.on_mqtt_command,
         )
 
-        self.client.message_callback_add(
-            f"{self.mqtt_config.topic_prefix}/onConnect", self.on_mqtt_command
+        client.message_callback_add(
+            f"{mqtt_config.topic_prefix}/onConnect", self.on_mqtt_command
         )
 
-        self.client.message_callback_add(
-            f"{self.mqtt_config.topic_prefix}/restart", self.on_mqtt_command
+        client.message_callback_add(
+            f"{mqtt_config.topic_prefix}/restart", self.on_mqtt_command
         )
 
-        if self.mqtt_config.tls_ca_certs is not None:
-            if (
-                self.mqtt_config.tls_client_cert is not None
-                and self.mqtt_config.tls_client_key is not None
-            ):
-                self.client.tls_set(
-                    self.mqtt_config.tls_ca_certs,
-                    self.mqtt_config.tls_client_cert,
-                    self.mqtt_config.tls_client_key,
-                )
-            else:
-                self.client.tls_set(self.mqtt_config.tls_ca_certs)
-        if self.mqtt_config.tls_insecure is not None:
-            self.client.tls_insecure_set(self.mqtt_config.tls_insecure)
-        if self.mqtt_config.user is not None:
-            self.client.username_pw_set(
-                self.mqtt_config.user, password=self.mqtt_config.password
-            )
+        try:
+            if mqtt_config.tls_ca_certs is not None:
+                if (
+                    mqtt_config.tls_client_cert is not None
+                    and mqtt_config.tls_client_key is not None
+                ):
+                    client.tls_set(
+                        mqtt_config.tls_ca_certs,
+                        mqtt_config.tls_client_cert,
+                        mqtt_config.tls_client_key,
+                    )
+                else:
+                    client.tls_set(mqtt_config.tls_ca_certs)
+            if mqtt_config.tls_insecure is not None:
+                client.tls_insecure_set(mqtt_config.tls_insecure)
+            if mqtt_config.user is not None:
+                client.username_pw_set(mqtt_config.user, password=mqtt_config.password)
+        except Exception as err:
+            logger.error("Unable to configure MQTT client: %s", err)
+            return
+
+        with self._lock:
+            self.client = client
+
         try:
             # https://stackoverflow.com/a/55390477
             # with connect_async, retries are handled automatically
-            self.client.connect_async(self.mqtt_config.host, self.mqtt_config.port, 60)
-            self.client.loop_start()
-        except Exception as e:
-            logger.error(f"Unable to connect to MQTT server: {e}")
+            client.connect_async(mqtt_config.host, mqtt_config.port, 60)
+            client.loop_start()
+        except Exception as err:
+            logger.error("Unable to connect to MQTT server: %s", err)
+            with self._lock:
+                if self.client is client:
+                    self.client = None
+                    self.connected = False
             return

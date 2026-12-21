@@ -9,6 +9,7 @@ from typing import Any, cast
 from frigate.camera import PTZMetrics
 from frigate.camera.activity_manager import AudioActivityManager, CameraActivityManager
 from frigate.comms.base_communicator import Communicator
+from frigate.comms.mqtt import MqttClient
 from frigate.comms.runtime_state import RuntimeStatePersistence
 from frigate.comms.webpush import WebPushClient
 from frigate.config import BirdseyeModeEnum, FrigateConfig
@@ -112,6 +113,15 @@ class Dispatcher:
             (comm for comm in communicators if isinstance(comm, FalconNotifyClient)),
             None,
         )
+        self.mqtt_client = next(
+            (comm for comm in communicators if isinstance(comm, MqttClient)), None
+        )
+
+    def reload_mqtt(self, config: FrigateConfig) -> None:
+        """Reload MQTT client configuration without restarting Frigate."""
+        self.config = config
+        if self.mqtt_client is not None:
+            self.mqtt_client.reload(config)
 
     def _receive(self, topic: str, payload: Any) -> Any | None:
         """Handle receiving of payload from communicators."""

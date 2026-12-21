@@ -1110,6 +1110,24 @@ class SharedMemoryFrameManager(FrameManager):
             self.shm_store[name].close()
             del self.shm_store[name]
 
+    def close_prefix(self, prefix: str) -> int:
+        """Close and remove cached SHM handles matching prefix without unlinking.
+
+        Returns the number of cached entries closed.
+        """
+        names = [name for name in list(self.shm_store) if name.startswith(prefix)]
+        closed = 0
+        for name in names:
+            shm = self.shm_store.pop(name, None)
+            if shm is None:
+                continue
+            try:
+                shm.close()
+            except (OSError, BufferError, ValueError) as exc:
+                logger.debug("Could not close SHM %s: %s", name, exc)
+            closed += 1
+        return closed
+
     def delete(self, name: str):
         if name in self.shm_store:
             self.shm_store[name].close()

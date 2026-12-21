@@ -94,6 +94,11 @@ class CameraConfigUpdateSubscriber:
             shared = self.config.cameras.setdefault(camera, updated_config)
             self.camera_configs[camera] = shared
             return
+        elif update_type == CameraConfigUpdateEnum.refresh:
+            if self.config is not None:
+                self.config.cameras[camera] = updated_config
+            self.camera_configs[camera] = updated_config
+            return
         elif update_type == CameraConfigUpdateEnum.remove:
             self.config.cameras.pop(camera, None)
             self.camera_configs.pop(camera, None)
@@ -123,6 +128,8 @@ class CameraConfigUpdateSubscriber:
             config.live = updated_config
         elif update_type == CameraConfigUpdateEnum.motion:
             config.motion = updated_config
+        elif update_type == CameraConfigUpdateEnum.mqtt:
+            config.mqtt = updated_config
         elif update_type == CameraConfigUpdateEnum.notifications:
             config.notifications = updated_config
         elif update_type == CameraConfigUpdateEnum.objects:

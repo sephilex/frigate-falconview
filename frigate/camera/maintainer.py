@@ -19,7 +19,10 @@ from frigate.models import Regions
 from frigate.util.builtin import empty_and_close_queue
 from frigate.util.image import SharedMemoryFrameManager, UntrackedSharedMemory
 from frigate.util.object import get_camera_regions_grid
-from frigate.util.services import calculate_shm_requirements
+from frigate.util.services import (
+    calculate_camera_recycle_shm_plan,
+    calculate_shm_requirements,
+)
 from frigate.video import CameraCapture, CameraTracker
 
 logger = logging.getLogger(__name__)
@@ -47,7 +50,7 @@ class CameraMaintainer(threading.Thread):
         self.region_grids: dict[str, list[list[dict[str, int]]]] = {}
         self.update_subscriber = CameraConfigUpdateSubscriber(
             self.config,
-            {},
+            dict(self.config.cameras),
             [
                 CameraConfigUpdateEnum.add,
                 CameraConfigUpdateEnum.remove,
@@ -162,7 +165,11 @@ class CameraMaintainer(threading.Thread):
         logger.info(f"Camera processor started for {name}: {camera_process.pid}")
 
     def __start_camera_capture(
-        self, name: str, config: CameraConfig, runtime: bool = False
+        self,
+        name: str,
+        config: CameraConfig,
+        runtime: bool = False,
+        shm_count: int | None = None,
     ) -> None:
         if not config.enabled_in_config:
             logger.info(f"Capture process not started for disabled camera {name}")
@@ -171,7 +178,9 @@ class CameraMaintainer(threading.Thread):
         camera_stop_event = self.__ensure_camera_stop_event(name)
 
         # pre-create shms
-        count = 10 if runtime else self.shm_count
+        count = (
+            shm_count if shm_count is not None else (10 if runtime else self.shm_count)
+        )
         for i in range(count):
             frame_size = config.frame_shape_yuv[0] * config.frame_shape_yuv[1]
             self.frame_manager.create(f"{config.name}_frame{i}", frame_size)
@@ -224,6 +233,89 @@ class CameraMaintainer(threading.Thread):
                 self.frame_manager.delete(name)
             except Exception as exc:
                 logger.debug("Could not unlink SHM %s: %s", name, exc)
+
+    def __reset_camera_metrics_for_recycle(
+        self, camera: str, config: CameraConfig
+    ) -> None:
+        """Reset recycled camera metrics in place to keep references valid."""
+        metrics = self.camera_metrics.get(camera)
+        if metrics is not None:
+            metrics.frame_queue = self.metrics_manager.Queue(maxsize=2)
+            metrics.camera_fps.value = 0
+            metrics.process_fps.value = 0
+            metrics.detection_fps.value = 0
+            metrics.skipped_fps.value = 0
+            metrics.ffmpeg_pid.value = 0
+            metrics.process_pid.value = 0
+            metrics.capture_process_pid.value = 0
+
+        ptz_metrics = self.ptz_metrics.get(camera)
+        if ptz_metrics is not None:
+            ptz_metrics.autotracker_enabled.value = config.onvif.autotracking.enabled
+
+    def __recycle_camera(self, camera: str) -> None:
+        """Recycle a camera's capture and tracker processes after config refresh."""
+        new_config = self.update_subscriber.camera_configs.get(camera)
+        if new_config is None:
+            # remove arrived in the same batch
+            return
+
+        if camera not in self.camera_processes and camera not in self.capture_processes:
+            return
+
+        if not new_config.enabled_in_config:
+            logger.info(
+                "Stopping disabled camera %s during refresh without restarting",
+                camera,
+            )
+            self.__stop_camera_capture_process(camera)
+            self.__stop_camera_process(camera)
+            self.__unlink_camera_frame_slots(camera)
+            self.capture_processes.pop(camera, None)
+            self.camera_processes.pop(camera, None)
+            self.__reset_camera_metrics_for_recycle(camera, new_config)
+            return
+
+        is_replay = camera.startswith(REPLAY_CAMERA_PREFIX)
+        if is_replay:
+            target_shm_count = 10
+        else:
+            shm_plan = calculate_camera_recycle_shm_plan(self.config, camera)
+            if not shm_plan["feasible"]:
+                logger.warning(
+                    "Aborting hot recycle for camera %s due to insufficient /dev/shm: %s",
+                    camera,
+                    shm_plan["reason"],
+                )
+                return
+            target_shm_count = shm_plan["shm_frame_count"]
+
+        self.__stop_camera_capture_process(camera)
+        self.__stop_camera_process(camera)
+        self.__unlink_camera_frame_slots(camera)
+        self.capture_processes.pop(camera, None)
+        self.camera_processes.pop(camera, None)
+
+        has_existing_metrics = camera in self.camera_metrics
+        if has_existing_metrics:
+            self.__reset_camera_metrics_for_recycle(camera, new_config)
+
+        self.region_grids[camera] = get_camera_regions_grid(
+            camera,
+            new_config.detect,
+            max(self.config.model.width, self.config.model.height),
+        )
+
+        # rebuild ffmpeg cmds on the shared config so the new subprocesses spawn
+        # with current args
+        new_config.recreate_ffmpeg_cmds()
+
+        self.__start_camera_processor(
+            camera, new_config, runtime=not has_existing_metrics
+        )
+        self.__start_camera_capture(
+            camera, new_config, runtime=True, shm_count=target_shm_count
+        )
 
     def __stop_camera_process(self, camera: str) -> None:
         camera_process = self.camera_processes.get(camera)
@@ -284,37 +376,11 @@ class CameraMaintainer(threading.Thread):
                         self.camera_metrics.pop(camera, None)
                         self.ptz_metrics.pop(camera, None)
                 elif update_type == CameraConfigUpdateEnum.refresh.name:
-                    # Recycle replay cameras so detect width/height/fps
-                    # propagate through ffmpeg args, SHM sizing, and the
-                    # region grid. Regular cameras detect change still
-                    # requires a full restart.
+                    # Recycle cameras so detect width/height/fps and
+                    # motion.frame_height propagate through ffmpeg args,
+                    # SHM sizing, and the region grid.
                     for camera in updated_cameras:
-                        if not camera.startswith(REPLAY_CAMERA_PREFIX):
-                            continue
-
-                        new_config = self.update_subscriber.camera_configs.get(camera)
-                        if new_config is None:
-                            # remove arrived in the same batch
-                            continue
-
-                        if (
-                            camera not in self.camera_processes
-                            and camera not in self.capture_processes
-                        ):
-                            continue
-
-                        # rebuild ffmpeg cmds on the shared config so the
-                        # new subprocesses spawn with current args
-                        new_config.recreate_ffmpeg_cmds()
-
-                        self.__stop_camera_capture_process(camera)
-                        self.__stop_camera_process(camera)
-                        self.__unlink_camera_frame_slots(camera)
-                        self.capture_processes.pop(camera, None)
-                        self.camera_processes.pop(camera, None)
-
-                        self.__start_camera_processor(camera, new_config, runtime=True)
-                        self.__start_camera_capture(camera, new_config, runtime=True)
+                        self.__recycle_camera(camera)
 
         # ensure the capture processes are done
         for camera in self.capture_processes.keys():

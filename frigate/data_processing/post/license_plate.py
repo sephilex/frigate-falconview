@@ -51,11 +51,17 @@ class LicensePlatePostProcessor(LicensePlateProcessingMixin, PostProcessorApi): 
 
     def update_config(self, topic: str, payload: Any) -> None:
         """Update LPR config at runtime."""
-        if topic != self.CONFIG_UPDATE_TOPIC:
+        if topic != self.CONFIG_UPDATE_TOPIC or payload is None:
             return
 
+        self.config.lpr = payload
         self.lpr_config = payload
         logger.debug("LPR post-processor config updated dynamically")
+
+    def shutdown(self) -> None:
+        """Release LPR post-processor references."""
+        self.model_runner = None  # type: ignore[assignment]
+        logger.debug("LicensePlatePostProcessor shut down")
 
     def process_data(
         self, data: dict[str, Any], data_type: PostProcessDataEnum

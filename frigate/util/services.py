@@ -11,9 +11,10 @@ import signal
 import subprocess as sp
 import time
 import traceback
+from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, TypedDict
 
 import cv2
 import psutil
@@ -1639,6 +1640,165 @@ def get_fs_type(path: str) -> str:
             fsType = part.fstype
             bestMatch = part.mountpoint
     return fsType
+
+
+class CameraRecycleShmPlan(TypedDict):
+    feasible: bool
+    shm_frame_count: int
+    reason: str | None
+    total_mb: float
+    used_mb: float
+    free_mb: float
+    available_mb: float
+    reserved_mb: float
+    camera_frame_mb: float
+    other_cameras_frame_mb: float
+    max_slots: int
+    min_slots: int
+
+
+def _camera_shm_frame_mb(width: int, height: int) -> float:
+    return round((width * height * 1.5 + 270480) / 1048576, 1)
+
+
+def calculate_camera_recycle_shm_plan(
+    config: Any,
+    camera_name: str,
+    min_slots: int = 10,
+    max_slots: int | None = None,
+    disk_usage_fn: Callable[[str], Any] = shutil.disk_usage,
+) -> CameraRecycleShmPlan:
+    """Calculate whether recycling a camera fits within /dev/shm.
+
+    Reserves space for logs and nginx (plus birdseye restreaming when enabled)
+    and accounts for every other enabled camera's per-frame YUV size.
+    """
+    resolved_max_slots = (
+        int(os.environ.get(SHM_FRAMES_VAR, "50"))
+        if max_slots is None
+        else int(max_slots)
+    )
+    reserved_mb = float(40 + 10 + (8 if config.birdseye.restream else 0))
+
+    try:
+        storage_stats = disk_usage_fn("/dev/shm")
+    except (FileNotFoundError, OSError):
+        return {
+            "feasible": False,
+            "shm_frame_count": 0,
+            "reason": "/dev/shm is unavailable",
+            "total_mb": 0.0,
+            "used_mb": 0.0,
+            "free_mb": 0.0,
+            "available_mb": 0.0,
+            "reserved_mb": reserved_mb,
+            "camera_frame_mb": 0.0,
+            "other_cameras_frame_mb": 0.0,
+            "max_slots": resolved_max_slots,
+            "min_slots": min_slots,
+        }
+
+    total_mb = round(storage_stats.total / pow(2, 20), 1)
+    used_mb = round(storage_stats.used / pow(2, 20), 1)
+    free_mb = round(storage_stats.free / pow(2, 20), 1)
+    available_mb = round(max(0.0, total_mb - reserved_mb), 1)
+
+    target_camera = config.cameras.get(camera_name)
+    if (
+        target_camera is None
+        or not target_camera.detect.width
+        or not target_camera.detect.height
+    ):
+        return {
+            "feasible": False,
+            "shm_frame_count": 0,
+            "reason": f"Camera {camera_name} is missing detect dimensions",
+            "total_mb": total_mb,
+            "used_mb": used_mb,
+            "free_mb": free_mb,
+            "available_mb": available_mb,
+            "reserved_mb": reserved_mb,
+            "camera_frame_mb": 0.0,
+            "other_cameras_frame_mb": 0.0,
+            "max_slots": resolved_max_slots,
+            "min_slots": min_slots,
+        }
+
+    camera_frame_mb = _camera_shm_frame_mb(
+        target_camera.detect.width,
+        target_camera.detect.height,
+    )
+    other_cameras_frame_mb = 0.0
+
+    for name, camera in config.cameras.items():
+        if name == camera_name:
+            continue
+        if camera.enabled_in_config and camera.detect.width and camera.detect.height:
+            other_cameras_frame_mb += _camera_shm_frame_mb(
+                camera.detect.width,
+                camera.detect.height,
+            )
+
+    other_cameras_frame_mb = round(other_cameras_frame_mb, 1)
+    total_frame_mb = round(camera_frame_mb + other_cameras_frame_mb, 1)
+
+    if total_frame_mb <= 0.0 or available_mb <= 0.0:
+        return {
+            "feasible": False,
+            "shm_frame_count": 0,
+            "reason": (
+                f"Insufficient /dev/shm for {camera_name}: "
+                f"{available_mb}MB available after {reserved_mb}MB reserve"
+            ),
+            "total_mb": total_mb,
+            "used_mb": used_mb,
+            "free_mb": free_mb,
+            "available_mb": available_mb,
+            "reserved_mb": reserved_mb,
+            "camera_frame_mb": camera_frame_mb,
+            "other_cameras_frame_mb": other_cameras_frame_mb,
+            "max_slots": resolved_max_slots,
+            "min_slots": min_slots,
+        }
+
+    slot_budget = int(available_mb / total_frame_mb)
+    if slot_budget < min_slots:
+        required_mb = round(min_slots * total_frame_mb, 1)
+        return {
+            "feasible": False,
+            "shm_frame_count": 0,
+            "reason": (
+                f"Insufficient /dev/shm for {camera_name}: need at least "
+                f"{required_mb}MB for {min_slots} slots alongside active cameras, "
+                f"but only {available_mb}MB is available"
+            ),
+            "total_mb": total_mb,
+            "used_mb": used_mb,
+            "free_mb": free_mb,
+            "available_mb": available_mb,
+            "reserved_mb": reserved_mb,
+            "camera_frame_mb": camera_frame_mb,
+            "other_cameras_frame_mb": other_cameras_frame_mb,
+            "max_slots": resolved_max_slots,
+            "min_slots": min_slots,
+        }
+
+    shm_frame_count = max(min_slots, min(resolved_max_slots, slot_budget))
+
+    return {
+        "feasible": True,
+        "shm_frame_count": shm_frame_count,
+        "reason": None,
+        "total_mb": total_mb,
+        "used_mb": used_mb,
+        "free_mb": free_mb,
+        "available_mb": available_mb,
+        "reserved_mb": reserved_mb,
+        "camera_frame_mb": camera_frame_mb,
+        "other_cameras_frame_mb": other_cameras_frame_mb,
+        "max_slots": resolved_max_slots,
+        "min_slots": min_slots,
+    }
 
 
 def calculate_shm_requirements(config) -> dict:
