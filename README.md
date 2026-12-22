@@ -1,6 +1,6 @@
 # FalconView
 
-**High-scale performance, memory governance, and optional PostgreSQL 16 + `pgvector` backend for Frigate NVR `v0.18.4`.**
+**High-scale SQLite performance, memory governance, and an optional PostgreSQL 16 + `pgvector` backend for Frigate NVR `v0.18.4`.**
 
 \[English\] | [简体中文](README_CN.md)
 
@@ -14,7 +14,8 @@ FalconView keeps full configuration and API compatibility with upstream `0.18.4`
 
 - **Drop-in SQLite query & cleanup acceleration**: index-bounded time predicates, keyset pagination, recursive index jump scans, and threadpool offloading cut multi-second API and cleanup stalls down to milliseconds.
 - **Memory governance**: default `MALLOC_ARENA_MAX=2`, glibc `malloc_trim(0)` heap reclamation, idle unloading for the semantic search text encoder, split `jina-clip-v2` model support, configurable SQLite page cache, and disk-space-gated startup `VACUUM`.
-- **Optional PostgreSQL 16 + `pgvector` backend**: lock-free MVCC reads/writes, `autovacuum` without startup freezes, HNSW vector search (~1,300x faster than brute-force `sqlite-vec` at 122K vectors), and a resumable, verified offline `COPY` migration tool.
+- **Fast semantic search on SQLite**: an in-memory `int8` vector index answers warm searches over 130K embeddings in about 0.2 s, and is unloaded when idle.
+- **Optional PostgreSQL 16 + `pgvector` backend**: lock-free MVCC reads/writes, online `autovacuum`, and HNSW vector search for very large installations, with verified offline migration tools in both directions.
 - **Heterogeneous CPU affinity**: pin detector processes (such as RK3588 RKNN runners) to big cores via `FRIGATE_DETECTOR_CPU_AFFINITY`.
 
 ---
@@ -67,11 +68,11 @@ Every CI run verifies the built images against live unit and integration suites 
 | **Concurrency & locking** | SQLite single writer lock + write queue; bulk deletes stall writes | Same SQLite engine, but sub-ms queries and 5,000-row batches cut lock contention dramatically | Native MVCC concurrent reads/writes; per-process pools + `statement_timeout` protection |
 | **Large-table queries & cleanup** (10M+ rows) | Unbounded `end_time` / `NOT IN` / `json_extract` scans; `async def` routes can stall the event loop | Index-bounded `start_time` queries, recursive index jump scan, `LIMIT 50` probe, threadpool execution | Same query optimizations plus BRIN time indexes, LZ4 TOAST compression, and SSD planner tuning (`random_page_cost=1.1`) |
 | **Vacuum & space reclamation** | Startup `VACUUM` lacks a disk-space check; fixed ~512 MB/conn cache | Configurable `cache_size_mb` and space-gated/toggleable startup `VACUUM` | Online background `autovacuum` (`scale_factor=0.02` on `recordings` and `timeline`); zero startup `VACUUM` stalls |
-| **Semantic vector search** | `sqlite-vec` brute-force scan; text encoder stays resident | `sqlite-vec` brute-force scan, plus `text_model_idle_unload` and split `jina-clip-v2` | `pgvector` HNSW index scan (~1,300x faster globally) + `MATERIALIZED CTE` exact filtered search + idle model unload |
+| **Semantic vector search** | `sqlite-vec` brute-force scan; text encoder stays resident | In-memory `int8` index with idle unload (`vector_index_idle_unload`), falls back to `sqlite-vec`; plus `text_model_idle_unload` and split `jina-clip-v2` | `pgvector` HNSW index scan + `MATERIALIZED CTE` exact filtered search + idle model unload |
 | **Memory governance** | Default glibc arenas; no heap trim; resident text encoder | `MALLOC_ARENA_MAX=2`, `malloc_trim(0)`, 5,000-row cleanup paging, idle model unload, tunable DB cache | Same app-level memory governance + drops Frigate's SQLite page cache; separate bounded `postgres` container |
 | **Detector CPU affinity** | None | `FRIGATE_DETECTOR_CPU_AFFINITY` pins detector processes to big cores | Same as FalconView (SQLite) |
-| **Disk footprint** (at 14.49M rows + 122.5K vectors) | Smallest single file: **~6.91 GiB** | Single file: **~6.91 GiB** | ~1.8x to 1.9x SQLite: **~12 to 13 GiB** (tables + B-tree/BRIN indexes + 477 MB HNSW index + WAL) |
-| **Deployment complexity** | Zero external dependencies | Drop-in image replacement, zero external dependencies | Adds a `pgvector/pgvector:pg16` container, `.env` secrets, and one-time offline migration |
+| **Disk footprint** | Smallest single file: **~6.91 GiB** (14.49M rows + 122.5K vectors) | Single file: **7.17 GiB** (14.93M rows + 130.3K vectors, including the covering index and vector cache) | ~1.7x SQLite: **~12 GiB** for the same data (tables, indexes, 477 MB HNSW index, and WAL) |
+| **Deployment complexity** | Zero external dependencies | Drop-in image replacement, zero external dependencies | Adds a `pgvector/pgvector:pg16` container, `.env` secrets, and a one-time offline migration (reversible) |
 
 ---
 
@@ -90,12 +91,27 @@ All measurements below were collected on a single production-scale ARM64 NVR hos
 | **Oldest-1h expiration scan**<br>`RecordingCleanup` | 101 rows | **39,932 ms** (39.9 s) | **2.38 ms / 0.22 ms** | **0.90 ms / 0.52 ms** | ~76,000x to 180,000x faster; avoids 278-day per-camera scan |
 | **Orphan camera discovery**<br>`NOT IN` vs recursive scan | 12 cams / 0 orphan | **34,618 ms** (34.6 s) | **6.82 ms / 0.22 ms** | **4.12 ms / 0.81 ms** | ~42,000x to 150,000x faster; avoids 14.49M-row full scan |
 | **Bandwidth segment check**<br>`COUNT(*)` vs `LIMIT 50` | 2.24M vs 50 | **776.11 ms / 189.82 ms** | **0.14 ms / 0.01 ms** | **2.45 ms / 0.37 ms** | Sub-ms existence probe |
-| **Global semantic search Top-20**<br>122,496 x 768-dim vectors | 20 hits | **4,859 ms / 3,102 ms** | **4,859 ms / 3,102 ms** | **82.29 ms / 2.39 ms**<br>(min **2.26 ms**) | **~1,300x faster** warm via HNSW; **20/20** exact Top-20 overlap with SQLite |
-| **Filtered semantic search Top-20**<br>2,000 embedded camera events | 20 hits | **2,117 ms / 1,233 ms** | **2,117 ms / 1,233 ms** | **185.75 ms / 36.60 ms**<br>(min **27.61 ms**) | **~34x faster** via `MATERIALIZED CTE` exact filtering |
+| **Global semantic search Top-20**<br>122,496 x 768-dim vectors | 20 hits | **4,859 ms / 3,102 ms** | See the SQLite update below | **82.29 ms / 2.39 ms**<br>(min **2.26 ms**) | HNSW is ~1,300x faster warm than the `sqlite-vec` scan; **20/20** exact Top-20 overlap |
+| **Filtered semantic search Top-20**<br>2,000 embedded camera events | 20 hits | **2,117 ms / 1,233 ms** | See the SQLite update below | **185.75 ms / 36.60 ms**<br>(min **27.61 ms**) | ~34x faster than the `sqlite-vec` scan via `MATERIALIZED CTE` exact filtering |
 | **Full 278-day hourly summary**<br>2.24M rows -> 6,539 to 6,542 buckets | ~6.5K rows | **2,868 ms / 2,273 ms** | **2,868 ms / 2,273 ms** | **13,444 ms** (at `work_mem=4MB`) | Honest trade-off: see note below |
 
 > **Why PG16 was slower on the full 278-day hourly summary**:
-> `recordings_summary` groups by an expression (`start_time::integer / 3600`), so PostgreSQL lacks expression statistics and overestimates 6,539 actual hourly buckets as ~949K groups. Under a conservative `work_mem=4MB`, PG16 chose a 16-partition disk-spilling `HashAggregate`, and ~12.9% of `recordings` pages had not yet been `VACUUM`ed to `all-visible` right after bulk import (forcing heap fetches during `Index Only Scan`). Running `VACUUM recordings` and raising `work_mem` (or relying on Frigate's API cache, which serves cached summary responses in ~4 ms) avoids disk spills.
+> `recordings_summary` groups by an expression (`start_time::integer / 3600`), so PostgreSQL lacks expression statistics and overestimates 6,539 actual hourly buckets as ~949K groups. Under a conservative `work_mem=4MB`, PG16 chose a 16-partition disk-spilling `HashAggregate`, and ~12.9% of `recordings` pages had not yet been `VACUUM`ed to `all-visible` right after bulk import (forcing heap fetches during `Index Only Scan`). Since then, the covering index of migration `002` and a `VACUUM` brought the first uncached request down to **2,268 ms**, about the same as SQLite.
+
+**SQLite update (December 2026)**: the same host was moved back from PostgreSQL to SQLite with the current version. It now holds **14,925,252** recordings and **130,291** embeddings.
+
+| Workload | Cold | Warm | Conditions |
+|---|---:|---:|---|
+| 1h camera recordings, 30 rows | **10.6 ms** | **5.2 ms** | Limited container (A) |
+| Recorded days, all cameras, 306 days | **291 ms** | **18 ms** | Limited container (A) |
+| Reviews of the last 24 hours | **435 ms** | **177 ms** | Limited container (A) |
+| Global semantic search Top-100, 130,289 vectors | **5,740 ms** | **216 ms** | Limited container (A) |
+| Semantic search Top-100 within 500 events | **53 ms** | **3.4 ms** | Limited container (A) |
+| Full 309-day hourly summary of one camera, 2.30M rows | **6,062 ms** | **3,124 ms** | Live production container (B) |
+
+- (A) An isolated container limited to 2 CPUs on the four small Cortex-A55 cores and 768 MiB of memory, while Frigate kept running. Expect faster results without these limits.
+- (B) The live Frigate container with all cameras recording. About 2.7 s of the warm request is spent on the recordings and 0.2 to 0.3 s on the events.
+- The first semantic search loads the vector index into memory, which takes about 150 MiB. After `vector_index_idle_unload` seconds without a search the memory is released again.
 
 Additional historical pre-patch production measurements on 2.21M-row / ~90K-review datasets:
 - **`POST /api/reviews/delete` segment lookup**: **63.55 s -> 9 ms** (identical result set).
@@ -109,15 +125,25 @@ Additional historical pre-patch production measurements on 2.21M-row / ~90K-revi
 | **Upstream `0.18.x` (unpatched)** | OOM at `3 GiB` limit | Unbounded glibc arenas; ~512 MB/conn cache; resident text encoder | None | Required raising `mem_limit` to `4g` + swap | 10-camera workload triggered container OOM at 3 GiB |
 | **Upstream `0.18.3-rk` + query/affinity patches only** | **2.84 GiB / 4 GiB** | `main`: 646 MB<br>`embeddings_manager`: **214 to 220 MB**<br>`recording_manager`: **149 to 154 MB** | None | Swap `3.2 / 3.9 GiB` | Before FalconView `MALLOC_ARENA_MAX=2`, `malloc_trim`, `cache_size_mb`, and idle unload |
 | **FalconView (SQLite mode)**<br>`cache_size_mb=128`, `text_model_idle_unload=600` | **2.60 to 3.26 GiB / 4 GiB** | `embeddings_manager`: **86 to 117 MB**<br>`recording_manager`: **97 MB** | None | Swap `1.7 / 3.9 GiB`<br>Avail `2.1 / 7.7 GiB` | Steady across multi-hour runs; dual RKNN at 41 to 49 ms |
+| **FalconView (SQLite mode), after moving back from PG16**<br>30 min live uptime, `cache_size_mb=128` | **~2.4 GiB / 4 GiB** | Not measured | None | Swap `~2.6 / 3.9 GiB`<br>Avail `~2.8 / 7.7 GiB` | No PostgreSQL container needed; export of 15.8M rows + 130K vectors took **1,008 s (~17 min)** with a peak of **112 MiB** RSS, for about 20 minutes of downtime |
 | **FalconView (PG16 + `pgvector` mode)**<br>13h live uptime, `shared_buffers=384MB` | **2.22 GiB / 4 GiB** | Frigate drops per-process SQLite page caches | **428 MiB / 1.5 GiB** | Avail **2.1 / 7.7 GiB** | Combined Frigate + PG16 RAM is **~2.64 GiB**; dual RKNN steady at **42.9 to 43.2 ms**; offline migration took **1,565 s (~26 min)** and PG data dir is **~13 GiB** (incl. `477 MB` HNSW index) |
 
 ---
 
 ## Which Mode Should You Choose?
 
-- **Upstream Frigate `v0.18.4`**: best if you have a small camera count, short retention (under a few hundred thousand rows), and want zero deviations from upstream.
-- **FalconView (SQLite mode)**: best if SSD space is tight or you want a single-container drop-in upgrade that fixes 10M-row query/cleanup stalls, glibc RSS growth, semantic text-encoder idle memory, unsafe startup `VACUUM`, and big.LITTLE detector scheduling.
-- **FalconView (PostgreSQL 16 + `pgvector` mode)**: best for heavy NVR deployments with millions of recording segments, 100K+ semantic embeddings, frequent timeline/search usage, and enough SSD headroom (~1.8x to 1.9x SQLite size) to trade for lock-free concurrency and millisecond HNSW vector search.
+SQLite is the default and the recommended choice for almost everyone. PostgreSQL is kept stable and compatible for very large installations, but is not where new features are developed first.
+
+| Installation | Recommended mode |
+|---|---|
+| Home, up to 1 year of continuous recordings | **SQLite** |
+| Small business, up to 16 cameras (32 at most), 7 days to 6 months of retention | **SQLite** |
+| 32 to 128 cameras on a host with a dedicated GPU, 100M+ recording segments, or around a million embeddings | **PostgreSQL 16 + `pgvector`** |
+
+- These tiers are guidance. The measurements on this page come from one host with 10 active cameras and about 15M recording segments, larger installations have not been measured.
+- **SQLite** needs no second container, no credentials, and about 40% less disk space than PostgreSQL for the same data.
+- **PostgreSQL** pays off when many clients read while many cameras write, or when the embeddings no longer fit in memory comfortably.
+- **Upstream Frigate `v0.18.4`** is the better choice if you have few cameras, short retention (under a few hundred thousand rows), and want zero deviations from upstream.
 
 ---
 
@@ -170,6 +196,8 @@ semantic_search:
 
 ### Option B: PostgreSQL 16 + `pgvector` Mode
 
+Only needed for the large installations described in [Which Mode Should You Choose?](#which-mode-should-you-choose)
+
 Full instructions, `.env` password URL-encoding rules, `PgBouncer` caveats, and rollback notes are documented in **[`docker/postgres/README.md`](docker/postgres/README.md)** and **[`docker/postgres/docker-compose.example.yml`](docker/postgres/docker-compose.example.yml)**.
 
 1. Create `.env` (permissions `600`, never committed) next to `docker-compose.yml` (use alphanumeric characters or percent-encode special characters in `FRIGATE_DB_URL`):
@@ -213,6 +241,31 @@ Full instructions, `.env` password URL-encoding rules, `PgBouncer` caveats, and 
    docker compose up -d frigate
    ```
 
+### Moving Between SQLite and PostgreSQL
+
+Both directions are offline, verified, and leave the source database unmodified, so the old database stays available as a fallback:
+
+| Direction | Tool | Measured on the RK3588 host |
+|---|---|---|
+| SQLite to PostgreSQL | `frigate.db.tools.migrate_sqlite_to_pg` (step 3 above) | 15.3M rows + 122K vectors in 1,565 s |
+| PostgreSQL to SQLite | `frigate.db.tools.migrate_pg_to_sqlite` | 15.8M rows + 130K vectors in 1,008 s |
+
+To move back to SQLite:
+
+1. Stop Frigate (`docker compose stop -t 120 frigate`) and keep PostgreSQL running.
+2. Export the database. The connection is read from `FRIGATE_DB_URL`:
+
+   ```bash
+   docker compose run --rm --no-deps --entrypoint python3 frigate \
+     -m frigate.db.tools.migrate_pg_to_sqlite \
+     --target /config/frigate.db \
+     --report-path /config/export-report.json
+   ```
+
+3. Set `database.engine: sqlite` in `config/config.yml`, remove `database.url`, and start Frigate.
+
+See the [PostgreSQL guide](docker/postgres/README.md#5-migrate-back-to-sqlite) for a trial run without downtime, disk space, all options, and rollback.
+
 ---
 
 ## FalconView Configuration & Environment Reference
@@ -223,6 +276,7 @@ Full instructions, `.env` password URL-encoding rules, `PgBouncer` caveats, and 
 | `database.url` | `null` | PostgreSQL connection URL (supports `{FRIGATE_*}` substitution such as `"{FRIGATE_DB_URL}"`) |
 | `database.sqlite_import` | `prompt` | Startup guard when PostgreSQL is empty and `frigate.db` has data: `prompt`, `auto`, or `ignore` |
 | `database.sqlite.cache_size_mb` | `512` | Per-connection SQLite page cache size in MiB |
+| `database.sqlite.vector_index_idle_unload` | `600` | Seconds of inactivity before the in-memory vector search index is unloaded (`0` keeps it loaded) |
 | `database.sqlite.vacuum.enabled` | `true` | Enable/disable automatic startup `VACUUM` |
 | `database.sqlite.vacuum.interval_days` | `14` | Minimum days between SQLite `VACUUM` runs |
 | `database.sqlite.vacuum.min_freelist_ratio` | `0.15` | Minimum freelist page ratio required when `auto_vacuum != FULL` |

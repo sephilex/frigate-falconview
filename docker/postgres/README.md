@@ -1,6 +1,15 @@
 # PostgreSQL and pgvector Setup for FalconView
 
-FalconView supports PostgreSQL 16+ with the `pgvector` extension as an optional backend for installations with large recording histories or high camera counts, while keeping SQLite as the default zero-config backend.
+FalconView supports PostgreSQL 16+ with the `pgvector` extension as an optional backend. SQLite remains the default and needs no setup.
+
+## Do You Need PostgreSQL?
+
+| Installation | Recommended backend |
+|---|---|
+| Up to 32 cameras, including up to 1 year of continuous recordings at home | SQLite |
+| 32 to 128 cameras on a host with a dedicated GPU, 100M+ recording segments, or around a million embeddings | PostgreSQL 16 + `pgvector` |
+
+These tiers are guidance, the larger one has not been measured. For the same 15M recording segments, PostgreSQL used about 12 GiB of disk space and SQLite 7.17 GiB. PostgreSQL support is maintained and tested together with SQLite, and the database can be moved in both directions: [to PostgreSQL](#3-migrate-an-existing-sqlite-database) and [back to SQLite](#5-migrate-back-to-sqlite).
 
 ## 1. Start PostgreSQL with `pgvector`
 
@@ -95,6 +104,7 @@ Useful flags:
 - `--rebuild-vectors`: Skip copying `sqlite-vec` tables and let Frigate reindex embeddings after startup. Use it if an embedding contains NaN or Infinity, which pgvector rejects; the tool stops and names the affected event in that case.
 - `--restart`: Truncate target PostgreSQL tables and restart from scratch. Required when the target tables already hold rows that no earlier migration run created.
 - `--verify-only`: Re-run row count, fingerprint, and sampled field checks without copying data.
+- `--skip-verify`: Skip the verification after the copy. Not recommended.
 - `--immutable`: Open `frigate.db` with SQLite `immutable=1`, for read-only mounts where the `-shm` file cannot be created. Only use it when nothing writes to the database.
 
 The report at `--report-path` is written even when verification fails, with password hashes redacted and large values truncated. Review status rows that reference deleted review segments are skipped (PostgreSQL enforces that foreign key) and listed as a warning.
@@ -130,4 +140,63 @@ When `engine: postgresql` is configured, PostgreSQL has no Frigate tables yet, a
 
 ## 4. Rollback Safety
 
-The migration tool never modifies `frigate.db`. Before switching production writes over, you can revert at any time by changing `database.engine` back to `sqlite`. After Frigate has started writing new data to PostgreSQL, new events and recordings are not written back to SQLite.
+The migration tool never modifies `frigate.db`. Before switching production writes over, you can revert at any time by changing `database.engine` back to `sqlite`. After Frigate has started writing new data to PostgreSQL, new events and recordings are not written back to SQLite. To keep them, export the database as described in the next section instead of reusing the old file.
+
+## 5. Migrate Back to SQLite
+
+`migrate_pg_to_sqlite` reads PostgreSQL in one read-only snapshot and never modifies it. The new database is built as `<target>.tmp`, verified, and only then moved into place, so a failed export leaves nothing behind. It already contains the migration history, all indexes, and the vector search cache, so Frigate starts on it without any further conversion.
+
+On the RK3588 test host, 15.8M rows and 130K embeddings took 1,008 s, with 112 MiB of memory, a 7.17 GiB database, and about 1 GiB of temporary files.
+
+### Trial Run Without Downtime
+
+The export can run while Frigate is recording. Write to a different file to measure the time and disk space first. This takes a consistent snapshot, but recordings made afterwards are missing from it, so do not use it for the switch:
+
+```bash
+docker compose run --rm --no-deps --entrypoint python3 frigate \
+  -m frigate.db.tools.migrate_pg_to_sqlite \
+  --target /config/trial.db \
+  --report-path /config/trial-report.json
+```
+
+Delete `trial.db` afterwards.
+
+### Switch
+
+1. Make sure the disk with `/config` has room for the new database and about 1 GiB of temporary files.
+2. Stop Frigate and keep PostgreSQL running: `docker compose stop -t 120 frigate`. Nothing is recorded until step 6.
+3. If an old `/config/frigate.db` is still there, move it away together with its `-wal` and `-shm` files. Use `--force` only to replace it for good.
+4. Export the database:
+
+```bash
+docker compose run --rm --no-deps --entrypoint python3 frigate \
+  -m frigate.db.tools.migrate_pg_to_sqlite \
+  --target /config/frigate.db \
+  --report-path /config/export-report.json
+```
+
+5. When the command succeeded, change `config.yml` and remove `url`:
+
+```yaml
+database:
+  engine: sqlite
+```
+
+6. Remove `postgres` from the `depends_on` of the `frigate` service, then start Frigate: `docker compose up -d --no-deps frigate`.
+7. Check that new recordings appear, then stop PostgreSQL: `docker compose stop postgres`. Keep `postgres-data` until you no longer need a way back.
+
+The source URL is read from `FRIGATE_DB_URL`; `--source` overrides it, but then the password shows up in the process list.
+
+Useful flags:
+- `--force`: Replace an existing target. The tool refuses while another process uses it. If the target is missing, only sidecar files (`-wal`, `-shm`, `-journal`) that were already there when the export started are removed.
+- `--sqlite-tmpdir`: Directory for the temporary files of the index build. Defaults to `SQLITE_TMPDIR`, then to the directory of the target.
+- `--batch-size`: Upper limit for the rows fetched at once, to lower the memory use.
+- `--skip-vectors`: Leave out the embeddings. Semantic search then needs a reindex.
+- `--no-prebuild-vector-cache`: Let Frigate build the vector search cache on the first search instead.
+- `--verify-only`: Compare an existing target with PostgreSQL without copying anything.
+- `--full-check`: Run the slower `PRAGMA integrity_check` instead of `quick_check`.
+
+### Going Back to PostgreSQL
+
+- **Shortly after the switch**: restore the previous `config.yml` and `depends_on`, then start both services. Everything recorded since the switch is missing from PostgreSQL. Do not run the media sync in this state, it deletes the files of those recordings because the database does not know them.
+- **To keep the new data**: run `migrate_sqlite_to_pg` again with `--restart`. This empties the PostgreSQL tables first, so make a backup with `pg_dump` before.

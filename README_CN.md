@@ -1,6 +1,6 @@
 # FalconView
 
-**面向 Frigate NVR `v0.18.4` 的大规模性能优化、内存治理与 PostgreSQL 16 + `pgvector` 后端增强版。**
+**面向 Frigate NVR `v0.18.4` 的增强版：大规模 SQLite 性能优化、内存治理，以及可选的 PostgreSQL 16 + `pgvector` 后端。**
 
 [English](README.md) | \[简体中文\]
 
@@ -14,7 +14,8 @@ FalconView 保持与上游 `0.18.4` 配置文件和 API 的完整兼容（现有
 
 - **SQLite 原地查询与清理加速**：补齐 `start_time` 索引边界、keyset 分页、递归索引跳跃扫描与线程池执行，将数十秒级卡顿压缩到毫秒级。
 - **全链路内存治理**：默认限制 `MALLOC_ARENA_MAX=2`、周期性调用 glibc `malloc_trim(0)` 归还堆内存、支持语义搜索文本编码器空闲卸载、支持拆分版 `jina-clip-v2` 模型、可配置 SQLite 页缓存大小以及带磁盘空间检查的启动 `VACUUM`。
-- **可选 PostgreSQL 16 + `pgvector` 后端**：原生 MVCC 读写无锁并发、在线 `autovacuum` 告别重启阻塞、HNSW 向量索引（12.2 万向量下较 `sqlite-vec` 暴力扫描提速约 1,300 倍），并自带可断点续传与全表校验的离线 `COPY` 迁移工具。
+- **SQLite 语义搜索加速**：使用内存 `int8` 向量索引，13 万条向量热查约 0.2 秒，空闲时自动卸载。
+- **可选 PostgreSQL 16 + `pgvector` 后端**：面向超大规模部署，提供 MVCC 读写并发、在线 `autovacuum` 与 HNSW 向量检索，并自带双向离线迁移与校验工具。
 - **异构大小核 CPU 亲和性**：支持通过 `FRIGATE_DETECTOR_CPU_AFFINITY` 将检测器进程（如 RK3588 RKNN）绑定到性能大核。
 
 ---
@@ -67,11 +68,11 @@ FalconView 保持与上游 `0.18.4` 配置文件和 API 的完整兼容（现有
 | **并发与写锁** | SQLite 单写锁 + 写队列，大批量删库易阻塞写入 | 仍为 SQLite，但毫秒级查询与 5,000 行分批大幅降低锁争用 | PostgreSQL 原生 MVCC 读写不互锁 + 按进程连接池 + 超时保护 |
 | **大表查询与清理**（千万级 `recordings`） | 存在未下界扫描、`NOT IN` 全表扫描、`json_extract` 全扫，部分 `async def` 阻塞事件循环 | `start_time` 边界下推、递归索引跳扫、`LIMIT 50` 采样、线程池同步执行 | 继承全部查询裁剪优化，额外具备 BRIN 时间索引、LZ4 压缩与 SSD 成本模型调优 |
 | **空间回收与维护** | 启动 `VACUUM` 无余量校验；硬编码 ~512 MB/连接页缓存 | 可调 `cache_size_mb` 与带空间门控/开关的 `VACUUM` | 后台 `autovacuum` 在线回收（`recordings`/`timeline` `scale_factor=0.02`），重启零卡顿 |
-| **语义搜索** | `sqlite-vec` 全表线性暴力扫描；文本模型常驻内存 | `sqlite-vec` 暴力扫描，但支持 `text_model_idle_unload` 空闲卸载与拆分版 `jina-clip-v2` | `pgvector` HNSW 索引扫描（全局快约 1,300 倍）+ `MATERIALIZED CTE` 精确过滤 + 空闲卸载 |
+| **语义搜索** | `sqlite-vec` 全表线性暴力扫描；文本模型常驻内存 | 内存 `int8` 向量索引，空闲卸载（`vector_index_idle_unload`），异常时回退 `sqlite-vec`；支持 `text_model_idle_unload` 与拆分版 `jina-clip-v2` | `pgvector` HNSW 索引扫描 + `MATERIALIZED CTE` 精确过滤 + 空闲卸载 |
 | **内存治理** | 无 `MALLOC_ARENA_MAX` 限制与堆裁剪；文本模型常驻 | `MALLOC_ARENA_MAX=2`、`malloc_trim(0)`、5,000 行分页清理、文本模型卸载、可控页缓存 | 继承应用层治理且释放掉各进程 SQLite 页缓存；PG16 独立容器可设内存上限 |
 | **检测器 CPU 亲和性** | 无 | `FRIGATE_DETECTOR_CPU_AFFINITY` 绑定大核 | 同 FalconView（SQLite） |
-| **磁盘占用**（1,449 万行 + 12.2 万向量实测） | 单文件最小：约 **6.91 GiB** | 单文件约 **6.91 GiB** | 约为 SQLite 的 1.8 至 1.9 倍：**约 12 至 13 GiB**（含 B-tree/BRIN 索引、477 MB HNSW 索引与 WAL） |
-| **部署复杂度** | 零外部依赖，单容器 | 原地替换镜像即可，零外部依赖 | 需额外运行 `pgvector/pgvector:pg16` 容器、`.env` 凭据与一次离线迁移 |
+| **磁盘占用** | 单文件最小：约 **6.91 GiB**（1,449 万行 + 12.2 万向量） | 单文件 **7.17 GiB**（1,493 万行 + 13 万向量，含覆盖索引与向量缓存） | 相同数据约为 SQLite 的 1.7 倍：**约 12 GiB**（含索引、477 MB HNSW 索引与 WAL） |
+| **部署复杂度** | 零外部依赖，单容器 | 原地替换镜像即可，零外部依赖 | 需额外运行 `pgvector/pgvector:pg16` 容器、`.env` 凭据与一次离线迁移（可迁回） |
 
 ---
 
@@ -90,12 +91,27 @@ FalconView 保持与上游 `0.18.4` 配置文件和 API 的完整兼容（现有
 | **录像过期清理扫描**<br>最老 1 小时候选段 | 101 行 | **39,932 ms**（39.9 秒） | **2.38 ms / 0.22 ms** | **0.90 ms / 0.52 ms** | 避免全扫单路 278 天历史，提速 **7.6 万至 18 万倍** |
 | **已删除摄像头排查**<br>`NOT IN` vs 递归跳扫 | 12 路 / 0 孤儿 | **34,618 ms**（34.6 秒） | **6.82 ms / 0.22 ms** | **4.12 ms / 0.81 ms** | 避免全表扫描 1,449 万行，提速 **4.2 万至 15 万倍** |
 | **摄像头带宽采样判断**<br>`COUNT(*)` vs `LIMIT 50` | 224 万 vs 50 | **776.11 ms / 189.82 ms** | **0.14 ms / 0.01 ms** | **2.45 ms / 0.37 ms** | 亚毫秒完成存在性判断 |
-| **全局语义搜索 Top-20**<br>122,496 x 768 维向量 | 20 条 | **4,859 ms / 3,102 ms** | **4,859 ms / 3,102 ms** | **82.29 ms / 2.39 ms**<br>（最低 **2.26 ms**） | HNSW 较 SQLite 热查提速 **约 1,300 倍**，且与 SQLite 精确扫描 Top-20 重合度 **20/20** |
-| **条件过滤语义搜索 Top-20**<br>单路 2,000 个带向量事件 | 20 条 | **2,117 ms / 1,233 ms** | **2,117 ms / 1,233 ms** | **185.75 ms / 36.60 ms**<br>（最低 **27.61 ms**） | `MATERIALIZED CTE` 精确过滤提速 **约 34 倍** |
+| **全局语义搜索 Top-20**<br>122,496 x 768 维向量 | 20 条 | **4,859 ms / 3,102 ms** | 见下方 SQLite 更新 | **82.29 ms / 2.39 ms**<br>（最低 **2.26 ms**） | HNSW 热查较 `sqlite-vec` 扫描快约 1,300 倍，Top-20 与精确扫描重合度 **20/20** |
+| **条件过滤语义搜索 Top-20**<br>单路 2,000 个带向量事件 | 20 条 | **2,117 ms / 1,233 ms** | 见下方 SQLite 更新 | **185.75 ms / 36.60 ms**<br>（最低 **27.61 ms**） | `MATERIALIZED CTE` 精确过滤较 `sqlite-vec` 扫描快约 34 倍 |
 | **单路 278 天按小时汇总**<br>224 万行聚合 -> ~6,540 小时桶 | 6,539 至 6,542 行 | **2,868 ms / 2,273 ms** | **2,868 ms / 2,273 ms** | **13,444 ms**（`work_mem=4MB`） | 诚实权衡项：见下方根因说明 |
 
 > **为什么 PG16 在单路 278 天全量小时汇总上慢于 SQLite？**
-> `recordings_summary` 按表达式 `start_time::integer / 3600` 分组，PostgreSQL 优化器缺少该表达式的统计信息，会把实际 `6,539` 个小时桶高估成约 `94.9 万` 组；在偏保守的 `work_mem=4MB` 下，PG16 认为内存装不下而拆分成 16 个磁盘分区做 `HashAggregate`；同时刚完成离线导入后 `recordings` 仍有约 `12.9%` 页面尚未 `VACUUM` 为 `all-visible`，导致 `Index Only Scan` 需要回表。在线执行一次 `VACUUM recordings` 并适当放宽 `work_mem`（或利用 Frigate API 热缓存约 4 ms 命中）即可显著改善。
+> `recordings_summary` 按表达式 `start_time::integer / 3600` 分组，PostgreSQL 优化器缺少该表达式的统计信息，会把实际 `6,539` 个小时桶高估成约 `94.9 万` 组；在偏保守的 `work_mem=4MB` 下，PG16 认为内存装不下而拆分成 16 个磁盘分区做 `HashAggregate`；同时刚完成离线导入后 `recordings` 仍有约 `12.9%` 页面尚未 `VACUUM` 为 `all-visible`，导致 `Index Only Scan` 需要回表。此后迁移 `002` 的覆盖索引加上一次 `VACUUM`，已把未命中缓存的首次请求降到 **2,268 ms**，与 SQLite 相当。
+
+**SQLite 更新（2026 年 12 月）**：同一台主机已用当前版本从 PostgreSQL 迁回 SQLite，现有 **14,925,252** 行录像和 **130,291** 条向量。
+
+| 测试场景 | 冷查 | 热查 | 测试条件 |
+|---|---:|---:|---|
+| 单路近 1 小时录像查询，30 行 | **10.6 ms** | **5.2 ms** | 受限容器（A） |
+| 全部摄像头有录像的日期，306 天 | **291 ms** | **18 ms** | 受限容器（A） |
+| 近 24 小时 review 列表 | **435 ms** | **177 ms** | 受限容器（A） |
+| 全局语义搜索 Top-100，130,289 条向量 | **5,740 ms** | **216 ms** | 受限容器（A） |
+| 在 500 个事件内语义搜索 Top-100 | **53 ms** | **3.4 ms** | 受限容器（A） |
+| 单路 309 天按小时汇总，230 万行 | **6,062 ms** | **3,124 ms** | 生产容器（B） |
+
+- （A）独立容器，限用 4 个 Cortex-A55 小核中的 2 CPU 配额和 768 MiB 内存，测试时 Frigate 正常运行。不加这些限制时会更快。
+- （B）正在运行的 Frigate 容器，全部摄像头同时录像。热查中录像部分约 2.7 秒，事件部分约 0.2 至 0.3 秒。
+- 首次语义搜索需要把向量索引载入内存，约占 150 MiB。超过 `vector_index_idle_unload` 秒没有搜索时会释放。
 
 补充早期生产补丁前后的实测对比（221 万行录像 / 约 9 万条 review 数据集）：
 - **`POST /api/reviews/delete` 分片查询**：**63.55 秒 -> 9 毫秒**（返回结果完全一致）。
@@ -109,15 +125,25 @@ FalconView 保持与上游 `0.18.4` 配置文件和 API 的完整兼容（现有
 | **官方 `0.18.x`（无补丁）** | `3 GiB` 限额下直接 OOM | 无 `MALLOC_ARENA_MAX` 限制、每连接 ~512 MB 缓存、文本模型常驻 | 无 | 必须放宽至 `4 GiB` + Swap 才不崩 | 10 路录像高负载下触发容器 OOM |
 | **官方 `0.18.3-rk` + 仅查询/绑核补丁** | **2.84 GiB / 4 GiB** | `main`: 646 MB<br>`embeddings_manager`: **214 至 220 MB**<br>`recording_manager`: **149 至 154 MB** | 无 | Swap `3.2 / 3.9 GiB` | 尚未引入 FalconView 的 arena、heap trim、cache 控制与模型卸载 |
 | **FalconView（SQLite 模式）**<br>`cache_size_mb=128`、`text_model_idle_unload=600` | **2.60 至 3.26 GiB / 4 GiB** | `embeddings_manager`: **86 至 117 MB**<br>`recording_manager`: **97 MB** | 无 | Swap `1.7 / 3.9 GiB`<br>可用 `2.1 / 7.7 GiB` | 多小时连续运行稳定无 OOM；双 RKNN 41 至 49 ms |
+| **FalconView（SQLite 模式），从 PG16 迁回后**<br>运行 30 分钟、`cache_size_mb=128` | **约 2.4 GiB / 4 GiB** | 未测量 | 无 | Swap `约 2.6 / 3.9 GiB`<br>可用 `约 2.8 / 7.7 GiB` | 不再需要 PostgreSQL 容器；导出 1,580 万行 + 13 万向量耗时 **1,008 秒（约 17 分钟）**，内存峰值 **112 MiB**，停服约 20 分钟 |
 | **FalconView（PG16 + `pgvector` 模式）**<br>切库运行 13 小时、`shared_buffers=384MB` | **2.22 GiB / 4 GiB** | Frigate 进程内无需保留 SQLite 页缓存 | **428 MiB / 1.5 GiB** | 可用 **2.1 / 7.7 GiB** | Frigate + PG16 合计约 **2.64 GiB**；双 RKNN 稳态 **42.9 至 43.2 ms**；离线迁移 1,534 万行 + 12.25 万向量耗时 **1,565 秒（约 26 分钟）**，PG 数据目录占 **~13 GiB**（含 `477 MB` HNSW 索引） |
 
 ---
 
 ## 如何选择模式
 
-- **官方 Frigate `v0.18.4`**：摄像头数量少、保留天数短（几十万行以内）、希望完全跟随上游默认行为。
-- **FalconView（SQLite 模式）**：SSD 空间紧张或希望零外部依赖原地升级，同时解决千万级查询/清理卡顿、glibc 内存爬坡、文本模型闲置占用、小 `/tmp` 触发 `VACUUM` 崩溃以及大小核检测器抖动。
-- **FalconView（PG16 + `pgvector` 模式）**：千万级以上录像分片 + 十万级以上语义向量 + 频繁回放检索与实时并发写入，且 SSD 有余量（约 SQLite 体积的 1.8 至 1.9 倍）换取无锁并发和毫秒级 HNSW 检索。
+SQLite 是默认后端，也是绝大多数用户的推荐选择。PostgreSQL 面向超大规模部署，保持稳定与兼容，但新功能不会优先在其上开发。
+
+| 部署规模 | 推荐模式 |
+|---|---|
+| 家庭监控，最长 1 年连续录像 | **SQLite** |
+| 中小型商业监控，16 路以内（上限 32 路），保留 7 天至半年 | **SQLite** |
+| 独显主机上的 32 至 128 路，上亿行录像，或百万级语义向量 | **PostgreSQL 16 + `pgvector`** |
+
+- 以上分层是选型建议。本页实测数据来自一台 10 路摄像头、约 1,500 万行录像的主机，更大规模尚未实测。
+- **SQLite**：无需第二个容器和数据库凭据，相同数据比 PostgreSQL 少占约 40% 磁盘。
+- **PostgreSQL**：适合大量客户端读取与大量摄像头写入同时进行，或向量多到不宜全部载入内存的场景。
+- **官方 Frigate `v0.18.4`**：摄像头少、保留天数短（几十万行以内）、希望完全跟随上游默认行为时更合适。
 
 ---
 
@@ -170,6 +196,8 @@ semantic_search:
 
 ### 方案二：PostgreSQL 16 + `pgvector` 模式
 
+仅适用于[如何选择模式](#如何选择模式)中所述的大规模部署。
+
 完整部署步骤、`.env` 密码 URL 编码细节、`PgBouncer` 注意事项和回滚方案请参阅 **[`docker/postgres/README.md`](docker/postgres/README.md)** 与 **[`docker/postgres/docker-compose.example.yml`](docker/postgres/docker-compose.example.yml)**。
 
 1. 在 `docker-compose.yml` 同目录创建 `.env`（权限 `600`，勿提交至 Git；使用纯字母数字密码，或对 `FRIGATE_DB_URL` 中的特殊字符做 URL 编码）：
@@ -213,6 +241,31 @@ semantic_search:
    docker compose up -d frigate
    ```
 
+### SQLite 与 PostgreSQL 双向迁移
+
+两个方向都是离线迁移，自动校验，且不修改源库，因此旧库可以留作回退：
+
+| 方向 | 工具 | RK3588 主机实测 |
+|---|---|---|
+| SQLite 到 PostgreSQL | `frigate.db.tools.migrate_sqlite_to_pg`（见上方第 3 步） | 1,534 万行 + 12.2 万向量，1,565 秒 |
+| PostgreSQL 到 SQLite | `frigate.db.tools.migrate_pg_to_sqlite` | 1,580 万行 + 13 万向量，1,008 秒 |
+
+迁回 SQLite 的步骤：
+
+1. 停止 Frigate（`docker compose stop -t 120 frigate`），PostgreSQL 保持运行。
+2. 导出数据库，连接串从 `FRIGATE_DB_URL` 读取：
+
+   ```bash
+   docker compose run --rm --no-deps --entrypoint python3 frigate \
+     -m frigate.db.tools.migrate_pg_to_sqlite \
+     --target /config/frigate.db \
+     --report-path /config/export-report.json
+   ```
+
+3. 在 `config/config.yml` 中设置 `database.engine: sqlite`，删除 `database.url`，然后启动 Frigate。
+
+不停服试跑、磁盘空间、全部参数与回退方法见 [PostgreSQL 指南](docker/postgres/README.md#5-migrate-back-to-sqlite)（英文）。
+
 ---
 
 ## FalconView 配置项与环境变量说明
@@ -223,6 +276,7 @@ semantic_search:
 | `database.url` | `null` | PostgreSQL 连接串（支持 `"{FRIGATE_DB_URL}"` 变量替换） |
 | `database.sqlite_import` | `prompt` | PG 为空库且存在非空 `frigate.db` 时的启动行为：`prompt` / `auto` / `ignore` |
 | `database.sqlite.cache_size_mb` | `512` | 每条 SQLite 连接的页缓存大小（MiB） |
+| `database.sqlite.vector_index_idle_unload` | `600` | 内存向量索引空闲卸载秒数（`0` 表示常驻） |
 | `database.sqlite.vacuum.enabled` | `true` | 是否启用启动自动 `VACUUM` |
 | `database.sqlite.vacuum.interval_days` | `14` | 两次 SQLite `VACUUM` 的最小间隔天数 |
 | `database.sqlite.vacuum.min_freelist_ratio` | `0.15` | 非 `auto_vacuum=FULL` 时触发 `VACUUM` 的最小空闲页比例 |
