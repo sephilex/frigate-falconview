@@ -370,6 +370,77 @@ class TestConfigEndpointsRecordRestartState(FalconViewHttpTestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(app.restart_state.snapshot()["pending_changes"], [])
 
+    def test_database_update_with_topic_records_restart_fields(self) -> None:
+        app = self.make_app()
+
+        def save(database: Any) -> dict[str, Any]:
+            # the settings page always sends the topic along with the changes
+            resp = self._put(
+                client,
+                {
+                    "config_data": {"database": database},
+                    "requires_restart": 1,
+                    "update_topic": "config/database",
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            return resp.json()
+
+        def pending() -> list[str]:
+            changes = app.restart_state.snapshot()["pending_changes"]
+            return sorted(entry["key"] for entry in changes)
+
+        with AuthTestClient(app) as client:
+            # applied live, so nothing waits for a restart
+            self.assertNotIn(
+                "requires_restart", save({"pool": {"hnsw_ef_search": 200}})
+            )
+            self.assertEqual(pending(), [])
+
+            body = save({"pool": {"hnsw_ef_search": 210, "stale_timeout": 301}})
+            self.assertTrue(body["requires_restart"])
+            self.assertEqual(pending(), ["database.pool.stale_timeout"])
+
+            save({"sqlite": {"cache_size_mb": 256, "vacuum": {"enabled": False}}})
+            self.assertEqual(
+                pending(),
+                [
+                    "database.pool.stale_timeout",
+                    "database.sqlite.cache_size_mb",
+                    "database.sqlite.vacuum",
+                ],
+            )
+
+            # the settings page reads the saved values back
+            saved = client.get("/config").json()["database"]
+            self.assertEqual(saved["sqlite"]["cache_size_mb"], 256)
+            self.assertEqual(saved["pool"]["stale_timeout"], 301)
+
+    def test_resetting_database_pool_records_only_changed_fields(self) -> None:
+        self.minimal_config["database"]["pool"] = {
+            "stale_timeout": 301,
+            "hnsw_ef_search": 200,
+        }
+        with open(self.config_path, "w") as f:
+            ruamel.yaml.YAML().dump(self.minimal_config, f)
+        app = self.make_app()
+
+        with AuthTestClient(app) as client:
+            resp = self._put(
+                client,
+                {
+                    "config_data": {"database": {"pool": ""}},
+                    "requires_restart": 1,
+                    "update_topic": "config/database",
+                },
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        changes = app.restart_state.snapshot()["pending_changes"]
+        self.assertEqual(
+            [entry["key"] for entry in changes], ["database.pool.stale_timeout"]
+        )
+
     def test_restart_required_update_is_recorded_without_values(self) -> None:
         app = self.make_app()
 

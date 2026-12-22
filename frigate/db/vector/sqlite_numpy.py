@@ -22,6 +22,7 @@ import math
 import sqlite3
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -736,25 +737,28 @@ class SqliteNumpyVectorIndex:
             # Stream vec0 once instead of running repeated WHERE id IN full scans.
             outdated_map = {eid: current[eid] for eid in outdated}
             seen: set[str] = set()
-            cursor = self._db.execute_sql(f"SELECT id, {column} FROM {table}")
-            while True:
-                if self._stop_event.is_set():
-                    return
-                batch = cursor.fetchmany(_BACKFILL_BATCH_ROWS)
-                if not batch:
-                    break
-                batch_rows: list[tuple[str, bytes, int]] = []
-                for row in batch:
-                    eid = str(row[0])
-                    src = outdated_map.get(eid)
-                    if src is None or row[1] is None:
-                        continue
-                    seen.add(eid)
-                    batch_rows.append((eid, bytes(row[1]), src))
-                if batch_rows:
-                    self._mirror_rows(kind, batch_rows, generation)
-                if len(seen) == len(outdated_map):
-                    break
+            # Closing the cursor releases its read snapshot when leaving early
+            with closing(
+                self._db.execute_sql(f"SELECT id, {column} FROM {table}")
+            ) as cursor:
+                while True:
+                    if self._stop_event.is_set():
+                        return
+                    batch = cursor.fetchmany(_BACKFILL_BATCH_ROWS)
+                    if not batch:
+                        break
+                    batch_rows: list[tuple[str, bytes, int]] = []
+                    for row in batch:
+                        eid = str(row[0])
+                        src = outdated_map.get(eid)
+                        if src is None or row[1] is None:
+                            continue
+                        seen.add(eid)
+                        batch_rows.append((eid, bytes(row[1]), src))
+                    if batch_rows:
+                        self._mirror_rows(kind, batch_rows, generation)
+                    if len(seen) == len(outdated_map):
+                        break
 
         if self._stop_event.is_set():
             return
@@ -1049,7 +1053,15 @@ class SqliteNumpyVectorIndex:
                 and kind not in self._unflagged
                 and len(unique_ids) <= _SMALL_FILTER_DIRECT_LIMIT
             ):
-                direct = self._direct_search_q8(kind, unique_ids, q_unit, k)
+                try:
+                    direct = self._direct_search_q8(kind, unique_ids, q_unit, k)
+                except MemoryError:
+                    logger.warning(
+                        "Not enough memory for a filtered SQLite numpy vector "
+                        "search for %s",
+                        kind,
+                    )
+                    direct = None
                 if direct is not None:
                     return direct
 

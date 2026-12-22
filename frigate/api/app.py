@@ -1255,6 +1255,18 @@ _TIER3_RESTART_PATHS: tuple[tuple[str, ...], ...] = (
     ("detect", "height"),
     ("detect", "fps"),
     ("motion", "frame_height"),
+    # database.pool.hnsw_ef_search is left out because it is applied live
+    ("database", "engine"),
+    ("database", "url"),
+    ("database", "path"),
+    ("database", "sqlite_import"),
+    ("database", "sqlite", "cache_size_mb"),
+    ("database", "sqlite", "vector_index_idle_unload"),
+    ("database", "sqlite", "vacuum"),
+    ("database", "pool", "max_connections"),
+    ("database", "pool", "stale_timeout"),
+    ("database", "pool", "statement_timeout_ms"),
+    ("database", "pool", "maintenance_statement_timeout_ms"),
 )
 
 _CAMERA_DETECT_RECYCLE_FIELDS: tuple[str, ...] = ("width", "height", "fps")
@@ -1286,9 +1298,11 @@ def _find_tier3_restart_keys(
 
     for path in _TIER3_RESTART_PATHS:
         dotted = ".".join(path)
-        section = path[0]
+        # resetting a parent, such as a whole section, touches the path too
         touched = any(
-            key == dotted or key.startswith(f"{dotted}.") or key == section
+            key == dotted
+            or key.startswith(f"{dotted}.")
+            or dotted.startswith(f"{key}.")
             for key in keys_list
         )
         if not touched:
