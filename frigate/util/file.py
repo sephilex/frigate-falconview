@@ -334,19 +334,12 @@ def delete_event_images(event: Event) -> bool:
 
 
 def delete_event_snapshot(event: Event) -> bool:
-    media_name = f"{event.camera}-{event.id}"
-    media_path = Path(f"{os.path.join(CLIPS_DIR, media_name)}.jpg")
-
-    try:
-        media_path.unlink(missing_ok=True)
-        media_path = Path(f"{os.path.join(CLIPS_DIR, media_name)}-clean.webp")
-        media_path.unlink(missing_ok=True)
-        # also delete clean.png (legacy) for backward compatibility
-        media_path = Path(f"{os.path.join(CLIPS_DIR, media_name)}-clean.png")
-        media_path.unlink(missing_ok=True)
-        return True
-    except OSError:
-        return False
+    media_path = os.path.join(CLIPS_DIR, f"{event.camera}-{event.id}")
+    # also delete clean.png (legacy) for backward compatibility
+    return all(
+        delete_media_file(Path(f"{media_path}{suffix}"))
+        for suffix in (".jpg", "-clean.webp", "-clean.png")
+    )
 
 
 def delete_event_thumbnail(event: Event) -> bool:

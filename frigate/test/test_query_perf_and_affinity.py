@@ -364,7 +364,9 @@ class TestRecordingCleanupRetention(_DatabaseTestCase):
     def test_recordings_expire_while_clips_cannot_be_deleted(self) -> None:
         old = (datetime.datetime.now() - datetime.timedelta(days=30)).timestamp()
         self.add_recording("old", old, old + 10)
-        self.add_review("alert", old, old + 10)
+        # would be kept by an alert that is not expired
+        self.add_recording("active", old + 10, old + 20, motion=50, objects=2)
+        self.add_review("alert", old, old + 20)
         Previews.insert(
             id="preview",
             camera="front",
@@ -401,6 +403,26 @@ class TestRecordingCleanupRetention(_DatabaseTestCase):
             cleanup.run_cleanup_pass(True)
         self.assertEqual(ReviewSegment.select().count(), 0)
         self.assertEqual(Previews.select().count(), 0)
+
+    def test_snapshots_stay_registered_until_they_are_deleted(self) -> None:
+        snapshots = SimpleNamespace(retain=SimpleNamespace(objects={}, default=1))
+        config = SimpleNamespace(
+            snapshots=snapshots,
+            cameras={"front": SimpleNamespace(snapshots=snapshots)},
+        )
+        self.add_event("listed", 1000.0, 1010.0)
+        self.add_event("removed", 1000.0, 1010.0, camera="gone")
+        Event.update(has_snapshot=True, retain_indefinitely=False).execute()
+        cleanup = EventCleanup(config, MagicMock(), MagicMock())  # type: ignore[arg-type]
+        registered = Event.select().where(Event.has_snapshot == True)  # noqa: E712
+        error = OSError(errno.EIO, os.strerror(errno.EIO))
+
+        with patch.object(Path, "unlink", side_effect=error):
+            cleanup.expire_snapshots()
+        self.assertEqual(registered.count(), 2)
+
+        cleanup.expire_snapshots()
+        self.assertEqual(registered.count(), 0)
 
     def test_events_are_kept_until_their_thumbnail_is_deleted(self) -> None:
         self.db.bind([Timeline], bind_refs=False, bind_backrefs=False)

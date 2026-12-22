@@ -62,16 +62,25 @@ class RecordingCleanup(threading.Thread):
 
         checkpoint_wal_if_needed(self.config.database, MAX_WAL_SIZE)
 
+    @staticmethod
+    def review_expire_dates(
+        config: CameraConfig, now: datetime.datetime
+    ) -> tuple[float, float]:
+        """Return when alerts and detections have to end to be expired."""
+        return (
+            (
+                now - datetime.timedelta(days=config.record.alerts.retain.days)
+            ).timestamp(),
+            (
+                now - datetime.timedelta(days=config.record.detections.retain.days)
+            ).timestamp(),
+        )
+
     def expire_review_segments(
         self, config: CameraConfig, now: datetime.datetime
     ) -> set[Path]:
         """Delete review segments that are expired"""
-        alert_expire_date = (
-            now - datetime.timedelta(days=config.record.alerts.retain.days)
-        ).timestamp()
-        detection_expire_date = (
-            now - datetime.timedelta(days=config.record.detections.retain.days)
-        ).timestamp()
+        alert_expire_date, detection_expire_date = self.review_expire_dates(config, now)
         expired_reviews = (
             ReviewSegment.select(ReviewSegment.id, ReviewSegment.thumb_path)
             .where(ReviewSegment.camera == config.name)
@@ -346,6 +355,9 @@ class RecordingCleanup(threading.Thread):
             now = datetime.datetime.now()
 
             maybe_empty_dirs |= self.expire_review_segments(config, now)
+            alert_expire_date, detection_expire_date = self.review_expire_dates(
+                config, now
+            )
             continuous_expire_date = (
                 now - datetime.timedelta(days=config.record.continuous.days)
             ).timestamp()
@@ -378,6 +390,17 @@ class RecordingCleanup(threading.Thread):
                     + max(
                         config.record.alerts.pre_capture,
                         config.record.detections.pre_capture,
+                    ),
+                    # expired reviews remain while their thumbnail cannot be
+                    # deleted, but no longer keep any recordings
+                    ReviewSegment.end_time.is_null()
+                    | (
+                        (ReviewSegment.severity == "alert")
+                        & (ReviewSegment.end_time >= alert_expire_date)
+                    )
+                    | (
+                        (ReviewSegment.severity == "detection")
+                        & (ReviewSegment.end_time >= detection_expire_date)
                     ),
                 )
                 .order_by(ReviewSegment.start_time)

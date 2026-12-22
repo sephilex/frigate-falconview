@@ -102,45 +102,19 @@ class EventCleanup(threading.Thread):
             expired_events = list(expired_events)
             logger.debug(f"{len(expired_events)} events can be expired")
 
-            # delete the media from disk
-            for expired in expired_events:
-                deleted = delete_event_snapshot(expired)
-
-                if not deleted:
-                    logger.warning(
-                        f"Unable to delete event images for {expired.camera}: {expired.id}"
-                    )
+            # delete the media from disk, events whose snapshot cannot be
+            # deleted are kept for the next pass
+            events_to_update = [
+                str(expired.id)
+                for expired in expired_events
+                if delete_event_snapshot(expired)
+            ]
 
             # update the clips attribute for the db entry
-            query = Event.select(Event.id).where(
-                Event.camera.not_in(self.camera_keys),  # type: ignore[arg-type,call-arg,misc]
-                Event.has_snapshot == True,
-                Event.start_time < expire_after,
-                Event.label == event.label,
-                Event.retain_indefinitely == False,
-            )
-
-            events_to_update: list[str] = []
-
-            for event in query.iterator():
-                events_to_update.append(str(event.id))
-                if len(events_to_update) >= CHUNK_SIZE:
-                    logger.debug(
-                        f"Updating {update_params} for {len(events_to_update)} events"
-                    )
-                    Event.update(update_params).where(
-                        Event.id << events_to_update
-                    ).execute()
-                    events_to_update = []
-
-            # Update any remaining events
-            if events_to_update:
-                logger.debug(
-                    f"Updating clips/snapshots attribute for {len(events_to_update)} events"
-                )
-                Event.update(update_params).where(
-                    Event.id << events_to_update
-                ).execute()
+            for i in range(0, len(events_to_update), CHUNK_SIZE):
+                batch = events_to_update[i : i + CHUNK_SIZE]
+                logger.debug(f"Updating {update_params} for {len(batch)} events")
+                Event.update(update_params).where(Event.id << batch).execute()
 
         events_to_update = []
 
@@ -183,13 +157,8 @@ class EventCleanup(threading.Thread):
                 # only snapshots are stored in /clips
                 # so no need to delete mp4 files
                 for event in expired_events:
-                    events_to_update.append(str(event.id))
-                    deleted = delete_event_snapshot(event)
-
-                    if not deleted:
-                        logger.warning(
-                            f"Unable to delete event images for {event.camera}: {event.id}"
-                        )
+                    if delete_event_snapshot(event):
+                        events_to_update.append(str(event.id))
 
         # update the clips attribute for the db entry
         for i in range(0, len(events_to_update), CHUNK_SIZE):

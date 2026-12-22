@@ -150,7 +150,9 @@ class FrigateApp:
                 except OSError as err:
                     # cameras are still recorded while the disk with the clips
                     # and exports is unavailable
-                    if not d.startswith((CLIPS_DIR, EXPORT_DIR)):
+                    if not any(
+                        Path(d).is_relative_to(root) for root in (CLIPS_DIR, EXPORT_DIR)
+                    ):
                         raise
                     logger.error("Failed to create directory %s: %s", d, err)
             else:

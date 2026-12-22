@@ -12,6 +12,7 @@ import queue
 import tempfile
 import threading
 import unittest
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -22,7 +23,16 @@ import numpy as np
 from frigate.app import FrigateApp
 from frigate.comms.detections_updater import DetectionTypeEnum
 from frigate.config import FrigateConfig
-from frigate.const import CLIPS_DIR, RECORD_DIR, UPSERT_REVIEW_SEGMENT
+from frigate.const import (
+    CACHE_DIR,
+    CLIPS_DIR,
+    CONFIG_DIR,
+    EXPORT_DIR,
+    MODEL_CACHE_DIR,
+    RECORD_DIR,
+    THUMB_DIR,
+    UPSERT_REVIEW_SEGMENT,
+)
 from frigate.debug_replay import cleanup_replay_cameras
 from frigate.events.types import EventStateEnum
 from frigate.output.output import move_preview_frames
@@ -378,12 +388,21 @@ class TestStartup(FailingClipsTestCase):
         app = SimpleNamespace(config=self.config)
         error = OSError(errno.EIO, os.strerror(errno.EIO))
 
-        with (
-            patch("frigate.app.os.path.exists", lambda path: path != RECORD_DIR),
-            patch("frigate.app.os.makedirs", side_effect=error),
-            self.assertRaises(OSError),
+        for missing, required in (
+            (CONFIG_DIR, True),
+            (RECORD_DIR, True),
+            (CACHE_DIR, True),
+            (MODEL_CACHE_DIR, True),
+            (THUMB_DIR, False),
+            (EXPORT_DIR, False),
         ):
-            FrigateApp.ensure_dirs(app)  # type: ignore[arg-type]
+            with (
+                self.subTest(missing=missing),
+                patch("frigate.app.os.path.exists", lambda path: path != missing),
+                patch("frigate.app.os.makedirs", side_effect=error),
+                self.assertRaises(OSError) if required else nullcontext(),
+            ):
+                FrigateApp.ensure_dirs(app)  # type: ignore[arg-type]
 
     def _makedirs(self, path: str, exist_ok: bool) -> None:
         # only the clips directory is relevant, do not create the others

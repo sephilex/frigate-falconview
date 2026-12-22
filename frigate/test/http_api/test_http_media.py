@@ -1,10 +1,11 @@
 """Unit tests for recordings/media API endpoints."""
 
+import math
 import random
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytz
 from fastapi import Request
@@ -1156,6 +1157,63 @@ class TestRecordingsSummaryParity(BaseTestHttp):
                 response.content,
                 JSONResponse(content=oracle_recordings_summary("scan", timezone)).body,
             )
+
+    def test_recordings_summary_rounding_at_the_hour(self):
+        """Adding the UTC offset can round a start time up to the next hour."""
+        # just before a full hour, where the sum needs a larger exponent
+        starts = {
+            "wrong_clock": math.nextafter(3600.0, 0),
+            "wrong_clock_zero": 5e-324,
+            "year_2004": math.nextafter(1073714400.0, 0),
+            "year_2038": 2147482800.0 - 2**-22,
+        }
+        for name, start in starts.items():
+            Recordings.insert_many(
+                {
+                    "id": f"{name}-{i}",
+                    "path": f"/{name}/{i}.mp4",
+                    "camera": name,
+                    "start_time": start_time,
+                    "end_time": start_time + 10,
+                    "duration": 10,
+                    "motion": 1,
+                    "objects": i,
+                }
+                for i, start_time in enumerate((start, start + 7200))
+            ).execute()
+
+        database = Recordings._meta.database
+        for name, start in starts.items():
+            for offset in (0.0, 19800.0, 20700.0, 28800.0, 45900.0):
+                with self.subTest(name=name, offset=offset):
+                    args = (name, 700.0, start + 7200, offset)
+                    if name == "wrong_clock_zero":
+                        args = (name, 0.0, start + 7200, offset)
+                    expected = [
+                        tuple(row)
+                        for row in record_api._grouped_hourly_recordings(*args)
+                    ]
+                    # an hour that is found again and again would never end
+                    limited = Mock(execute_sql=self._limited(database.execute_sql, 20))
+                    self.assertEqual(
+                        [
+                            tuple(row)
+                            for row in record_api._scan_hourly_recordings(
+                                limited, *args
+                            )
+                        ],
+                        expected,
+                    )
+
+    def _limited(self, function, calls: int):
+        """Fail after a number of calls instead of running forever."""
+        remaining = iter(range(calls))
+
+        def call(*args):
+            self.assertIsNotNone(next(remaining, None), "too many queries")
+            return function(*args)
+
+        return call
 
     def test_recordings_summary_long_row_straddling_a_period_start(self):
         """A row longer than MAX_SEGMENT_DURATION counts only in its own period.
