@@ -556,18 +556,19 @@ class TestExportFailures(ExportTestCase):
                 self._export()
 
     @contextlib.contextmanager
-    def _held_open(self, journal_mode: str) -> Iterator[None]:
+    def _held_open(self, journal_mode: str, sql: str = "") -> Iterator[None]:
         """Keep the target open in another process, as a running Frigate does."""
         code = (
             "import sqlite3, sys\n"
             "conn = sqlite3.connect(sys.argv[1])\n"
             "conn.execute(f'PRAGMA journal_mode = {sys.argv[2]}').fetchall()\n"
+            "conn.executescript(sys.argv[3])\n"
             "conn.execute('SELECT * FROM sqlite_master').fetchall()\n"
             "print('ready', flush=True)\n"
             "sys.stdin.read()\n"
         )
         proc = subprocess.Popen(
-            [sys.executable, "-c", code, self.target, journal_mode],
+            [sys.executable, "-c", code, self.target, journal_mode, sql],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
@@ -629,6 +630,75 @@ class TestExportFailures(ExportTestCase):
         self.assertEqual(
             self._query("SELECT name FROM sqlite_master WHERE name = 'old'"), []
         )
+
+    def test_force_keeps_the_wal_of_a_target_opened_during_the_switch(self) -> None:
+        real_exists = os.path.exists
+        real_build = export_tool._build_database
+        built = False
+
+        def build(*args: Any, **kwargs: Any) -> None:
+            nonlocal built
+            real_build(*args, **kwargs)
+            built = True
+
+        with contextlib.ExitStack() as stack:
+
+            def exists(path: str) -> bool:
+                nonlocal built
+                found = real_exists(path)
+                if path == self.target and built:
+                    # Frigate starts right after the target was seen missing
+                    built = False
+                    stack.enter_context(
+                        self._held_open(
+                            "WAL",
+                            "CREATE TABLE live (id INTEGER);"
+                            "INSERT INTO live VALUES (1), (2);",
+                        )
+                    )
+                return found
+
+            with (
+                mock.patch.object(export_tool, "_build_database", build),
+                mock.patch.object(export_tool.os.path, "exists", exists),
+                self.assertRaisesRegex(MigrationError, "in use"),
+            ):
+                self._export(force=True)
+
+            self.assertGreater(os.path.getsize(self.target + "-wal"), 0)
+            self.assertEqual(self._query("SELECT COUNT(*) FROM live"), [(2,)])
+
+    def test_force_refuses_sidecars_that_appeared_during_the_export(self) -> None:
+        real_build = export_tool._build_database
+        wal = self.target + "-wal"
+
+        for orphan in (False, True):
+            with self.subTest(orphan=orphan):
+                if orphan:
+                    with open(wal, "wb") as f:
+                        f.write(b"orphan")
+
+                def build(*args: Any, **kwargs: Any) -> None:
+                    real_build(*args, **kwargs)
+                    if os.path.exists(wal):
+                        os.remove(wal)
+                    with open(wal, "wb") as f:
+                        f.write(b"written during the export")
+
+                with (
+                    mock.patch.object(export_tool, "_build_database", build),
+                    self.assertRaisesRegex(MigrationError, "during the export"),
+                ):
+                    self._export(force=True)
+                self.assertEqual(self._files(), ["frigate.db-wal"])
+                os.remove(wal)
+
+    def test_force_removes_orphaned_sidecars(self) -> None:
+        for suffix in ("-wal", "-shm", "-journal"):
+            with open(self.target + suffix, "wb") as f:
+                f.write(b"orphan")
+        self._export(force=True)
+        self.assertEqual(self._files(), ["frigate.db"])
 
     def test_failure_to_place_a_new_target_leaves_nothing(self) -> None:
         with mock.patch.object(

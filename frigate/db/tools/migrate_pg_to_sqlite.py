@@ -912,6 +912,46 @@ def _sidecars(path: str) -> list[str]:
     return [path + s for s in SIDECAR_SUFFIXES if os.path.lexists(path + s)]
 
 
+def _file_identity(path: str) -> tuple[int, ...] | None:
+    """Identify a file and its contents, inode numbers alone get reused."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+
+
+def _find_orphans(target: str) -> dict[str, tuple[int, ...]]:
+    """Return the sidecar files of a target that itself does not exist."""
+    found = {name: _file_identity(name) for name in _sidecars(target)}
+    # checked last, a database created meanwhile owns the files found above
+    if os.path.lexists(target):
+        return {}
+    return {name: identity for name, identity in found.items() if identity}
+
+
+def _remove_orphans(target: str, orphans: dict[str, tuple[int, ...]]) -> None:
+    """Delete the orphaned sidecar files that were there before the export.
+
+    Any other sidecar may belong to a process that is creating the target right
+    now, and deleting its WAL would lose data.
+
+    Raises:
+        MigrationError: When a sidecar appeared or changed since then
+    """
+    current = {name: _file_identity(name) for name in _sidecars(target)}
+    # checked last, the caller handles a target that was created meanwhile
+    if os.path.lexists(target):
+        return
+    if changed := [name for name in current if current[name] != orphans.get(name)]:
+        raise MigrationError(
+            f"{', '.join(changed)} was written by another process during the "
+            "export, stop that process, then retry"
+        )
+    for name in current:
+        os.remove(name)
+
+
 def _remove_database(path: str) -> None:
     """Delete an unfinished database together with its sidecar files."""
     for name in (path, *(path + suffix for suffix in SIDECAR_SUFFIXES)):
@@ -1028,12 +1068,15 @@ def _place_new_target(tmp_path: str, target: str) -> bool:
     return True
 
 
-def _replace_target(tmp_path: str, target: str, force: bool) -> None:
+def _replace_target(
+    tmp_path: str, target: str, force: bool, orphans: dict[str, tuple[int, ...]]
+) -> None:
     """Move the finished database into place.
 
     A WAL left over from the old database would be replayed on top of the new
     one, which then serves old rows while quick_check still reports ok, so no
-    sidecar file may survive next to the target.
+    sidecar file may survive next to the target. Those in orphans were left
+    without a database before the export started and are deleted.
     """
     if _sidecars(tmp_path):
         raise MigrationError("The new database was not closed cleanly")
@@ -1045,10 +1088,9 @@ def _replace_target(tmp_path: str, target: str, force: bool) -> None:
     directory = os.path.dirname(target)
     placed = False
     if not force or not os.path.exists(target):
-        # Sidecar files without a database cannot be used by anything. Without
-        # force there are none, the check above refuses them.
-        for name in _sidecars(target) if force else ():
-            os.remove(name)
+        # without force there are none, the check above refuses them
+        if force:
+            _remove_orphans(target, orphans)
         _fsync(directory)
         placed = _place_new_target(tmp_path, target)
         if not placed and not force:
@@ -1177,6 +1219,7 @@ def migrate_postgres_to_sqlite(
         if not os.path.isdir(os.path.dirname(target)):
             raise MigrationError(f"{os.path.dirname(target)} does not exist")
         _check_target_free(target, force)
+        orphans = _find_orphans(target)
         if os.path.exists(target):
             # checked again before the switch, this only avoids a wasted export
             with _exclusive_target(target):
@@ -1199,7 +1242,7 @@ def migrate_postgres_to_sqlite(
                     sample_size=sample_size,
                 )
                 report.target_size_bytes = os.path.getsize(tmp_path)
-                _replace_target(tmp_path, target, force)
+                _replace_target(tmp_path, target, force, orphans)
             finally:
                 _remove_database(tmp_path)
 
