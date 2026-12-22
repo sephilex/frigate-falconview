@@ -795,3 +795,82 @@ class TestVectorCacheConsistency(unittest.TestCase):
 
         self.assertFalse(thread.is_alive())
         self.assertEqual([eid for eid, _ in results[0]], ["a"])
+
+    def test_memory_error_in_small_filter_falls_back_to_vec0(self) -> None:
+        writer, reader = self._open_pair()
+        self._upsert(writer, {"a": self._vec(), "b": self._vec()})
+        assert reader._vector_index is not None
+        self.assertFalse(reader._vector_index.is_loaded("thumbnail"))
+
+        with (
+            patch(
+                "frigate.db.vector.sqlite_numpy.np.empty",
+                side_effect=MemoryError("simulated oom"),
+            ),
+            self.assertLogs("frigate.db.vector.sqlite_numpy", level="WARNING"),
+        ):
+            got = reader.search_embeddings(
+                "thumbnail", self.query, k=5, event_ids=["a", "missing"]
+            )
+
+        self.assertEqual([eid for eid, _ in got], ["a"])
+
+    def test_reconcile_closes_the_vec0_cursor_on_every_exit(self) -> None:
+        ids = [f"o{i:02d}" for i in range(40)]
+        self._legacy({eid: self._vec() for eid in ids}, [])
+        _, reader = self._open_pair()
+        index = reader._vector_index
+        assert index is not None
+        orig_execute_sql = reader.execute_sql
+        mirror = SqliteNumpyVectorIndex._mirror_rows
+        cursors: list[Any] = []
+        open_at_finish: list[bool] = []
+
+        class TrackedCursor:
+            def __init__(self, cursor: Any) -> None:
+                self._cursor = cursor
+                self.closed = False
+                cursors.append(self)
+
+            def fetchmany(self, size: int) -> Any:
+                return self._cursor.fetchmany(size)
+
+            def close(self) -> None:
+                self.closed = True
+                self._cursor.close()
+
+        def execute_sql(sql: str, *args: Any, **kwargs: Any) -> Any:
+            if sql.startswith("UPDATE fv_vec_meta SET backfilled = 1"):
+                open_at_finish.append(any(not c.closed for c in cursors))
+            cursor = orig_execute_sql(sql, *args, **kwargs)
+            if sql == "SELECT id, thumbnail_embedding FROM vec_thumbnails":
+                return TrackedCursor(cursor)
+            return cursor
+
+        def fail(*_: Any, **__: Any) -> None:
+            raise OperationalError("simulated write error")
+
+        def stop(target: SqliteNumpyVectorIndex, *args: Any, **kwargs: Any) -> None:
+            target._stop_event.set()
+            mirror(target, *args, **kwargs)
+
+        with patch.object(reader, "execute_sql", side_effect=execute_sql):
+            with (
+                patch.object(SqliteNumpyVectorIndex, "_mirror_rows", fail),
+                self.assertLogs("frigate.db.vector.sqlite_numpy", level="ERROR"),
+            ):
+                self.assertIsNone(index.search("thumbnail", self.query, k=5))
+
+            # small batches make the stop land before the stream is exhausted
+            with (
+                patch("frigate.db.vector.sqlite_numpy._BACKFILL_BATCH_ROWS", 4),
+                patch.object(SqliteNumpyVectorIndex, "_mirror_rows", stop),
+            ):
+                self.assertIsNone(index.search("thumbnail", self.query, k=5))
+
+            index._stop_event.clear()
+            self.assertIsNotNone(index.search("thumbnail", self.query, k=5))
+
+        self.assertEqual([c.closed for c in cursors], [True, True, True])
+        self.assertEqual(open_at_finish, [False])
+        self._assert_matches_vec0(reader, set(ids))
