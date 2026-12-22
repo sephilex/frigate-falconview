@@ -2,9 +2,11 @@
 
 import datetime as dt
 import logging
-from collections.abc import Iterable, Iterator
+import math
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from functools import reduce
+from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote
@@ -37,6 +39,18 @@ router = APIRouter(tags=[Tags.recordings])
 
 SECONDS_PER_DAY = 86400
 SECONDS_PER_HOUR = 3600
+
+# Every row fetched from SQLite waits for the GIL again, which takes longer than
+# summing up an hour while the process is busy. Joining subqueries that return
+# one row each gives a single row for many hours. SQLite joins at most 64.
+HOURS_PER_QUERY = 24
+_HOURLY_RECORDINGS_SQL = "SELECT * FROM " + ", ".join(
+    f"(SELECT MIN(start_time) AS min_start_{i}, SUM(duration) AS duration_{i}, "
+    f"SUM(motion) AS motion_{i}, SUM(objects) AS objects_{i} "
+    "FROM recordings WHERE camera = ? AND start_time >= ? "
+    "AND start_time < ? AND start_time <= ? AND end_time >= ?)"
+    for i in range(HOURS_PER_QUERY)
+)
 
 # SQLite stores datetimes as milliseconds since the Julian day epoch
 _SQLITE_JD_EPOCH_MS = 210866760000000.0
@@ -418,53 +432,75 @@ def _grouped_hourly_recordings(
     )
 
 
+def _hour_start(hour: int, offset: float) -> float:
+    """Return the earliest start time that belongs to a local hour.
+
+    Adding the offset can round a start time right before the hour up to it, so
+    the exact start of the hour is not always the smallest number that the
+    grouped query assigns to it.
+    """
+    local_start = float(hour * SECONDS_PER_HOUR)
+    start = local_start - offset
+    if math.nextafter(start, -math.inf) + offset < local_start:
+        return start
+
+    before = start - 1
+    while before < (middle := (before + start) / 2) < start:
+        if middle + offset < local_start:
+            before = middle
+        else:
+            start = middle
+    return start
+
+
 def _scan_hourly_recordings(
     database: Database,
     camera: str,
     period_start: float,
     period_end: float,
     offset: float,
-) -> Iterator[HourlyRecordings]:
-    """Yield the hourly totals of a period, newest first, hour by hour.
+) -> list[HourlyRecordings]:
+    """Return the hourly totals of a period, newest first, hour by hour.
 
     SQLite evaluates the group expression and sorts for every single recording,
     which takes longer than reading them. The covering index is already ordered
-    by start time, so summing up one range per hour needs neither.
+    by start time, so summing up one range per hour needs neither. It is read
+    in ascending order, which lets the disk read ahead.
     """
     lowest = period_start - MAX_SEGMENT_DURATION
+    totals: list[HourlyRecordings] = []
 
-    def newest_hour(before: str, limit: float) -> int | None:
-        """Return the local hour of the newest recording before a time."""
-        newest = database.execute_sql(
-            "SELECT MAX(start_time) FROM recordings "
-            f"WHERE camera = ? AND start_time >= ? AND start_time {before} ?",
-            (camera, lowest, limit),
+    def oldest_hour(limit: float) -> int | None:
+        """Return the local hour of the oldest recording from a time on."""
+        oldest = database.execute_sql(
+            "SELECT MIN(start_time) FROM recordings "
+            "WHERE camera = ? AND start_time >= ? AND start_time <= ?",
+            (camera, limit, period_end),
         ).fetchone()[0]
-        return None if newest is None else int(newest + offset) // SECONDS_PER_HOUR
+        return None if oldest is None else int(oldest + offset) // SECONDS_PER_HOUR
 
-    hour = newest_hour("<=", period_end)
+    hour = oldest_hour(lowest)
     while hour is not None:
-        hour_start = hour * SECONDS_PER_HOUR - offset
-        if hour_start + SECONDS_PER_HOUR <= lowest:
-            return
-        row = database.execute_sql(
-            "SELECT MIN(start_time), SUM(duration), SUM(motion), SUM(objects) "
-            "FROM recordings WHERE camera = ? AND start_time >= ? "
-            "AND start_time < ? AND start_time <= ? AND end_time >= ?",
-            (
-                camera,
-                max(hour_start, lowest),
-                hour_start + SECONDS_PER_HOUR,
-                period_end,
-                period_start,
-            ),
-        ).fetchone()
-        if row[0] is None:
-            # skip gaps, which can span decades after a wrong system clock
-            hour = newest_hour("<", hour_start)
+        # the start of each hour in this query, then of the one after them
+        starts = [_hour_start(hour + i, offset) for i in range(HOURS_PER_QUERY + 1)]
+        params: list[str | float] = []
+        for start, end in pairwise(starts):
+            params += (camera, max(start, lowest), end, period_end, period_start)
+        row = database.execute_sql(_HOURLY_RECORDINGS_SQL, params).fetchone()
+
+        found = [HourlyRecordings(*row[i : i + 4]) for i in range(0, len(row), 4)]
+        found = [hourly for hourly in found if hourly.min_start is not None]
+        totals += found
+        if starts[-1] > period_end:
+            break
+        if found:
+            hour += HOURS_PER_QUERY
         else:
-            yield HourlyRecordings(*row)
-            hour -= 1
+            # skip gaps, which can span decades after a wrong system clock
+            hour = oldest_hour(starts[-1])
+
+    totals.reverse()
+    return totals
 
 
 def _hourly_recordings(
