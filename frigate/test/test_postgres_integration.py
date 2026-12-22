@@ -2008,19 +2008,14 @@ class TestPostgresToSqlite(PostgresTestCase):
 
     def test_round_trip(self):
         vectors = {f"e{i:03d}": _vector(i) for i in range(40)}
+        # has no direction, so its cosine distance is undefined
+        vectors["zero"] = bytes(768 * 4)
         self._seed_original(vectors)
         cfg = self._scratch_database()
-        migrate_sqlite_to_postgres(self.original, cfg.url, verify=True)
-
-        # added afterwards, migrate_sqlite_to_pg cannot verify a zero vector
-        # because its cosine distance is undefined
-        zero = {"zero": bytes(768 * 4)}
-        vectors.update(zero)
-        for db in (create_database(cfg, DbRole.TOOL), self._open_sqlite(self.original)):
-            try:
-                db.upsert_embeddings("vec_thumbnails", "thumbnail_embedding", zero)
-            finally:
-                self._close(db)
+        imported = migrate_sqlite_to_postgres(
+            self.original, cfg.url, verify=True, sample_size=50
+        )
+        self.assertTrue(imported.verified_ok, imported.verifications)
 
         report = migrate_postgres_to_sqlite(cfg.url, self.exported, batch_size=7)
 
@@ -2092,6 +2087,25 @@ class TestPostgresToSqlite(PostgresTestCase):
             self._query(self.exported, "SELECT DISTINCT backfilled FROM fv_vec_meta"),
             [(1,)],
         )
+
+    def test_import_notices_a_vector_that_became_zero(self):
+        self._seed_original({"e000": _vector(0), "zero": bytes(768 * 4)})
+        cfg = self._scratch_database()
+        migrate_sqlite_to_postgres(self.original, cfg.url, verify=True)
+        db = create_database(cfg, DbRole.TOOL)
+        try:
+            db.upsert_embeddings(
+                "vec_thumbnails", "thumbnail_embedding", {"e000": bytes(768 * 4)}
+            )
+        finally:
+            self._close(db)
+
+        with self.assertRaises(MigrationError) as ctx:
+            migrate_sqlite_to_postgres(self.original, cfg.url, verify_only=True)
+        failed = [v for v in ctx.exception.report.verifications if not v.ok]
+        self.assertEqual([v.table for v in failed], ["vec_thumbnails"])
+        self.assertEqual(len(failed[0].sample_mismatches), 1)
+        self.assertIn("e000", failed[0].sample_mismatches[0])
 
     def test_empty_database(self):
         run_migrations(self.cfg)

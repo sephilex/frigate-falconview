@@ -76,6 +76,7 @@ from frigate.db.vector.sqlite_numpy import (
     _CACHE_SCHEMA_SQL,
     DEFAULT_VECTOR_DIM,
     quantize_float32_batch,
+    quantize_float32_vector,
 )
 
 logger = logging.getLogger(__name__)
@@ -425,6 +426,8 @@ def _create_schema(path: str) -> None:
         raise MigrationError(f"{SQLITE_MIGRATIONS_DIR} does not exist")
 
     db = SqliteExtDatabase(path)
+    # a migration starts a child process, which has no use for the password
+    source_url = os.environ.pop("FRIGATE_DB_URL", None)
     try:
         # only takes effect before the first table is written
         db.execute_sql("PRAGMA auto_vacuum = FULL")
@@ -436,6 +439,8 @@ def _create_schema(path: str) -> None:
         router.run()
         pending, done = router.diff, router.done
     finally:
+        if source_url is not None:
+            os.environ["FRIGATE_DB_URL"] = source_url
         db.close()
 
     if pending or done != [*BASELINE_MIGRATIONS, *FALCONVIEW_MIGRATIONS]:
@@ -832,7 +837,7 @@ def _verify_vectors(
             result.sample_mismatches.append(f"{label}: missing in SQLite")
             continue
         similarity = _similarity(source, np.frombuffer(row[0], dtype="<f4"))
-        # an all zero vector has no direction, it only has to be copied exactly
+        # a vector without a direction only has to be copied exactly
         if bytes(row[0]) != raw and similarity < VEC0_MIN_SIMILARITY:
             result.sample_mismatches.append(f"{label}: vec0 similarity {similarity}")
 
@@ -844,9 +849,12 @@ def _verify_vectors(
         ).fetchone()
         if cache_row is None:
             result.sample_mismatches.append(f"{label}: missing in fv_vec_q8")
-        elif not source.any():
+        elif quantize_float32_vector(raw) is None:
+            # all zero, or so small or large that its norm is not usable
             if cache_row != (0.0, b""):
-                result.sample_mismatches.append(f"{label}: zero vector is searchable")
+                result.sample_mismatches.append(
+                    f"{label}: vector without a direction is searchable"
+                )
         else:
             similarity = 0.0
             if len(cache_row[1]) == DEFAULT_VECTOR_DIM:
@@ -924,15 +932,19 @@ def _processes_using(path: str) -> list[int]:
         if int(pid) == os.getpid():
             continue
         try:
-            links = [
-                os.readlink(f"/proc/{pid}/fd/{fd}")
-                for fd in os.listdir(f"/proc/{pid}/fd")
-            ]
+            fds = os.listdir(f"/proc/{pid}/fd")
         except OSError:
             # the process ended, or belongs to another user
             continue
-        if path in links:
-            pids.append(int(pid))
+        for fd in fds:
+            try:
+                link = os.readlink(f"/proc/{pid}/fd/{fd}")
+            except OSError:
+                # closed since the directory was listed, the others still count
+                continue
+            if link == path:
+                pids.append(int(pid))
+                break
     return pids
 
 
@@ -998,6 +1010,24 @@ def _settle_old_database(path: str) -> None:
         raise MigrationError(f"Unable to checkpoint the existing database {path}")
 
 
+def _place_new_target(tmp_path: str, target: str) -> bool:
+    """Move the finished database to a name that must still be free.
+
+    Unlike a rename, a hard link never replaces a file, so a database that
+    another process creates at the last moment is not overwritten and its WAL
+    does not end up next to the new one.
+
+    Returns:
+        False when the target exists by now, nothing was changed then
+    """
+    try:
+        os.link(tmp_path, target)
+    except FileExistsError:
+        return False
+    os.remove(tmp_path)
+    return True
+
+
 def _replace_target(tmp_path: str, target: str, force: bool) -> None:
     """Move the finished database into place.
 
@@ -1012,21 +1042,39 @@ def _replace_target(tmp_path: str, target: str, force: bool) -> None:
     # it may have been created while the export was running
     _check_target_free(target, force)
 
-    if not os.path.exists(target):
-        # sidecar files without a database cannot be used by anything
-        for name in _sidecars(target):
+    directory = os.path.dirname(target)
+    placed = False
+    if not force or not os.path.exists(target):
+        # Sidecar files without a database cannot be used by anything. Without
+        # force there are none, the check above refuses them.
+        for name in _sidecars(target) if force else ():
             os.remove(name)
-        os.replace(tmp_path, target)
-    else:
+        _fsync(directory)
+        placed = _place_new_target(tmp_path, target)
+        if not placed and not force:
+            raise MigrationError(
+                f"{target} was created by another process during the export, stop "
+                "that process, then pass --force to replace it"
+            )
+
+    if not placed:
+        # Settling reports a database in use as locked. Asking first gives the
+        # user the actual reason and leaves idle connections alone.
+        with _exclusive_target(target):
+            pass
         _settle_old_database(target)
         with _exclusive_target(target):
             for name in _sidecars(target):
                 if not name.endswith("-shm") and os.path.getsize(name) > 0:
-                    raise MigrationError(f"{name} was written to during the switch")
+                    raise MigrationError(
+                        f"{name} still holds data after closing the old database, "
+                        "make sure nothing uses it, then retry"
+                    )
                 os.remove(name)
+            _fsync(directory)
             os.replace(tmp_path, target)
 
-    _fsync(os.path.dirname(target))
+    _fsync(directory)
 
 
 def _check_target_free(target: str, force: bool) -> None:
