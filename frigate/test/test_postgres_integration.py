@@ -22,9 +22,12 @@ import uuid
 from array import array
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 from urllib.parse import urlsplit, urlunsplit
 
+import peewee
 from peewee import DatabaseError, OperationalError, fn
+from peewee_migrate import Router
 from playhouse import sqlite_ext
 
 from frigate.api.defs.query.recordings_query_parameters import (
@@ -48,6 +51,14 @@ from frigate.db.pg_schema.schema import (
     check_collation,
 )
 from frigate.db.postgres import FrigatePostgresDatabase
+from frigate.db.sqlite import FrigateSqliteDatabase
+from frigate.db.tools import migrate_pg_to_sqlite as export_tool
+from frigate.db.tools.common import (
+    TABLE_SPECS,
+    MigrationError,
+    try_load_sqlite_vec,
+)
+from frigate.db.tools.migrate_pg_to_sqlite import migrate_postgres_to_sqlite
 from frigate.db.tools.migrate_sqlite_to_pg import migrate_sqlite_to_postgres
 from frigate.models import (
     Event,
@@ -1749,3 +1760,404 @@ class TestPostgresRecordingsSummary(PostgresTestCase):
             ),
             "done",
         )
+
+
+def _sqlite_vec_available() -> bool:
+    conn = peewee.sqlite3.connect(":memory:")
+    try:
+        return try_load_sqlite_vec(conn)
+    finally:
+        conn.close()
+
+
+@unittest.skipUnless(TEST_DB_URL, "FRIGATE_TEST_DB_URL is not set")
+class TestPostgresToSqlite(PostgresTestCase):
+    """SQLite to PostgreSQL and back must give the database Frigate started with."""
+
+    def setUp(self):
+        super().setUp()
+        if not _sqlite_vec_available():
+            self.skipTest("sqlite-vec is not available")
+        self.addCleanup(self._rebind_models)
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.dir = tmpdir.name
+        self.original = os.path.join(self.dir, "original.db")
+        self.exported = os.path.join(self.dir, "frigate.db")
+
+    def _rebind_models(self) -> None:
+        """Undo what the SQLite migrations do to the models of this process."""
+        _restore_frigate_json_fields()
+        self.db.bind(MODELS)
+
+    def _open_sqlite(self, path: str) -> FrigateSqliteDatabase:
+        db = create_database(DatabaseConfig(path=path), DbRole.TOOL, vectors=True)
+        assert isinstance(db, FrigateSqliteDatabase)
+        if not os.path.exists(f"{db.sqlite_vec_path}.so"):
+            import sqlite_vec
+
+            db.sqlite_vec_path = sqlite_vec.loadable_path()
+        return db
+
+    @staticmethod
+    def _close(db: Any) -> None:
+        """Close the connection of this thread as well as the writer.
+
+        vec0 crashes when a connection is closed after another SQLite library
+        loaded it, which migrate_sqlite_to_pg does in this process.
+        """
+        db.stop()
+        db.close()
+
+    def _query(self, path: str, sql: str) -> list[tuple]:
+        conn = sqlite3.connect(path)
+        try:
+            return conn.execute(sql).fetchall()
+        finally:
+            conn.close()
+
+    def _seed_original(self, vectors: dict[str, bytes]) -> None:
+        """Fill every table through the models, the way Frigate writes them."""
+        run_migrations(DatabaseConfig(path=self.original))
+        self._rebind_models()
+
+        t0 = 1_700_000_000.0
+        when = datetime.datetime(2025, 7, 1, 8, 30, 0)
+        db = self._open_sqlite(self.original)
+        try:
+            with db.bind_ctx(MODELS):
+                Event.create(**_event(f"{t0}-abc", sub_label="\u95e8\u53e3 caf\u00e9"))
+                Event.create(
+                    **_event(
+                        f"{t0 + 1.25}-def",
+                        start_time=t0 + 1.25,
+                        end_time=None,
+                        thumbnail=None,
+                        top_score=None,
+                        score=None,
+                        false_positive=None,
+                        region=None,
+                        box=None,
+                        area=None,
+                        plus_id=None,
+                        zones=["yard", "\u9662\u5b50"],
+                        has_clip=False,
+                        retain_indefinitely=True,
+                        data={"z": 1, "a": [0.1, 1e-07, None, True], "\u95e8": {}},
+                    )
+                )
+                for i in range(6):
+                    Timeline.insert(
+                        timestamp=t0 + i * 0.5,
+                        camera="front",
+                        source="tracked_object",
+                        source_id=None if i == 0 else f"{t0}-abc",
+                        class_type="visible",
+                        data={"box": [0.1, 0.25], "i": i},
+                    ).execute()
+                Regions.create(camera="front", last_update=t0, grid=[[{"x": 0.5}]])
+                for i in range(30):
+                    Recordings.create(
+                        id=f"{t0 + i * 10}-{i:06d}",
+                        camera=f"cam{i % 3}",
+                        path=f"/media/recordings/{i}.mp4",
+                        start_time=t0 + i * 10 + (0.123456 if i % 2 else 0),
+                        end_time=t0 + i * 10 + 10,
+                        duration=10.0 if i % 2 else 9.98,
+                        motion=None if i % 5 == 0 else i,
+                        objects=None if i % 7 == 0 else i,
+                        dBFS=-30 if i % 2 else None,
+                        segment_size=1.0 + i / 7,
+                        regions=i % 4,
+                        motion_heatmap=None if i % 3 else {"5": 255},
+                    )
+                Previews.create(
+                    id="p1",
+                    camera="front",
+                    path="/media/p1.mp4",
+                    start_time=t0,
+                    end_time=t0 + 3600.5,
+                    duration=3600.5,
+                )
+                for i in range(2):
+                    ReviewSegment.create(
+                        id=f"rev{i}",
+                        camera="front",
+                        start_time=t0 + i,
+                        end_time=None if i else t0 + 60,
+                        severity="alert",
+                        thumb_path=f"/media/rev{i}.webp",
+                        data={"detections": [f"{t0}-abc"], "objects": ["person"]},
+                    )
+                ExportCase.create(
+                    id="case1",
+                    name="Case",
+                    description=None,
+                    created_at=when,
+                    updated_at=when.replace(microsecond=1500),
+                )
+                for i, case in enumerate(("case1", None)):
+                    Export.create(
+                        id=f"exp{i}",
+                        camera="front",
+                        name="Export",
+                        date=t0 + i / 2,
+                        video_path=f"/media/exp{i}.mp4",
+                        thumb_path=f"/media/exp{i}.webp",
+                        in_progress=bool(i),
+                        export_case=case,
+                    )
+                for i in range(2):
+                    User.create(
+                        username=f"user{i}",
+                        role="admin" if i else "viewer",
+                        password_hash=f"hash-{i}",
+                        password_changed_at=when if i else None,
+                        notification_tokens=[{"endpoint": "https://example.com"}] * i,
+                    )
+                for i in range(3):
+                    UserReviewStatus.create(
+                        user_id=f"user{i}", review_segment="rev0", has_been_reviewed=i
+                    )
+                for i in range(2):
+                    Trigger.create(
+                        camera="front",
+                        name=f"trigger{i}",
+                        type="thumbnail" if i else "description",
+                        model="jinav1",
+                        data="text",
+                        threshold=0.75,
+                        embedding=_vector(i) if i else b"",
+                        triggering_event_id=None if i else f"{t0}-abc",
+                        last_triggered=when if i else None,
+                    )
+                FvNotifyChannel.create(
+                    id="ch1",
+                    name="\u503c\u73ed",
+                    channel_type="telegram",
+                    enabled=False,
+                    config={"chat_id": "-100", "nested": {"list": [1, 2.5, None]}},
+                    secrets_encrypted="gAAAAABciphertext==",
+                    created_at=t0,
+                    updated_at=t0 + 0.123456,
+                )
+                FvNotifyRule.create(
+                    id="rule1",
+                    name="Rule",
+                    cameras=["front"],
+                    zones=[],
+                    labels=["person"],
+                    days=[1, 2, 3],
+                    profiles=[],
+                    channel_ids=["ch1"],
+                    created_at=t0,
+                    updated_at=t0,
+                )
+                for i in range(2):
+                    FvNotifyDelivery.create(
+                        id=f"del{i}",
+                        channel_id="ch1",
+                        rule_id="rule1" if i else None,
+                        status="failed" if i else "success",
+                        http_status=401 if i else None,
+                        error_message="Unauthorized" if i else None,
+                        is_test=not i,
+                        created_at=t0 + i,
+                    )
+                # gaps, so new rowids would not match the old ones by accident
+                db.execute_write("DELETE FROM timeline WHERE rowid IN (1, 4)")
+                db.execute_write("DELETE FROM userreviewstatus WHERE id = 2")
+            db.create_embeddings_tables()
+            db.upsert_embeddings("vec_thumbnails", "thumbnail_embedding", vectors)
+        finally:
+            self._close(db)
+
+    def _dump(self, path: str) -> dict[str, list[tuple]]:
+        """Every value with its storage class, JSON compared by content."""
+        tables: dict[str, list[tuple]] = {}
+        for spec in TABLE_SPECS:
+            names = ", ".join(f'"{c.name}"' for c in spec.columns if not c.sqlite_expr)
+            types = ", ".join(
+                f'typeof("{c.name}")' for c in spec.columns if not c.sqlite_expr
+            )
+            json_columns = {
+                i
+                for i, c in enumerate(
+                    ("rowid", *(c for c in spec.columns if not c.sqlite_expr))
+                )
+                if c != "rowid" and c.kind == "json"
+            }
+            # only the timeline rowid is visible to Frigate, as Timeline.id
+            rowid = "rowid" if spec.name == "timeline" else "NULL"
+            rows = self._query(
+                path, f'SELECT {rowid}, {names}, {types} FROM "{spec.name}"'
+            )
+            tables[spec.name] = sorted(
+                (
+                    tuple(
+                        json.dumps(json.loads(value), sort_keys=True)
+                        if i in json_columns and value is not None
+                        else value
+                        for i, value in enumerate(row)
+                    )
+                    for row in rows
+                ),
+                key=repr,
+            )
+        return tables
+
+    def test_round_trip(self):
+        vectors = {f"e{i:03d}": _vector(i) for i in range(40)}
+        self._seed_original(vectors)
+        cfg = self._scratch_database()
+        migrate_sqlite_to_postgres(self.original, cfg.url, verify=True)
+
+        # added afterwards, migrate_sqlite_to_pg cannot verify a zero vector
+        # because its cosine distance is undefined
+        zero = {"zero": bytes(768 * 4)}
+        vectors.update(zero)
+        for db in (create_database(cfg, DbRole.TOOL), self._open_sqlite(self.original)):
+            try:
+                db.upsert_embeddings("vec_thumbnails", "thumbnail_embedding", zero)
+            finally:
+                self._close(db)
+
+        report = migrate_postgres_to_sqlite(cfg.url, self.exported, batch_size=7)
+
+        self.assertTrue(report.verified_ok, report.verifications)
+        self.assertEqual(len(report.tables), 14)
+        self.assertTrue(all(t.rows_copied for t in report.tables), report.tables)
+        self.assertEqual([v.rows_copied for v in report.vectors], [41, 0])
+
+        # contents and storage classes
+        before, after = self._dump(self.original), self._dump(self.exported)
+        for table in before:
+            with self.subTest(table=table):
+                self.assertEqual(after[table], before[table])
+        text = self._query(self.exported, "SELECT group_concat(data, '') FROM event")
+        self.assertTrue(text[0][0].isascii())
+        self.assertNotIn(": ", text[0][0])
+
+        # tables, indexes, vec0 and the vector cache
+        schema_sql = "SELECT type, name, tbl_name, sql FROM sqlite_master"
+
+        def schema(path: str) -> set[tuple]:
+            return {
+                (kind, name, table, " ".join(sql.split()) if sql else None)
+                for kind, name, table, sql in self._query(path, schema_sql)
+            }
+
+        self.assertEqual(schema(self.exported), schema(self.original))
+        self.assertEqual(self._query(self.exported, "PRAGMA auto_vacuum"), [(1,)])
+
+        # Frigate finds nothing to migrate, so it makes no backup copy
+        db = sqlite_ext.SqliteExtDatabase(self.exported)
+        try:
+            self.assertEqual(Router(db).diff, [])
+        finally:
+            db.close()
+        run_migrations(DatabaseConfig(path=self.exported))
+        self.assertNotIn("backup.db", os.listdir(self.dir))
+
+        # the first search reconciles the cache without touching a row
+        cache_sql = "SELECT seq, kind, id, src FROM fv_vec_q8 ORDER BY seq"
+        cache = self._query(self.exported, cache_sql)
+        self.assertEqual(len(cache), 41)
+        searches = []
+        for path in (self.original, self.exported):
+            db = self._open_sqlite(path)
+            try:
+                db.create_embeddings_tables()
+                with self.assertNoLogs("frigate.db.vector.sqlite_numpy", "INFO"):
+                    searches.append(
+                        [
+                            db.search_embeddings("thumbnail", _vector(3), k=50),
+                            db.search_embeddings("description", _vector(3), k=5),
+                        ]
+                    )
+                self.assertEqual(
+                    {eid: db.get_embedding("thumbnail", eid) for eid in vectors},
+                    vectors,
+                )
+            finally:
+                self._close(db)
+        self.assertEqual(searches[0], searches[1])
+        self.assertEqual(searches[1][0][0][0], "e003")
+        self.assertEqual(len(searches[1][0]), 40)
+        self.assertEqual(self._query(self.exported, cache_sql), cache)
+        self.assertEqual(
+            self._query(self.exported, "SELECT COUNT(*) FROM fv_vec_deletes"), [(0,)]
+        )
+        self.assertEqual(
+            self._query(self.exported, "SELECT DISTINCT backfilled FROM fv_vec_meta"),
+            [(1,)],
+        )
+
+    def test_empty_database(self):
+        run_migrations(self.cfg)
+        report = migrate_postgres_to_sqlite(self.cfg.url, self.exported)
+        self.assertTrue(report.verified_ok, report.verifications)
+        self.assertEqual(sum(t.rows_copied for t in report.tables), 0)
+        self.assertEqual(
+            self._query(self.exported, "SELECT kind, backfilled FROM fv_vec_meta"),
+            [("thumbnail", 1), ("description", 1)],
+        )
+
+    def test_rows_written_during_the_export_are_left_out(self):
+        Event.create(**_event("before"))
+        copy_table = export_tool._copy_table
+
+        def copy_and_write(pg_conn, conn, spec, batch_limit):
+            if spec.name == "event":
+                self._rebind_models()
+                Event.create(**_event("during-1"))
+            result = copy_table(pg_conn, conn, spec, batch_limit)
+            if spec.name == "event":
+                Event.create(**_event("during-2"))
+            return result
+
+        with mock.patch.object(export_tool, "_copy_table", copy_and_write):
+            report = migrate_postgres_to_sqlite(self.cfg.url, self.exported)
+        self.assertTrue(report.verified_ok, report.verifications)
+        self.assertEqual(
+            self._query(self.exported, "SELECT id FROM event"), [("before",)]
+        )
+
+        # verifying against the changed source reports the difference
+        with self.assertRaises(MigrationError) as ctx:
+            migrate_postgres_to_sqlite(self.cfg.url, self.exported, verify_only=True)
+        self.assertEqual(
+            [v.table for v in ctx.exception.report.verifications if not v.ok],
+            ["event"],
+        )
+
+    def test_unsupported_sources_are_refused(self):
+        cfg = self._scratch_database()
+        with self.assertRaisesRegex(MigrationError, "no Frigate schema"):
+            migrate_postgres_to_sqlite(cfg.url, self.exported)
+
+        run_migrations(cfg)
+        db = create_database(cfg, DbRole.TOOL)
+        self.addCleanup(db.stop)
+        db.execute_sql('ALTER TABLE "event" ADD COLUMN "extra" TEXT')
+        with self.assertRaisesRegex(MigrationError, "event"):
+            migrate_postgres_to_sqlite(cfg.url, self.exported)
+        db.execute_sql('ALTER TABLE "event" DROP COLUMN "extra"')
+
+        db.execute_sql(
+            "INSERT INTO migratehistory (name, migrated_at) VALUES ('999_new', now())"
+        )
+        with self.assertRaisesRegex(MigrationError, "999_new"):
+            migrate_postgres_to_sqlite(cfg.url, self.exported)
+        db.execute_sql("DELETE FROM migratehistory WHERE name = '999_new'")
+
+        db.execute_sql(
+            'CREATE TABLE "frigate_migration_state" ("table_name" TEXT, "status" TEXT)'
+        )
+        db.execute_sql(
+            'INSERT INTO "frigate_migration_state" VALUES (%s, %s)',
+            (IMPORT_SENTINEL, "running"),
+        )
+        with self.assertRaisesRegex(MigrationError, "unfinished SQLite import"):
+            migrate_postgres_to_sqlite(cfg.url, self.exported)
+        self.assertEqual(os.listdir(self.dir), [])

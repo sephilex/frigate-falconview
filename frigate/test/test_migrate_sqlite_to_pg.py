@@ -32,6 +32,7 @@ from frigate.db.maintenance import (
 from frigate.db.postgres import EMBEDDING_DIMENSIONS, FrigatePostgresDatabase
 from frigate.db.sqlite import FrigateSqliteDatabase
 from frigate.db.tools import migrate_sqlite_to_pg as migrate_tool
+from frigate.db.tools.common import REDACTED_COLUMNS
 from frigate.db.tools.migrate_sqlite_to_pg import (
     TABLE_SPECS,
     ColumnSpec,
@@ -39,17 +40,17 @@ from frigate.db.tools.migrate_sqlite_to_pg import (
     MigrationReport,
     TableVerificationResult,
     _check_sqlite_migrations,
-    _check_sqlite_schema,
     _compare_values,
-    _format_mismatch_value,
     _iter_copy_batches,
-    _open_sqlite_readonly,
-    _redact_message,
     _sample_rowids,
     build_arg_parser,
+    check_sqlite_schema,
     format_csv_row,
+    format_mismatch_value,
     format_vector_literal,
     migrate_sqlite_to_postgres,
+    open_sqlite_readonly,
+    redact_message,
     sanitize_bool,
     sanitize_bytea,
     sanitize_cell,
@@ -319,12 +320,12 @@ class TestMigrationVerificationHelpers(unittest.TestCase):
 
     def test_mismatch_values_are_redacted_and_truncated(self) -> None:
         self.assertEqual(
-            _format_mismatch_value("password_hash", "$pbkdf2$secret"), "<redacted>"
+            format_mismatch_value("password_hash", "$pbkdf2$secret"), "<redacted>"
         )
-        long_text = _format_mismatch_value("thumbnail", "x" * 5000)
+        long_text = format_mismatch_value("thumbnail", "x" * 5000)
         self.assertLess(len(long_text), 200)
         self.assertIn("5002 chars", long_text)
-        self.assertEqual(_format_mismatch_value("camera", "front"), "'front'")
+        self.assertEqual(format_mismatch_value("camera", "front"), "'front'")
 
     def test_sample_rowids_cover_full_range(self) -> None:
         conn = sqlite3.connect(":memory:")
@@ -403,7 +404,7 @@ class TestMigrationVerificationHelpers(unittest.TestCase):
     def test_redact_message_removes_password(self) -> None:
         url = "postgresql://frigate:s%40cret@db:5432/frigate"
         message = f"connection to {url} failed for s@cret and s%40cret"
-        redacted = _redact_message(message, url)
+        redacted = redact_message(message, url)
         self.assertNotIn("s@cret", redacted)
         self.assertNotIn("s%40cret", redacted)
 
@@ -423,10 +424,10 @@ class TestMigrationSqliteSource(unittest.TestCase):
 
     def test_preflight_accepts_current_schema(self) -> None:
         self._migrated_source()
-        conn = _open_sqlite_readonly(self.sqlite_path)
+        conn = open_sqlite_readonly(self.sqlite_path)
         try:
             self.assertEqual(_check_sqlite_migrations(conn), [])
-            _check_sqlite_schema(conn)
+            check_sqlite_schema(conn)
             self.assertTrue(conn.in_transaction)
         finally:
             conn.close()
@@ -438,10 +439,10 @@ class TestMigrationSqliteSource(unittest.TestCase):
         raw.commit()
         raw.close()
 
-        conn = _open_sqlite_readonly(self.sqlite_path)
+        conn = open_sqlite_readonly(self.sqlite_path)
         try:
             with self.assertRaises(MigrationError) as ctx:
-                _check_sqlite_schema(conn)
+                check_sqlite_schema(conn)
         finally:
             conn.close()
         self.assertIn("future_col", str(ctx.exception))
@@ -456,7 +457,7 @@ class TestMigrationSqliteSource(unittest.TestCase):
         raw.commit()
         raw.close()
 
-        conn = _open_sqlite_readonly(self.sqlite_path)
+        conn = open_sqlite_readonly(self.sqlite_path)
         try:
             with self.assertRaises(MigrationError) as ctx:
                 _check_sqlite_migrations(conn)
@@ -471,7 +472,7 @@ class TestMigrationSqliteSource(unittest.TestCase):
         raw.commit()
         raw.close()
 
-        conn = _open_sqlite_readonly(self.sqlite_path)
+        conn = open_sqlite_readonly(self.sqlite_path)
         try:
             value = conn.execute("SELECT v FROM t").fetchone()[0]
         finally:
@@ -480,7 +481,7 @@ class TestMigrationSqliteSource(unittest.TestCase):
 
     def test_missing_source_raises(self) -> None:
         with self.assertRaises(MigrationError):
-            _open_sqlite_readonly(os.path.join(self.tmpdir.name, "missing.db"))
+            open_sqlite_readonly(os.path.join(self.tmpdir.name, "missing.db"))
 
 
 class TestFalconViewNotifySpecs(unittest.TestCase):
@@ -516,7 +517,7 @@ class TestFalconViewNotifySpecs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "frigate.db")
             run_migrations(DatabaseConfig(path=path))
-            conn = _open_sqlite_readonly(path)
+            conn = open_sqlite_readonly(path)
 
             try:
                 applied = {
@@ -524,14 +525,14 @@ class TestFalconViewNotifySpecs(unittest.TestCase):
                 }
                 self.assertIn("500_fv_create_notify_tables", applied)
                 self.assertEqual(_check_sqlite_migrations(conn), [])
-                _check_sqlite_schema(conn)
+                check_sqlite_schema(conn)
             finally:
                 conn.close()
 
     def test_ciphertext_column_is_redacted_in_reports(self) -> None:
-        self.assertIn("secrets_encrypted", migrate_tool.REDACTED_COLUMNS)
+        self.assertIn("secrets_encrypted", REDACTED_COLUMNS)
         self.assertNotIn(
-            "gAAAA-token", _format_mismatch_value("secrets_encrypted", "gAAAA-token")
+            "gAAAA-token", format_mismatch_value("secrets_encrypted", "gAAAA-token")
         )
 
 
@@ -715,10 +716,10 @@ class TestMigrationVacuumAnalyze(unittest.TestCase):
         verification = mock.MagicMock(ok=True)
 
         patches = {
-            "_open_sqlite_readonly": mock.MagicMock(),
+            "open_sqlite_readonly": mock.MagicMock(),
             "_check_sqlite_migrations": mock.MagicMock(return_value=[]),
-            "_check_sqlite_schema": mock.MagicMock(),
-            "_try_load_sqlite_vec": mock.MagicMock(return_value=False),
+            "check_sqlite_schema": mock.MagicMock(),
+            "try_load_sqlite_vec": mock.MagicMock(return_value=False),
             "FrigatePostgresDatabase": mock.MagicMock(),
             "_acquire_advisory_lock": mock.MagicMock(),
             "_release_advisory_lock": mock.MagicMock(),
@@ -730,7 +731,7 @@ class TestMigrationVacuumAnalyze(unittest.TestCase):
             "_ensure_state_table": mock.MagicMock(),
             "_has_migration_state": mock.MagicMock(return_value=True),
             "_copy_relational_table": mock.MagicMock(return_value=copy_result),
-            "_sqlite_table_exists": mock.MagicMock(return_value=False),
+            "sqlite_table_exists": mock.MagicMock(return_value=False),
         }
         for name in (
             "_set_import_status",

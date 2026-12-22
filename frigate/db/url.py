@@ -1,17 +1,42 @@
 """Helpers for handling database connection URLs without leaking secrets."""
 
+import logging
 import re
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from typing import Any
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "REDACTED_PASSWORD",
+    "RESERVED_URL_PARAMS",
     "has_redacted_password",
+    "parse_db_url",
     "redact_database_url",
     "redact_secrets_in_text",
     "restore_redacted_password",
 ]
 
 REDACTED_PASSWORD = "*****"
+
+# keyword arguments that configure the peewee pool rather than the libpq
+# session, a URL query parameter must never override them
+RESERVED_URL_PARAMS = frozenset(
+    {
+        "autoconnect",
+        "autorollback",
+        "connection_factory",
+        "field_types",
+        "isolation_level",
+        "max_connections",
+        "operations",
+        "register_hstore",
+        "server_side_cursors",
+        "stale_timeout",
+        "thread_safe",
+        "timeout",
+    }
+)
 
 # libpq accepts a password as a query parameter as well as in the netloc
 _SECRET_QUERY_KEYS = frozenset({"password", "sslpassword"})
@@ -36,6 +61,69 @@ _TEXT_USERINFO_SECRET_RE = re.compile(
 _TEXT_QUERY_SECRET_RE = re.compile(
     r"(?P<prefix>[?&](?:ssl)?password=)(?P<secret>[^\s&'\"#]*)", re.IGNORECASE
 )
+
+
+def parse_db_url(url: str) -> dict[str, Any]:
+    """Parse a postgres:// URL into psycopg2 connection parameters.
+
+    Unlike playhouse.db_url.parse, percent-encoded user names, passwords, and
+    database names are decoded, and query parameters stay strings, so a
+    numeric password such as 0123 is not turned into the integer 123.
+
+    Args:
+        url: postgres:// or postgresql:// connection URL
+
+    Returns:
+        Keyword arguments for psycopg2.connect, with the database name under
+        "database"
+
+    Raises:
+        ValueError: If the URL cannot be parsed
+    """
+    parts = urlsplit(url)
+    params: dict[str, Any] = {}
+
+    if parts.path and parts.path != "/":
+        params["database"] = unquote(parts.path[1:])
+
+    userinfo, has_userinfo, hostinfo = parts.netloc.rpartition("@")
+
+    if not has_userinfo:
+        hostinfo = parts.netloc
+
+    if userinfo:
+        user, has_password, password = userinfo.partition(":")
+
+        if user:
+            params["user"] = unquote(user)
+
+        if has_password:
+            params["password"] = unquote(password)
+
+    # hostname lowercases the host, which would break unix socket paths
+    if hostinfo.startswith("["):
+        host = hostinfo[1 : hostinfo.find("]")]
+    else:
+        host = hostinfo.rpartition(":")[0] if ":" in hostinfo else hostinfo
+
+    if host:
+        params["host"] = unquote(host)
+
+    if parts.port:
+        params["port"] = parts.port
+
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key in RESERVED_URL_PARAMS or key == "database":
+            logger.warning(
+                "Ignoring the %s parameter in database.url, it is not a "
+                "PostgreSQL connection option",
+                key,
+            )
+            continue
+
+        params[key] = value
+
+    return params
 
 
 def _join_url(scheme: str, netloc: str, path: str, query: str, fragment: str) -> str:
