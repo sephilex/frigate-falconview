@@ -29,13 +29,14 @@ MEDIA_ERROR_LOG_INTERVAL = 60
 _media_error_throttle = LogThrottle(MEDIA_ERROR_LOG_INTERVAL)
 
 
-def _log_media_error(path: str, err: OSError) -> None:
-    """Report a failed write, unless the same error was logged recently."""
-    skipped = _media_error_throttle.skipped(err.errno)
+def _log_media_error(path: str, err: OSError, action: str = "write") -> None:
+    """Report a file that was skipped, unless the same error was logged recently."""
+    skipped = _media_error_throttle.skipped((action, err.errno))
 
     if skipped is not None:
         logger.error(
-            "Failed to write %s, skipping it: %s (%d similar errors not logged)",
+            "Failed to %s %s, skipping it: %s (%d similar errors not logged)",
+            action,
             path,
             err.strerror or err,
             skipped,
@@ -73,7 +74,8 @@ def write_media_file(path: str, data: bytes) -> bool:
     Returns:
         Whether the file was written completely
     """
-    if not ensure_media_dir(os.path.dirname(path)):
+    directory = os.path.dirname(path)
+    if directory and not ensure_media_dir(directory):
         return False
 
     try:
@@ -308,6 +310,25 @@ def _get_event_snapshot_estimated_speed(event: Event) -> float:
 ### Deletion
 
 
+def delete_media_file(path: Path) -> bool:
+    """Delete a media file, logging instead of raising when the storage fails.
+
+    Args:
+        path: File to delete, it may be missing already
+
+    Returns:
+        Whether the file is gone. Otherwise keep its database entry, so that the
+        next cleanup tries again
+    """
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as err:
+        _log_media_error(str(path), err, "delete")
+        return False
+
+    return True
+
+
 def delete_event_images(event: Event) -> bool:
     return delete_event_snapshot(event) and delete_event_thumbnail(event)
 
@@ -332,10 +353,9 @@ def delete_event_thumbnail(event: Event) -> bool:
     if event.thumbnail:
         return True
     else:
-        Path(os.path.join(THUMB_DIR, event.camera, f"{event.id}.webp")).unlink(
-            missing_ok=True
+        return delete_media_file(
+            Path(os.path.join(THUMB_DIR, event.camera, f"{event.id}.webp"))
         )
-        return True
 
 
 ### File Locking

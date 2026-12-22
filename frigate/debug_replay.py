@@ -333,15 +333,19 @@ def cleanup_replay_cameras() -> None:
     # REPLAY_DIR (the session's source clip); both listings are bounded by
     # camera count. cleanup_camera_files below removes any remaining
     # per-camera artifacts (snapshots, thumbnails, LPR images, etc.) by name.
-    if os.path.isdir(THUMB_DIR):
-        for entry in os.listdir(THUMB_DIR):
-            if entry.startswith(REPLAY_CAMERA_PREFIX):
-                stale_cameras.add(entry)
+    try:
+        if os.path.isdir(THUMB_DIR):
+            for entry in os.listdir(THUMB_DIR):
+                if entry.startswith(REPLAY_CAMERA_PREFIX):
+                    stale_cameras.add(entry)
 
-    if os.path.isdir(REPLAY_DIR):
-        for entry in os.listdir(REPLAY_DIR):
-            if entry.startswith(REPLAY_CAMERA_PREFIX) and entry.endswith(".mp4"):
-                stale_cameras.add(entry.removesuffix(".mp4"))
+        if os.path.isdir(REPLAY_DIR):
+            for entry in os.listdir(REPLAY_DIR):
+                if entry.startswith(REPLAY_CAMERA_PREFIX) and entry.endswith(".mp4"):
+                    stale_cameras.add(entry.removesuffix(".mp4"))
+    except OSError as e:
+        logger.error("Failed to look for stale replay cameras: %s", e)
+        return
 
     if not stale_cameras:
         return

@@ -12,20 +12,25 @@ import queue
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import cv2
 import numpy as np
 
+from frigate.app import FrigateApp
 from frigate.comms.detections_updater import DetectionTypeEnum
 from frigate.config import FrigateConfig
-from frigate.const import CLIPS_DIR, UPSERT_REVIEW_SEGMENT
+from frigate.const import CLIPS_DIR, RECORD_DIR, UPSERT_REVIEW_SEGMENT
+from frigate.debug_replay import cleanup_replay_cameras
 from frigate.events.types import EventStateEnum
 from frigate.output.output import move_preview_frames
 from frigate.output.preview import FFMpegConverter, PreviewRecorder
 from frigate.record.record import RecordProcess
-from frigate.review.maintainer import ReviewSegmentMaintainer
+from frigate.review.maintainer import PendingReviewSegment, ReviewSegmentMaintainer
 from frigate.review.review import ReviewProcess
+from frigate.review.types import SeverityEnum
 from frigate.track.object_processing import TrackedObjectProcessor
 from frigate.util.builtin import LogThrottle
 from frigate.util.file import _log_media_error, write_media_file
@@ -195,7 +200,7 @@ class TestReviewMaintainer(FailingClipsTestCase):
         self.assertTrue(self.failed_calls)
 
 
-class TestTrackedObjectProcessor(FailingClipsTestCase):
+class ProcessorTestCase(FailingClipsTestCase):
     def _create_processor(self) -> TrackedObjectProcessor:
         module = PROCESSING
         with (
@@ -232,6 +237,8 @@ class TestTrackedObjectProcessor(FailingClipsTestCase):
 
         processor.tracked_objects_queue.get.side_effect = next_frame
 
+
+class TestTrackedObjectProcessor(ProcessorTestCase):
     def test_loop_continues_without_directories(self) -> None:
         self._check_ended_object()
 
@@ -357,7 +364,100 @@ class TestPreviews(FailingClipsTestCase):
             move_preview_frames("clips")
 
 
+class TestStartup(FailingClipsTestCase):
+    def test_starts_while_the_clips_disk_is_unavailable(self) -> None:
+        app = SimpleNamespace(config=self.config)
+
+        with patch("frigate.app.os.makedirs", side_effect=self._makedirs):
+            FrigateApp.ensure_dirs(app)  # type: ignore[arg-type]
+
+        self.assertTrue(self.failed_calls)
+        cleanup_replay_cameras()
+
+    def test_other_directories_are_still_required(self) -> None:
+        app = SimpleNamespace(config=self.config)
+        error = OSError(errno.EIO, os.strerror(errno.EIO))
+
+        with (
+            patch("frigate.app.os.path.exists", lambda path: path != RECORD_DIR),
+            patch("frigate.app.os.makedirs", side_effect=error),
+            self.assertRaises(OSError),
+        ):
+            FrigateApp.ensure_dirs(app)  # type: ignore[arg-type]
+
+    def _makedirs(self, path: str, exist_ok: bool) -> None:
+        # only the clips directory is relevant, do not create the others
+        if path.startswith(CLIPS_DIR):
+            os.mkdir(path)
+
+
+class TestWorkingClips(ProcessorTestCase):
+    """The images are complete and readable when the disk works."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.clips = tempfile.TemporaryDirectory()
+        self.addCleanup(self.clips.cleanup)
+        for module in (
+            "camera.state",
+            "track.tracked_object",
+            "review.maintainer",
+        ):
+            for name, path in (
+                ("CLIPS_DIR", self.clips.name),
+                ("THUMB_DIR", os.path.join(self.clips.name, "thumbs")),
+            ):
+                patcher = patch(f"frigate.{module}.{name}", path, create=True)
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
+    def _shape(self, name: str) -> tuple[int, ...]:
+        image = cv2.imread(os.path.join(self.clips.name, name))
+        self.assertIsNotNone(image, name)
+        return image.shape
+
+    def test_ended_object_images(self) -> None:
+        processor = self._create_processor()
+        frames = [(t, {"id": detection(t) | {"id": "id"}}) for t in (1000.0, 1000.2)]
+        self._queue_frames(processor, [*frames, (1000.4, {})])
+        processor.run()
+
+        self.assertEqual(self._shape(f"{CAMERA}-id-clean.webp"), (HEIGHT, WIDTH, 3))
+        self.assertEqual(self._shape(f"thumbs/{CAMERA}/id.webp")[0], 175)
+
+    def test_manual_event_images(self) -> None:
+        processor = self._create_processor()
+        camera_state = processor.camera_states[CAMERA]
+        frame = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
+        camera_state.save_manual_event_image(frame, "manual", "bell", {})
+
+        self.assertEqual(self._shape(f"{CAMERA}-manual-clean.webp"), frame.shape)
+        self.assertEqual(self._shape(f"thumbs/{CAMERA}/manual.webp")[0], 175)
+
+    def test_review_thumbnails(self) -> None:
+        camera_config = self.config.cameras[CAMERA]
+        for full_frame in (False, True):
+            segment = PendingReviewSegment(
+                CAMERA, 1000.0, SeverityEnum.alert, {}, {}, [], set()
+            )
+            if full_frame:
+                segment.save_full_frame(camera_config, yuv_frame())
+            else:
+                segment.update_frame(camera_config, yuv_frame(), [detection(1000.0)])
+            self.assertEqual(self._shape(segment.frame_path)[0], 180)
+
+
 class TestMediaFiles(unittest.TestCase):
+    def test_write_without_a_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            previous = os.getcwd()
+            os.chdir(directory)
+            try:
+                self.assertTrue(write_media_file("id.webp", b"data"))
+                self.assertEqual(os.listdir(directory), ["id.webp"])
+            finally:
+                os.chdir(previous)
+
     def test_write_creates_missing_directories(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = os.path.join(directory, "thumbs", CAMERA, "id.webp")

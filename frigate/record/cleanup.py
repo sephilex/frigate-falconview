@@ -15,6 +15,7 @@ from frigate.db.factory import maintenance_timeout
 from frigate.db.maintenance import checkpoint_wal_if_needed
 from frigate.models import Previews, Recordings, ReviewSegment, UserReviewStatus
 from frigate.util.builtin import clear_and_unlink
+from frigate.util.file import delete_media_file
 from frigate.util.media import remove_empty_directories
 from frigate.util.memory import trim_heap
 
@@ -88,13 +89,13 @@ class RecordingCleanup(threading.Thread):
         )
 
         maybe_empty_dirs = set()
-        thumbs_to_delete = list(map(lambda x: x[1], expired_reviews))
-        for thumb_path in thumbs_to_delete:
+        deleted_reviews_list = []
+        for review_id, thumb_path in expired_reviews:
             thumb_path = Path(thumb_path)
-            thumb_path.unlink(missing_ok=True)
-            maybe_empty_dirs.add(thumb_path.parent)
+            if delete_media_file(thumb_path):
+                deleted_reviews_list.append(review_id)
+                maybe_empty_dirs.add(thumb_path.parent)
 
-        deleted_reviews_list = list(map(lambda x: x[0], expired_reviews))
         for i in range(0, len(deleted_reviews_list), MAX_DELETES):
             ReviewSegment.delete().where(
                 ReviewSegment.id << deleted_reviews_list[i : i + MAX_DELETES]
@@ -266,9 +267,9 @@ class RecordingCleanup(threading.Thread):
             # Delete previews without any relevant recordings
             if not keep:
                 preview_path = Path(preview.path)
-                preview_path.unlink(missing_ok=True)
-                deleted_previews.add(preview.id)
-                maybe_empty_dirs.add(preview_path.parent)
+                if delete_media_file(preview_path):
+                    deleted_previews.add(preview.id)
+                    maybe_empty_dirs.add(preview_path.parent)
 
         # expire previews
         logger.debug(f"Expiring {len(deleted_previews)} previews")
@@ -422,7 +423,12 @@ class RecordingCleanup(threading.Thread):
         if not expire:
             return
 
-        self.clean_tmp_clips()
+        try:
+            self.clean_tmp_clips()
+        except OSError:
+            # the clips can be on another disk than the recordings, which still
+            # have to be expired before theirs is full
+            logger.exception("Failed to clean temporary clips")
 
         with maintenance_timeout(Recordings._meta.database):  # type: ignore[attr-defined]
             maybe_empty_dirs = self.expire_recordings()
