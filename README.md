@@ -196,7 +196,7 @@ semantic_search:
 
 ### Option B: PostgreSQL 16 + `pgvector` Mode
 
-Only needed for the large installations described in [Which Mode Should You Choose?](#which-mode-should-you-choose)
+Only needed for the large installations described in [Which Mode Should You Choose?](#which-mode-should-you-choose).
 
 Full instructions, `.env` password URL-encoding rules, `PgBouncer` caveats, and rollback notes are documented in **[`docker/postgres/README.md`](docker/postgres/README.md)** and **[`docker/postgres/docker-compose.example.yml`](docker/postgres/docker-compose.example.yml)**.
 

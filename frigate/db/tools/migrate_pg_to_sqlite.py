@@ -943,13 +943,19 @@ def _remove_orphans(target: str, orphans: dict[str, tuple[int, ...]]) -> None:
     # checked last, the caller handles a target that was created meanwhile
     if os.path.lexists(target):
         return
-    if changed := [name for name in current if current[name] != orphans.get(name)]:
+    # one that is gone again has no identity, but was not there before either
+    if changed := [
+        name
+        for name, identity in current.items()
+        if name not in orphans or (identity and identity != orphans[name])
+    ]:
         raise MigrationError(
             f"{', '.join(changed)} was written by another process during the "
             "export, stop that process, then retry"
         )
-    for name in current:
-        os.remove(name)
+    for name, identity in current.items():
+        if identity:
+            os.remove(name)
 
 
 def _remove_database(path: str) -> None:

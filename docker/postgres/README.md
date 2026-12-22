@@ -146,7 +146,7 @@ The migration tool never modifies `frigate.db`. Before switching production writ
 
 `migrate_pg_to_sqlite` reads PostgreSQL in one read-only snapshot and never modifies it. The new database is built as `<target>.tmp`, verified, and only then moved into place, so a failed export leaves nothing behind. It already contains the migration history, all indexes, and the vector search cache, so Frigate starts on it without any further conversion.
 
-On the RK3588 test host, 15.8M rows and 130K embeddings took 1,008 s, with 112 MiB of memory, a 7.17 GiB database, and about 1 GiB of temporary files.
+On the RK3588 test host, with Frigate stopped and no CPU or memory limits, 15.8M rows and 130K embeddings took 1,008 s, with 112 MiB of memory, a 7.17 GiB database, and about 1 GiB of temporary files. Time and disk space grow with the size of the database.
 
 ### Trial Run Without Downtime
 
@@ -163,7 +163,7 @@ Delete `trial.db` afterwards.
 
 ### Switch
 
-1. Make sure the disk with `/config` has room for the new database and about 1 GiB of temporary files.
+1. Make sure the disk with `/config` has room for the new database and the temporary files of the index build, about 1 GiB for every 15M recording segments. The trial run shows the size of the database.
 2. Stop Frigate and keep PostgreSQL running: `docker compose stop -t 120 frigate`. Nothing is recorded until step 6.
 3. If an old `/config/frigate.db` is still there, move it away together with its `-wal` and `-shm` files. Use `--force` only to replace it for good.
 4. Export the database:
@@ -195,6 +195,7 @@ Useful flags:
 - `--no-prebuild-vector-cache`: Let Frigate build the vector search cache on the first search instead.
 - `--verify-only`: Compare an existing target with PostgreSQL without copying anything.
 - `--full-check`: Run the slower `PRAGMA integrity_check` instead of `quick_check`.
+- `--sample-size`: Random rows per table to compare field by field (default: 20).
 
 ### Going Back to PostgreSQL
 
