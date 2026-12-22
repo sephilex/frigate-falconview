@@ -107,10 +107,10 @@ All measurements below were collected on a single production-scale ARM64 NVR hos
 | Reviews of the last 24 hours | **435 ms** | **177 ms** | Limited container (A) |
 | Global semantic search Top-100, 130,289 vectors | **5,740 ms** | **216 ms** | Limited container (A) |
 | Semantic search Top-100 within 500 events | **53 ms** | **3.4 ms** | Limited container (A) |
-| Full 309-day hourly summary of one camera, 2.30M rows | **6,062 ms** | **3,124 ms** | Live production container (B) |
+| Full 309-day hourly summary of one camera, 2.30M rows | Not measured | **1,425 ms** | Live production container (B) |
 
 - (A) An isolated container limited to 2 CPUs on the four small Cortex-A55 cores and 768 MiB of memory, while Frigate kept running. Expect faster results without these limits.
-- (B) The live Frigate container with all cameras recording. About 2.7 s of the warm request is spent on the recordings and 0.2 to 0.3 s on the events.
+- (B) The live Frigate container with all cameras recording. The previous single grouped query took 3,198 ms for the same response, SQLite now sums up the recordings hour by hour.
 - The first semantic search loads the vector index into memory, which takes about 150 MiB. After `vector_index_idle_unload` seconds without a search the memory is released again.
 
 Additional historical pre-patch production measurements on 2.21M-row / ~90K-review datasets:

@@ -1,5 +1,6 @@
 """Unit tests for recordings/media API endpoints."""
 
+import random
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
@@ -1084,6 +1085,77 @@ class TestRecordingsSummaryParity(BaseTestHttp):
                             response.json(),
                             oracle_recordings_summary(camera, timezone),
                         )
+
+    def test_recordings_summary_hour_scan_matches_one_grouped_query(self):
+        """The hour by hour scan for SQLite returns what the single query does."""
+        rng = random.Random(1)
+        rows = []
+
+        def add(start: float, count: int) -> None:
+            for _ in range(count):
+                duration = rng.choice([10.0, 10.005, 9.95, 0.5, 60.1])
+                rows.append(
+                    {
+                        "id": f"scan-{len(rows)}",
+                        "path": f"/scan/{len(rows)}.mp4",
+                        "camera": "scan",
+                        "start_time": start,
+                        # some rows end before they start
+                        "end_time": start + rng.choice([duration] * 9 + [-7200]),
+                        "duration": duration,
+                        "motion": rng.choice([None, 0, 5]),
+                        "objects": rng.choice([None, 0, 2]),
+                    }
+                )
+                start += rng.choice([duration, 900.25, 3599.9999, 3600.0])
+
+        # a wrong clock, both DST changes of 2024, and long gaps in between
+        for start in (100.0, 1710032400.0, 1712400000.0, 1728100000.0, 1730500000.0):
+            add(start, 120)
+        for chunk in range(0, len(rows), 100):
+            Recordings.insert_many(rows[chunk : chunk + 100]).execute()
+
+        database = Recordings._meta.database
+        for timezone in (
+            "utc",
+            "Asia/Shanghai",
+            "Asia/Kolkata",
+            "Asia/Kathmandu",
+            "Australia/Lord_Howe",
+            "America/New_York",
+            "America/St_Johns",
+        ):
+            periods = get_dst_transitions(
+                timezone, rows[0]["start_time"], rows[-1]["start_time"]
+            )
+            for start, end, offset in periods:
+                with self.subTest(timezone=timezone, start=start):
+                    # periods with negative local times always use one query
+                    start = max(start, MAX_SEGMENT_DURATION - offset)
+                    expected = list(
+                        record_api._grouped_hourly_recordings(
+                            "scan", start, end, offset
+                        )
+                    )
+                    self.assertEqual(
+                        [
+                            tuple(row)
+                            for row in record_api._scan_hourly_recordings(
+                                database, "scan", start, end, offset
+                            )
+                        ],
+                        [tuple(row) for row in expected],
+                    )
+
+            with AuthTestClient(self.app) as client:
+                self.allowed_cameras = ["scan"]
+                response = client.get(
+                    "/scan/recordings/summary", params={"timezone": timezone}
+                )
+            self.assertEqual(
+                response.content,
+                JSONResponse(content=oracle_recordings_summary("scan", timezone)).body,
+            )
 
     def test_recordings_summary_long_row_straddling_a_period_start(self):
         """A row longer than MAX_SEGMENT_DURATION counts only in its own period.

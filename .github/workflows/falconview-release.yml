@@ -283,6 +283,7 @@ jobs:
             frigate.test.test_storage \
             frigate.test.test_record_retention \
             frigate.test.test_clips_write_failures \
+            frigate.test.http_api.test_http_media \
             frigate.test.test_timeline \
             frigate.test.test_config \
             frigate.test.test_detection_runners \
