@@ -27,9 +27,11 @@ from frigate.record.record import RecordProcess
 from frigate.review.maintainer import ReviewSegmentMaintainer
 from frigate.review.review import ReviewProcess
 from frigate.track.object_processing import TrackedObjectProcessor
-from frigate.util.file import MediaErrorLog, write_media_file
+from frigate.util.builtin import LogThrottle
+from frigate.util.file import _log_media_error, write_media_file
 
 CAMERA = "front_door"
+PROCESSING = "frigate.track.object_processing"
 WIDTH = 320
 HEIGHT = 240
 
@@ -195,7 +197,7 @@ class TestReviewMaintainer(FailingClipsTestCase):
 
 class TestTrackedObjectProcessor(FailingClipsTestCase):
     def _create_processor(self) -> TrackedObjectProcessor:
-        module = "frigate.track.object_processing"
+        module = PROCESSING
         with (
             patch(f"{module}.CameraConfigUpdateSubscriber") as config_subscriber,
             patch(f"{module}.InterProcessRequestor"),
@@ -216,6 +218,20 @@ class TestTrackedObjectProcessor(FailingClipsTestCase):
                 self.config, MagicMock(), MagicMock(), MagicMock(), threading.Event()
             )
 
+    def _queue_frames(
+        self, processor: TrackedObjectProcessor, frames: list[tuple[float, Any]]
+    ) -> None:
+        """Queue the frames and stop the processor once they are used up."""
+
+        def next_frame(block: bool, timeout: float) -> Any:
+            if frames:
+                frame_time, objects = frames.pop(0)
+                return (CAMERA, f"frame{frame_time}", frame_time, objects, [], [])
+            processor.stop_event.set()
+            raise queue.Empty
+
+        processor.tracked_objects_queue.get.side_effect = next_frame
+
     def test_loop_continues_without_directories(self) -> None:
         self._check_ended_object()
 
@@ -230,14 +246,7 @@ class TestTrackedObjectProcessor(FailingClipsTestCase):
         # the object ends on the first empty frame, the second one has to follow
         frames += [(1000.4, {}), (1000.6, {})]
 
-        def next_frame(block: bool, timeout: float) -> Any:
-            if frames:
-                frame_time, objects = frames.pop(0)
-                return (CAMERA, f"frame{frame_time}", frame_time, objects, [], [])
-            processor.stop_event.set()
-            raise queue.Empty
-
-        processor.tracked_objects_queue.get.side_effect = next_frame
+        self._queue_frames(processor, frames)
         processor.run()
 
         self.assertEqual(processor.detection_publisher.publish.call_count, 4)
@@ -246,6 +255,42 @@ class TestTrackedObjectProcessor(FailingClipsTestCase):
         ]
         self.assertEqual(states.count(EventStateEnum.end), 1)
         self.assertTrue(self.failed_calls)
+
+    def test_failing_update_still_publishes_every_frame(self) -> None:
+        processor = self._create_processor()
+        self._queue_frames(processor, [(1000.0 + i, {}) for i in range(3)])
+
+        with (
+            patch.object(
+                processor.camera_states[CAMERA], "update", side_effect=ValueError
+            ),
+            patch(f"{PROCESSING}._error_throttle", LogThrottle(60)),
+            self.assertLogs(PROCESSING, "ERROR") as logs,
+        ):
+            processor.run()
+
+        # recordings are only kept while frames keep arriving for them
+        self.assertEqual(processor.detection_publisher.publish.call_count, 3)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(CAMERA, logs.output[0])
+
+    def test_bad_metadata_does_not_stop_the_loop(self) -> None:
+        processor = self._create_processor()
+        self._queue_frames(processor, [(1000.0, {})])
+        # an event for a camera that was removed meanwhile
+        updates = [("manual_event_create", (1000.0, "gone") + (None,) * 9)]
+        processor.sub_label_subscriber.check_for_update.side_effect = lambda timeout: (
+            updates.pop() if updates else None
+        )
+
+        with (
+            patch(f"{PROCESSING}._error_throttle", LogThrottle(60)),
+            self.assertLogs(PROCESSING, "ERROR"),
+        ):
+            processor.run()
+
+        self.assertEqual(updates, [])
+        self.assertEqual(processor.detection_publisher.publish.call_count, 1)
 
     def test_manual_event_is_still_created(self) -> None:
         self.allow_directories()
@@ -322,22 +367,22 @@ class TestMediaFiles(unittest.TestCase):
                 self.assertEqual(f.read(), b"data")
 
     def test_same_error_is_logged_once_per_interval(self) -> None:
-        error_log = MediaErrorLog(interval=60)
         io_error = OSError(errno.EIO, os.strerror(errno.EIO))
         full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
         with (
-            patch("frigate.util.file.time.monotonic") as monotonic,
+            patch("frigate.util.file._media_error_throttle", LogThrottle(60)),
+            patch("frigate.util.builtin.time.monotonic") as monotonic,
             self.assertLogs("frigate.util.file", "ERROR") as logs,
         ):
             monotonic.return_value = 5.0
             for _ in range(3):
-                error_log.log("a.webp", io_error)
-            error_log.log("b.webp", full)
+                _log_media_error("a.webp", io_error)
+            _log_media_error("b.webp", full)
             self.assertEqual(len(logs.records), 2)
 
             monotonic.return_value = 65.0
-            error_log.log("c.webp", io_error)
+            _log_media_error("c.webp", io_error)
 
         self.assertEqual(len(logs.records), 3)
         self.assertIn("(2 similar errors not logged)", logs.output[-1])

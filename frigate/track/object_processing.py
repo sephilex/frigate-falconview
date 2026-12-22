@@ -45,10 +45,16 @@ from frigate.events.types import EventStateEnum, EventTypeEnum
 from frigate.models import Event, ReviewSegment, Timeline
 from frigate.ptz.autotrack import PtzAutoTrackerThread
 from frigate.track.tracked_object import TrackedObject
+from frigate.util.builtin import LogThrottle
 from frigate.util.image import SharedMemoryFrameManager
 
 logger = logging.getLogger(__name__)
 _MAX_UI_UPDATES_PER_POLL = 16
+ERROR_LOG_INTERVAL = 60
+# keeps an error that repeats before the queue is read from using a full core
+ERROR_RETRY_DELAY = 0.1
+
+_error_throttle = LogThrottle(ERROR_LOG_INTERVAL)
 
 
 class ManualEventState(str, Enum):
@@ -742,145 +748,167 @@ class TrackedObjectProcessor(threading.Thread):
                 camera_state._last_frame_shape = updated_config.frame_shape_yuv
         self.frame_manager.close_camera_slots(camera)
 
-    def run(self) -> None:
-        while not self.stop_event.is_set():
-            # check for config updates
-            self._check_ui_config_updates()
-            updated_topics = self.camera_config_subscriber.check_for_updates()
+    def _log_error(self, action: str, err: Exception) -> None:
+        """Log an error with its traceback, unless it was logged recently."""
+        skipped = _error_throttle.skipped((action, type(err)))
 
-            # a single drain can carry several topics at once, so add and
-            # remove are handled independently rather than as exclusive branches
-            for camera in updated_topics.get("add", []):
-                self.config.cameras[camera] = (
-                    self.camera_config_subscriber.camera_configs[camera]
-                )
-                self.create_camera_state(camera)
+        if skipped is not None:
+            logger.exception(
+                "Error while %s (%d similar errors not logged)", action, skipped
+            )
 
-            if "remove" in updated_topics:
-                for camera in updated_topics["remove"]:
-                    camera_state = self.camera_states.get(camera)
-                    if camera_state is None:
-                        continue
+    def _process_next(self) -> None:
+        """Apply pending updates and process the next frame, if there is one."""
+        # check for config updates
+        self._check_ui_config_updates()
+        updated_topics = self.camera_config_subscriber.check_for_updates()
 
-                    camera_state.shutdown()
-                    self.camera_states.pop(camera)
-                    self.camera_activity.pop(camera, None)
-                    self.last_motion_detected.pop(camera, None)
+        # a single drain can carry several topics at once, so add and
+        # remove are handled independently rather than as exclusive branches
+        for camera in updated_topics.get("add", []):
+            self.config.cameras[camera] = self.camera_config_subscriber.camera_configs[
+                camera
+            ]
+            self.create_camera_state(camera)
 
-                self.requestor.send_data(UPDATE_CAMERA_ACTIVITY, self.camera_activity)
-
-            refreshed_cameras = set(updated_topics.get("refresh", []))
-            for camera in refreshed_cameras:
-                self.handle_camera_refresh(camera)
-
-            # manage camera disabled state
-            for camera, config in self.config.cameras.items():
-                if not config.enabled_in_config:
-                    continue
-
-                current_enabled = config.enabled
+        if "remove" in updated_topics:
+            for camera in updated_topics["remove"]:
                 camera_state = self.camera_states.get(camera)
                 if camera_state is None:
                     continue
 
-                camera_state = self.camera_states[camera]
+                camera_state.shutdown()
+                self.camera_states.pop(camera)
+                self.camera_activity.pop(camera, None)
+                self.last_motion_detected.pop(camera, None)
 
-                if camera_state.prev_enabled and not current_enabled:
-                    logger.debug(f"Not processing objects for disabled camera {camera}")
-                    self.force_end_all_events(camera, camera_state)
+            self.requestor.send_data(UPDATE_CAMERA_ACTIVITY, self.camera_activity)
 
-                camera_state.prev_enabled = current_enabled
+        refreshed_cameras = set(updated_topics.get("refresh", []))
+        for camera in refreshed_cameras:
+            self.handle_camera_refresh(camera)
 
-                if not current_enabled:
-                    continue
-
-            # check for sub label updates
-            while True:
-                update = self.sub_label_subscriber.check_for_update(timeout=0)
-
-                if not update:
-                    break
-
-                (raw_topic, payload) = update
-
-                if not raw_topic or not payload:
-                    break
-
-                topic = str(raw_topic)
-
-                if topic.endswith(EventMetadataTypeEnum.sub_label.value):
-                    (event_id, sub_label, score) = payload
-                    self.set_sub_label(event_id, sub_label, score)
-                if topic.endswith(EventMetadataTypeEnum.attribute.value):
-                    (event_id, field_name, field_value, score) = payload
-                    self.set_object_attribute(event_id, field_name, field_value, score)
-                elif topic.endswith(EventMetadataTypeEnum.lpr_event_create.value):
-                    self.create_lpr_event(payload)
-                elif topic.endswith(EventMetadataTypeEnum.save_lpr_snapshot.value):
-                    self.save_lpr_snapshot(payload)
-                elif topic.endswith(EventMetadataTypeEnum.manual_event_create.value):
-                    self.create_manual_event(payload)
-                elif topic.endswith(EventMetadataTypeEnum.manual_event_end.value):
-                    self.end_manual_event(payload)
-
-            try:
-                (
-                    camera,
-                    frame_name,
-                    frame_time,
-                    current_tracked_objects,
-                    motion_boxes,
-                    regions,
-                ) = self.tracked_objects_queue.get(True, 1)
-            except queue.Empty:
+        # manage camera disabled state
+        for camera, config in self.config.cameras.items():
+            if not config.enabled_in_config:
                 continue
 
-            camera_config = self.config.cameras.get(camera)
-            if camera_config is None:
-                continue
-
-            if not camera_config.enabled:
-                logger.debug(f"Camera {camera} disabled, skipping update")
-                continue
-
+            current_enabled = config.enabled
             camera_state = self.camera_states.get(camera)
             if camera_state is None:
                 continue
 
+            camera_state = self.camera_states[camera]
+
+            if camera_state.prev_enabled and not current_enabled:
+                logger.debug(f"Not processing objects for disabled camera {camera}")
+                self.force_end_all_events(camera, camera_state)
+
+            camera_state.prev_enabled = current_enabled
+
+            if not current_enabled:
+                continue
+
+        # check for sub label updates
+        while True:
+            update = self.sub_label_subscriber.check_for_update(timeout=0)
+
+            if not update:
+                break
+
+            (raw_topic, payload) = update
+
+            if not raw_topic or not payload:
+                break
+
+            topic = str(raw_topic)
+
+            if topic.endswith(EventMetadataTypeEnum.sub_label.value):
+                (event_id, sub_label, score) = payload
+                self.set_sub_label(event_id, sub_label, score)
+            if topic.endswith(EventMetadataTypeEnum.attribute.value):
+                (event_id, field_name, field_value, score) = payload
+                self.set_object_attribute(event_id, field_name, field_value, score)
+            elif topic.endswith(EventMetadataTypeEnum.lpr_event_create.value):
+                self.create_lpr_event(payload)
+            elif topic.endswith(EventMetadataTypeEnum.save_lpr_snapshot.value):
+                self.save_lpr_snapshot(payload)
+            elif topic.endswith(EventMetadataTypeEnum.manual_event_create.value):
+                self.create_manual_event(payload)
+            elif topic.endswith(EventMetadataTypeEnum.manual_event_end.value):
+                self.end_manual_event(payload)
+
+        try:
+            (
+                camera,
+                frame_name,
+                frame_time,
+                current_tracked_objects,
+                motion_boxes,
+                regions,
+            ) = self.tracked_objects_queue.get(True, 1)
+        except queue.Empty:
+            return
+
+        camera_config = self.config.cameras.get(camera)
+        if camera_config is None:
+            return
+
+        if not camera_config.enabled:
+            logger.debug(f"Camera {camera} disabled, skipping update")
+            return
+
+        camera_state = self.camera_states.get(camera)
+        if camera_state is None:
+            return
+
+        try:
             camera_state.update(
                 frame_name, frame_time, current_tracked_objects, motion_boxes, regions
             )
+        except Exception as err:
+            # the frame still has to be published below, recordings are discarded
+            # when no frames arrive for them
+            self._log_error(f"updating the tracked objects of {camera}", err)
 
-            self.update_mqtt_motion(camera, camera_config, frame_time, motion_boxes)
+        self.update_mqtt_motion(camera, camera_config, frame_time, motion_boxes)
 
-            tracked_objects = [
-                o.to_dict() for o in camera_state.tracked_objects.values()
-            ]
+        tracked_objects = [o.to_dict() for o in camera_state.tracked_objects.values()]
 
-            # publish info on this frame
-            self.detection_publisher.publish(
-                (
-                    camera,
-                    frame_name,
-                    frame_time,
-                    tracked_objects,
-                    motion_boxes,
-                    regions,
-                ),
-                DetectionTypeEnum.video.value,
+        # publish info on this frame
+        self.detection_publisher.publish(
+            (
+                camera,
+                frame_name,
+                frame_time,
+                tracked_objects,
+                motion_boxes,
+                regions,
+            ),
+            DetectionTypeEnum.video.value,
+        )
+
+        # cleanup event finished queue
+        while not self.stop_event.is_set():
+            update = self.event_end_subscriber.check_for_update(
+                timeout=FAST_QUEUE_TIMEOUT
             )
 
-            # cleanup event finished queue
-            while not self.stop_event.is_set():
-                update = self.event_end_subscriber.check_for_update(
-                    timeout=FAST_QUEUE_TIMEOUT
-                )
+            if not update:
+                break
 
-                if not update:
-                    break
+            event_id, camera, _ = update
+            self.camera_states[camera].finished(event_id)
 
-                event_id, camera, _ = update
-                self.camera_states[camera].finished(event_id)
+    def run(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                self._process_next()
+            except Exception as err:
+                # Nothing restarts this thread, and without it no camera is
+                # recorded anymore, so a bad frame or update must not end it
+                self._log_error("processing tracked objects", err)
+                self.stop_event.wait(ERROR_RETRY_DELAY)
 
         # shut down camera states
         for state in self.camera_states.values():

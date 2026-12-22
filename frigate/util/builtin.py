@@ -9,10 +9,11 @@ import queue
 import re
 import shlex
 import struct
+import threading
 import time
 import urllib.parse
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from multiprocessing.managers import ValueProxy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,6 +27,37 @@ if TYPE_CHECKING:
     from frigate.config import CameraConfig
 
 logger = logging.getLogger(__name__)
+
+
+class LogThrottle:
+    """Limit how often messages of the same kind are logged."""
+
+    def __init__(self, interval: float) -> None:
+        self.interval = interval
+        self._lock = threading.Lock()
+        # key -> (time of the last log message, messages skipped since)
+        self._seen: dict[Hashable, tuple[float, int]] = {}
+
+    def skipped(self, key: Hashable) -> int | None:
+        """Decide whether to log a message now.
+
+        Args:
+            key: Identifies the kind of message
+
+        Returns:
+            How many messages were skipped since the last one that was logged,
+            or None when this one has to be skipped as well
+        """
+        now = time.monotonic()
+
+        with self._lock:
+            last_logged, count = self._seen.get(key, (None, 0))
+            if last_logged is not None and now - last_logged < self.interval:
+                self._seen[key] = (last_logged, count + 1)
+                return None
+            self._seen[key] = (now, 0)
+
+        return count
 
 
 class EventsPerSecond:
