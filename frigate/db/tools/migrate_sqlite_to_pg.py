@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import importlib
 import io
 import json
 import logging
@@ -26,7 +25,6 @@ import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
-from urllib.parse import quote, unquote, urlsplit
 
 import peewee
 import psycopg2
@@ -48,11 +46,23 @@ from frigate.db.postgres import (
     FrigatePostgresDatabase,
     hnsw_index_name,
 )
-from frigate.db.url import (
-    REDACTED_PASSWORD,
-    redact_database_url,
-    redact_secrets_in_text,
+from frigate.db.tools.common import (
+    TABLE_SPECS,
+    VECTOR_TABLES,
+    ColumnSpec,
+    MigrationError,
+    TableMigrationResult,
+    TableSpec,
+    TableVerificationResult,
+    check_sqlite_schema,
+    format_mismatch_value,
+    open_sqlite_readonly,
+    redact_message,
+    sqlite_columns,
+    sqlite_table_exists,
+    try_load_sqlite_vec,
 )
+from frigate.db.url import redact_database_url
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +82,6 @@ DEFAULT_BATCH_SIZE = 50_000
 DEFAULT_SAMPLE_SIZE = 20
 HNSW_M = 16
 HNSW_EF_CONSTRUCTION = 64
-SQLITE_VEC_SYSTEM_PATH = "/usr/local/lib/vec0"
 
 # State row that marks the whole import as running or done. Frigate checks it
 # at startup (maintenance.resume_incomplete_import), so it is only marked done
@@ -95,17 +104,6 @@ INT_RANGES: dict[int, tuple[int, int]] = {
 
 EPOCH_TIMESTAMP_TEXT = "1970-01-01 00:00:00"
 
-# columns never written in clear text to logs or reports
-REDACTED_COLUMNS = frozenset({"password_hash", "secrets_encrypted"})
-MISMATCH_VALUE_MAX_CHARS = 120
-
-# PostgreSQL enforces this foreign key while SQLite never did, so status rows
-# for deleted review segments are skipped instead of failing the COPY
-USERREVIEWSTATUS_FILTER = (
-    'EXISTS (SELECT 1 FROM "reviewsegment" r '
-    'WHERE r."id" = "userreviewstatus"."review_segment_id")'
-)
-
 STATE_TABLE_DDL = """
 CREATE TABLE IF NOT EXISTS "frigate_migration_state" (
     "table_name" TEXT PRIMARY KEY,
@@ -127,81 +125,6 @@ STATE_TABLE_UPGRADE_SQL = (
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
-class MigrationError(RuntimeError):
-    """Raised when migration preflight, copy, or verification fails.
-
-    When verification fails, report holds the partial MigrationReport so the
-    CLI can still write --report-path.
-    """
-
-    def __init__(self, message: str, *, report: MigrationReport | None = None) -> None:
-        super().__init__(message)
-        self.report = report
-
-
-@dataclass(frozen=True)
-class ColumnSpec:
-    """Mapping between a SQLite column and its PostgreSQL target column."""
-
-    name: str
-    kind: str  # text, int, float, bool, json, timestamp, bytea
-    sqlite_expr: str | None = None
-    nullable: bool = True
-    # value written for NULL or empty JSON in a NOT NULL json column
-    json_default: str = "{}"
-    # 32 for INTEGER columns, 64 for BIGINT columns
-    int_bits: int = 32
-
-
-@dataclass(frozen=True)
-class TableSpec:
-    """Table migration specification in foreign-key safe order."""
-
-    name: str
-    columns: tuple[ColumnSpec, ...]
-    pk_column: str
-    time_column: str | None = None
-    sequence_column: str | None = None
-    # SQL condition on the SQLite table, rows that fail it are not copied
-    source_filter: str | None = None
-
-
-@dataclass
-class TableMigrationResult:
-    """Progress summary for a single migrated table."""
-
-    table: str
-    rows_copied: int
-    resumed_from_rowid: int | None
-    duration_seconds: float
-    skipped: bool = False
-    filtered_rows: int = 0
-
-
-@dataclass
-class TableVerificationResult:
-    """Verification outcome for a single table."""
-
-    table: str
-    sqlite_count: int
-    postgres_count: int
-    count_match: bool
-    fingerprint_match: bool
-    sample_checked: int
-    sample_mismatches: list[str] = field(default_factory=list)
-    verified: bool = True
-    detail: str | None = None
-
-    @property
-    def ok(self) -> bool:
-        return (
-            self.verified
-            and self.count_match
-            and self.fingerprint_match
-            and len(self.sample_mismatches) == 0
-        )
-
-
 @dataclass
 class MigrationReport:
     """Full summary returned by migrate_sqlite_to_postgres."""
@@ -220,250 +143,6 @@ class MigrationReport:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-# Ordered so referenced parents (exportcase, reviewsegment) load before children.
-TABLE_SPECS: tuple[TableSpec, ...] = (
-    TableSpec(
-        name="event",
-        pk_column="id",
-        time_column="start_time",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("label", "text", nullable=False),
-            ColumnSpec("camera", "text", nullable=False),
-            ColumnSpec("start_time", "float", nullable=False),
-            ColumnSpec("end_time", "float"),
-            ColumnSpec("top_score", "float"),
-            ColumnSpec("false_positive", "bool"),
-            ColumnSpec("zones", "json", nullable=False, json_default="[]"),
-            ColumnSpec("thumbnail", "text"),
-            ColumnSpec("has_clip", "bool", nullable=False),
-            ColumnSpec("has_snapshot", "bool", nullable=False),
-            ColumnSpec("region", "json"),
-            ColumnSpec("box", "json"),
-            ColumnSpec("area", "int"),
-            ColumnSpec("retain_indefinitely", "bool", nullable=False),
-            ColumnSpec("sub_label", "text"),
-            ColumnSpec("ratio", "float"),
-            ColumnSpec("plus_id", "text"),
-            ColumnSpec("score", "float"),
-            ColumnSpec("model_hash", "text"),
-            ColumnSpec("detector_type", "text"),
-            ColumnSpec("model_type", "text"),
-            ColumnSpec("data", "json", nullable=False),
-        ),
-    ),
-    TableSpec(
-        name="timeline",
-        pk_column="id",
-        time_column="timestamp",
-        sequence_column="id",
-        columns=(
-            ColumnSpec("id", "int", sqlite_expr="rowid", nullable=False, int_bits=64),
-            ColumnSpec("timestamp", "float", nullable=False),
-            ColumnSpec("camera", "text", nullable=False),
-            ColumnSpec("source", "text", nullable=False),
-            ColumnSpec("source_id", "text"),
-            ColumnSpec("class_type", "text", nullable=False),
-            ColumnSpec("data", "json"),
-        ),
-    ),
-    TableSpec(
-        name="regions",
-        pk_column="camera",
-        time_column="last_update",
-        columns=(
-            ColumnSpec("camera", "text", nullable=False),
-            ColumnSpec("last_update", "float", nullable=False),
-            ColumnSpec("grid", "json"),
-        ),
-    ),
-    TableSpec(
-        name="recordings",
-        pk_column="id",
-        time_column="start_time",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("camera", "text", nullable=False),
-            ColumnSpec("path", "text", nullable=False),
-            ColumnSpec("start_time", "float", nullable=False),
-            ColumnSpec("end_time", "float", nullable=False),
-            ColumnSpec("duration", "float", nullable=False),
-            ColumnSpec("objects", "int"),
-            ColumnSpec("motion", "int"),
-            ColumnSpec("segment_size", "float", nullable=False),
-            ColumnSpec("dBFS", "int"),
-            ColumnSpec("regions", "int"),
-            ColumnSpec("motion_heatmap", "json"),
-        ),
-    ),
-    TableSpec(
-        name="previews",
-        pk_column="id",
-        time_column="start_time",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("camera", "text", nullable=False),
-            ColumnSpec("path", "text", nullable=False),
-            ColumnSpec("start_time", "float", nullable=False),
-            ColumnSpec("end_time", "float", nullable=False),
-            ColumnSpec("duration", "float", nullable=False),
-        ),
-    ),
-    TableSpec(
-        name="reviewsegment",
-        pk_column="id",
-        time_column="start_time",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("camera", "text", nullable=False),
-            ColumnSpec("start_time", "float", nullable=False),
-            ColumnSpec("end_time", "float"),
-            ColumnSpec("severity", "text", nullable=False),
-            ColumnSpec("thumb_path", "text", nullable=False),
-            ColumnSpec("data", "json", nullable=False),
-        ),
-    ),
-    TableSpec(
-        name="exportcase",
-        pk_column="id",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("name", "text", nullable=False),
-            ColumnSpec("description", "text"),
-            ColumnSpec("created_at", "timestamp", nullable=False),
-            ColumnSpec("updated_at", "timestamp", nullable=False),
-        ),
-    ),
-    TableSpec(
-        name="export",
-        pk_column="id",
-        time_column="date",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("camera", "text", nullable=False),
-            ColumnSpec("name", "text", nullable=False),
-            ColumnSpec("date", "float", nullable=False),
-            ColumnSpec("video_path", "text", nullable=False),
-            ColumnSpec("thumb_path", "text", nullable=False),
-            ColumnSpec("in_progress", "bool", nullable=False),
-            ColumnSpec("export_case_id", "text"),
-        ),
-    ),
-    TableSpec(
-        name="user",
-        pk_column="username",
-        columns=(
-            ColumnSpec("username", "text", nullable=False),
-            ColumnSpec("password_hash", "text", nullable=False),
-            ColumnSpec(
-                "notification_tokens", "json", nullable=False, json_default="[]"
-            ),
-            ColumnSpec("role", "text", nullable=False),
-            ColumnSpec("password_changed_at", "timestamp"),
-        ),
-    ),
-    TableSpec(
-        name="userreviewstatus",
-        pk_column="id",
-        sequence_column="id",
-        source_filter=USERREVIEWSTATUS_FILTER,
-        columns=(
-            ColumnSpec("id", "int", nullable=False),
-            ColumnSpec("user_id", "text", nullable=False),
-            ColumnSpec("review_segment_id", "text", nullable=False),
-            ColumnSpec("has_been_reviewed", "bool", nullable=False),
-        ),
-    ),
-    TableSpec(
-        name="trigger",
-        pk_column="camera",
-        columns=(
-            ColumnSpec("camera", "text", nullable=False),
-            ColumnSpec("name", "text", nullable=False),
-            ColumnSpec("type", "text", nullable=False),
-            ColumnSpec("model", "text", nullable=False),
-            ColumnSpec("data", "text", nullable=False),
-            ColumnSpec("threshold", "float"),
-            ColumnSpec("embedding", "bytea"),
-            ColumnSpec("triggering_event_id", "text"),
-            ColumnSpec("last_triggered", "timestamp"),
-        ),
-    ),
-    # FalconView tables from migration 500_fv_create_notify_tables. They have
-    # no foreign keys, rule channel_ids and delivery ids are plain references.
-    TableSpec(
-        name="fv_notify_channel",
-        pk_column="id",
-        time_column="created_at",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("name", "text", nullable=False),
-            ColumnSpec("channel_type", "text", nullable=False),
-            ColumnSpec("enabled", "bool", nullable=False),
-            ColumnSpec("config", "json", nullable=False, json_default="{}"),
-            # Fernet token, copied verbatim so the same key still decrypts it
-            ColumnSpec("secrets_encrypted", "text", nullable=False),
-            ColumnSpec("created_at", "float", nullable=False),
-            ColumnSpec("updated_at", "float", nullable=False),
-        ),
-    ),
-    TableSpec(
-        name="fv_notify_rule",
-        pk_column="id",
-        time_column="created_at",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("name", "text", nullable=False),
-            ColumnSpec("enabled", "bool", nullable=False),
-            ColumnSpec("cameras", "json", nullable=False, json_default="[]"),
-            ColumnSpec("zones", "json", nullable=False, json_default="[]"),
-            ColumnSpec("labels", "json", nullable=False, json_default="[]"),
-            ColumnSpec("severity", "text", nullable=False),
-            ColumnSpec(
-                "days", "json", nullable=False, json_default="[0, 1, 2, 3, 4, 5, 6]"
-            ),
-            ColumnSpec("time_from", "text", nullable=False),
-            ColumnSpec("time_to", "text", nullable=False),
-            ColumnSpec("quiet_enabled", "bool", nullable=False),
-            ColumnSpec("quiet_from", "text", nullable=False),
-            ColumnSpec("quiet_to", "text", nullable=False),
-            ColumnSpec("profiles", "json", nullable=False, json_default="[]"),
-            ColumnSpec("channel_ids", "json", nullable=False, json_default="[]"),
-            ColumnSpec("cooldown_seconds", "int", nullable=False),
-            ColumnSpec("media_mode", "text", nullable=False),
-            ColumnSpec("created_at", "float", nullable=False),
-            ColumnSpec("updated_at", "float", nullable=False),
-        ),
-    ),
-    TableSpec(
-        name="fv_notify_delivery",
-        pk_column="id",
-        time_column="created_at",
-        columns=(
-            ColumnSpec("id", "text", nullable=False),
-            ColumnSpec("channel_id", "text", nullable=False),
-            ColumnSpec("channel_name", "text", nullable=False),
-            ColumnSpec("rule_id", "text"),
-            ColumnSpec("rule_name", "text", nullable=False),
-            ColumnSpec("event_id", "text"),
-            ColumnSpec("camera", "text"),
-            ColumnSpec("summary", "text", nullable=False),
-            ColumnSpec("status", "text", nullable=False),
-            ColumnSpec("http_status", "int"),
-            ColumnSpec("duration_ms", "int"),
-            ColumnSpec("error_message", "text"),
-            ColumnSpec("is_test", "bool", nullable=False),
-            ColumnSpec("created_at", "float", nullable=False),
-        ),
-    ),
-)
-
-VECTOR_TABLES: tuple[tuple[str, str], ...] = (
-    ("vec_thumbnails", "thumbnail_embedding"),
-    ("vec_descriptions", "description_embedding"),
-)
 
 
 # sanitizers
@@ -764,117 +443,6 @@ def format_vector_literal(
 # SQLite source helpers
 
 
-def _open_sqlite_readonly(
-    source_path: str, *, immutable: bool = False
-) -> sqlite3.Connection:
-    """Open the source SQLite database strictly read-only.
-
-    A read transaction is opened right away, so every table is copied and
-    verified from one consistent snapshot.
-    """
-    if not os.path.isfile(source_path):
-        raise MigrationError(f"SQLite source database does not exist: {source_path}")
-
-    abs_path = os.path.abspath(source_path)
-    wal_path = f"{abs_path}-wal"
-    try:
-        wal_size = os.path.getsize(wal_path)
-    except OSError:
-        wal_size = 0
-
-    if wal_size > 0:
-        if immutable:
-            logger.warning(
-                "%s holds %d bytes that are not checkpointed, --immutable may "
-                "ignore them. Checkpoint the database first or run without "
-                "--immutable",
-                wal_path,
-                wal_size,
-            )
-        else:
-            logger.warning(
-                "%s is not empty, make sure Frigate is stopped so the migration "
-                "reads a complete and consistent copy of the database",
-                wal_path,
-            )
-
-    params = "mode=ro&immutable=1" if immutable else "mode=ro"
-    uri = f"file:{quote(abs_path)}?{params}"
-
-    try:
-        conn = sqlite3.connect(uri, uri=True)
-    except sqlite3.Error as err:
-        raise MigrationError(f"Unable to open {abs_path}: {err}") from err
-
-    # undecodable bytes in TEXT columns must not abort the whole migration
-    conn.text_factory = lambda b: b.decode("utf-8", errors="replace")
-
-    try:
-        conn.execute("PRAGMA query_only = ON")
-        conn.execute("BEGIN")
-        conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
-    except sqlite3.OperationalError as err:
-        conn.close()
-        raise MigrationError(
-            f"Unable to read {abs_path} read-only ({err}). A WAL mode database "
-            "needs a writable or existing -shm file next to it; make the "
-            "directory writable, or pass --immutable if no process is writing "
-            "to the database"
-        ) from err
-
-    return conn
-
-
-def _try_load_sqlite_vec(conn: sqlite3.Connection) -> bool:
-    """Attempt to load sqlite-vec from system path or installed Python package."""
-    if not hasattr(conn, "enable_load_extension"):
-        logger.warning(
-            "This Python sqlite3 build cannot load extensions, sqlite-vec is "
-            "unavailable"
-        )
-        return False
-
-    candidates: list[str] = [SQLITE_VEC_SYSTEM_PATH]
-    try:
-        sqlite_vec = importlib.import_module("sqlite_vec")
-    except ImportError:
-        pass
-    else:
-        pkg_path = sqlite_vec.loadable_path()
-        if pkg_path:
-            candidates.append(str(pkg_path))
-
-    try:
-        conn.enable_load_extension(True)
-    except sqlite3.Error:
-        return False
-
-    try:
-        for path in candidates:
-            try:
-                conn.load_extension(path)
-                return True
-            except sqlite3.OperationalError:
-                continue
-    finally:
-        conn.enable_load_extension(False)
-
-    return False
-
-
-def _sqlite_table_exists(conn: sqlite3.Connection, table: str) -> bool:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-        (table,),
-    ).fetchone()
-    return row is not None
-
-
-def _sqlite_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
-    return {row[1] for row in rows}
-
-
 def _check_sqlite_migrations(conn: sqlite3.Connection) -> list[str]:
     """Verify the SQLite source is exactly at the baseline migration head.
 
@@ -884,7 +452,7 @@ def _check_sqlite_migrations(conn: sqlite3.Connection) -> list[str]:
     them from the PostgreSQL migration of the same name.
     """
     warnings: list[str] = []
-    if not _sqlite_table_exists(conn, "migratehistory"):
+    if not sqlite_table_exists(conn, "migratehistory"):
         raise MigrationError(
             "Source SQLite database has no migratehistory table; start Frigate "
             "once on SQLite to initialize it before migrating"
@@ -912,32 +480,6 @@ def _check_sqlite_migrations(conn: sqlite3.Connection) -> list[str]:
     return warnings
 
 
-def _check_sqlite_schema(conn: sqlite3.Connection) -> None:
-    """Fail when SQLite columns differ from TABLE_SPECS.
-
-    An unknown column would otherwise be dropped silently by the COPY, and a
-    missing one would be filled with defaults.
-    """
-    problems: list[str] = []
-    for spec in TABLE_SPECS:
-        if not _sqlite_table_exists(conn, spec.name):
-            continue
-        actual = _sqlite_columns(conn, spec.name)
-        expected = {c.name for c in spec.columns if c.sqlite_expr is None}
-        unknown = sorted(actual - expected)
-        missing = sorted(expected - actual)
-        if unknown:
-            problems.append(f"{spec.name} has unknown columns {unknown}")
-        if missing:
-            problems.append(f"{spec.name} is missing columns {missing}")
-
-    if problems:
-        raise MigrationError(
-            "Source SQLite schema does not match what this tool migrates: "
-            + "; ".join(problems)
-        )
-
-
 def _filter_sql(spec: TableSpec, prefix: str) -> str:
     return f" {prefix} ({spec.source_filter})" if spec.source_filter else ""
 
@@ -955,7 +497,7 @@ def _count_filtered_rows(conn: sqlite3.Connection, spec: TableSpec) -> int:
 def _active_columns(
     conn: sqlite3.Connection, spec: TableSpec
 ) -> tuple[list[ColumnSpec], list[str]]:
-    existing_cols = _sqlite_columns(conn, spec.name)
+    existing_cols = sqlite_columns(conn, spec.name)
     active: list[ColumnSpec] = []
     exprs: list[str] = []
     for col in spec.columns:
@@ -1191,7 +733,7 @@ def _copy_relational_table(
     t0 = time.monotonic()
     pg_conn = pg_db.connection()
 
-    if not _sqlite_table_exists(sqlite_conn, spec.name):
+    if not sqlite_table_exists(sqlite_conn, spec.name):
         logger.debug("Skipping %s, table does not exist in source", spec.name)
         return TableMigrationResult(
             table=spec.name,
@@ -1314,7 +856,7 @@ def _copy_vector_table(
     t0 = time.monotonic()
     pg_conn = pg_db.connection()
 
-    if not _sqlite_table_exists(sqlite_conn, table):
+    if not sqlite_table_exists(sqlite_conn, table):
         return TableMigrationResult(
             table=table,
             rows_copied=0,
@@ -1524,16 +1066,6 @@ def _compare_values(sqlite_val: Any, pg_val: Any, spec: ColumnSpec) -> bool:
             return expected == str(pg_val)
 
 
-def _format_mismatch_value(column: str, value: Any) -> str:
-    """Render a value for a mismatch message without leaking or flooding."""
-    if column in REDACTED_COLUMNS:
-        return "<redacted>"
-    text = repr(value)
-    if len(text) > MISMATCH_VALUE_MAX_CHARS:
-        return f"{text[:MISMATCH_VALUE_MAX_CHARS]}...<{len(text)} chars>"
-    return text
-
-
 def _sample_rowids(
     conn: sqlite3.Connection,
     spec: TableSpec,
@@ -1579,7 +1111,7 @@ def _verify_relational_table(
     spec: TableSpec,
     sample_size: int,
 ) -> TableVerificationResult:
-    if not _sqlite_table_exists(sqlite_conn, spec.name):
+    if not sqlite_table_exists(sqlite_conn, spec.name):
         return TableVerificationResult(
             table=spec.name,
             sqlite_count=0,
@@ -1665,7 +1197,7 @@ def _verify_relational_table(
                     p_row = cur.fetchone()
 
             sample_checked += 1
-            pk_text = _format_mismatch_value(spec.pk_column, pk_val)
+            pk_text = format_mismatch_value(spec.pk_column, pk_val)
             if p_row is None:
                 mismatches.append(f"{spec.name}[{pk_text}]: missing in PostgreSQL")
                 continue
@@ -1674,8 +1206,8 @@ def _verify_relational_table(
                 if not _compare_values(s_val, p_val, col_spec):
                     mismatches.append(
                         f"{spec.name}[{pk_text}].{col_spec.name}: "
-                        f"sqlite={_format_mismatch_value(col_spec.name, s_val)} != "
-                        f"pg={_format_mismatch_value(col_spec.name, p_val)}"
+                        f"sqlite={format_mismatch_value(col_spec.name, s_val)} != "
+                        f"pg={format_mismatch_value(col_spec.name, p_val)}"
                     )
 
     return TableVerificationResult(
@@ -1720,7 +1252,7 @@ def _verify_vector_table(
     sample_size: int,
     vec_loaded: bool,
 ) -> TableVerificationResult:
-    if not _sqlite_table_exists(sqlite_conn, table):
+    if not sqlite_table_exists(sqlite_conn, table):
         return TableVerificationResult(
             table=table,
             sqlite_count=0,
@@ -1772,7 +1304,7 @@ def _verify_vector_table(
                 f'SELECT "{column}" FROM "{table}" WHERE id = ?', (event_id,)
             ).fetchone()
             sample_checked += 1
-            id_text = _format_mismatch_value("id", event_id)
+            id_text = format_mismatch_value("id", event_id)
             try:
                 vec_literal = format_vector_literal(
                     row[0] if row else None, event_id=event_id, table=table
@@ -1864,14 +1396,14 @@ def migrate_sqlite_to_postgres(
         duration_seconds=0.0,
     )
 
-    sqlite_conn = _open_sqlite_readonly(source_path, immutable=immutable)
+    sqlite_conn = open_sqlite_readonly(source_path, immutable=immutable)
     pg_db: FrigatePostgresDatabase | None = None
     pg_conn: psycopg2.extensions.connection | None = None
 
     try:
         report.warnings.extend(_check_sqlite_migrations(sqlite_conn))
-        _check_sqlite_schema(sqlite_conn)
-        vec_loaded = _try_load_sqlite_vec(sqlite_conn)
+        check_sqlite_schema(sqlite_conn)
+        vec_loaded = try_load_sqlite_vec(sqlite_conn)
 
         pg_db = FrigatePostgresDatabase(
             target_url,
@@ -1934,7 +1466,7 @@ def migrate_sqlite_to_postgres(
 
             if not rebuild_vectors:
                 for vec_table, vec_col in VECTOR_TABLES:
-                    if _sqlite_table_exists(sqlite_conn, vec_table):
+                    if sqlite_table_exists(sqlite_conn, vec_table):
                         if not has_vector:
                             raise MigrationError(
                                 "pgvector extension is required to copy embeddings; "
@@ -1961,7 +1493,7 @@ def migrate_sqlite_to_postgres(
                 )
             if not rebuild_vectors:
                 for vec_table, vec_col in VECTOR_TABLES:
-                    if _sqlite_table_exists(sqlite_conn, vec_table):
+                    if sqlite_table_exists(sqlite_conn, vec_table):
                         report.verifications.append(
                             _verify_vector_table(
                                 sqlite_conn,
@@ -2076,19 +1608,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _redact_message(message: str, target_url: str) -> str:
-    """Remove the target URL password from an error message."""
-    redacted = message.replace(target_url, redact_database_url(target_url))
-    try:
-        password = urlsplit(target_url).password
-    except ValueError:
-        password = None
-    if password:
-        for secret in {password, unquote(password)}:
-            redacted = redacted.replace(secret, REDACTED_PASSWORD)
-    return redact_secrets_in_text(redacted)
-
-
 def _write_report(path: str, report: MigrationReport) -> None:
     try:
         with open(path, "w") as f:
@@ -2125,7 +1644,7 @@ def main(argv: list[str] | None = None) -> int:
             immutable=args.immutable,
         )
     except MigrationError as err:
-        logger.error("Migration failed: %s", _redact_message(str(err), target))
+        logger.error("Migration failed: %s", redact_message(str(err), target))
         if err.report is not None:
             for result in err.report.verifications:
                 if not result.ok:
@@ -2149,7 +1668,7 @@ def main(argv: list[str] | None = None) -> int:
         logger.error(
             "Migration failed with %s: %s",
             type(err).__name__,
-            _redact_message(str(err), target),
+            redact_message(str(err), target),
         )
         return 1
 

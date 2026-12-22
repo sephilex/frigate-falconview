@@ -1047,7 +1047,7 @@ class TestDatabaseUrlParsing(unittest.TestCase):
             "&register_hstore=true&sslmode=require"
         )
 
-        with self.assertLogs("frigate.db.postgres", level="WARNING") as logs:
+        with self.assertLogs("frigate.db.url", level="WARNING") as logs:
             db = FrigatePostgresDatabase(url, role="main", pool=PostgresPoolConfig())
 
         self.assertEqual(db._max_connections, DEFAULT_POOL_SIZES["main"])

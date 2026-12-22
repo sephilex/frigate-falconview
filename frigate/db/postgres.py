@@ -9,7 +9,6 @@ from array import array
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
 
 import peewee
 import psycopg2
@@ -32,7 +31,7 @@ from playhouse.pool import PooledPostgresqlExtDatabase
 from frigate.config.database import PostgresPoolConfig
 from frigate.db.fields import PG_CONTEXT_FLAG
 from frigate.db.pg_compat import build_replace_conflict_update, install_pg_compat
-from frigate.db.url import redact_database_url
+from frigate.db.url import RESERVED_URL_PARAMS, parse_db_url, redact_database_url
 from frigate.db.vector.base import VECTOR_TABLES, VectorKind, vector_table
 
 logger = logging.getLogger(__name__)
@@ -69,25 +68,6 @@ DEFAULT_POOL_SIZES: dict[str, int] = {
 
 _VECTOR_COLUMNS = frozenset(VECTOR_TABLES.values())
 
-# keyword arguments that configure the peewee pool rather than the libpq
-# session, a URL query parameter must never override them
-_RESERVED_URL_PARAMS = frozenset(
-    {
-        "autoconnect",
-        "autorollback",
-        "connection_factory",
-        "field_types",
-        "isolation_level",
-        "max_connections",
-        "operations",
-        "register_hstore",
-        "server_side_cursors",
-        "stale_timeout",
-        "thread_safe",
-        "timeout",
-    }
-)
-
 
 def hnsw_index_name(table: str, column: str) -> str:
     """Return the name of the HNSW index on an embeddings vector column.
@@ -109,69 +89,6 @@ def role_statement_timeout_ms(role: str, pool: PostgresPoolConfig) -> int:
         return 0
 
     return pool.statement_timeout_ms
-
-
-def parse_db_url(url: str) -> dict[str, Any]:
-    """Parse a postgres:// URL into psycopg2 connection parameters.
-
-    Unlike playhouse.db_url.parse, percent-encoded user names, passwords, and
-    database names are decoded, and query parameters stay strings, so a
-    numeric password such as 0123 is not turned into the integer 123.
-
-    Args:
-        url: postgres:// or postgresql:// connection URL
-
-    Returns:
-        Keyword arguments for psycopg2.connect, with the database name under
-        "database"
-
-    Raises:
-        ValueError: If the URL cannot be parsed
-    """
-    parts = urlsplit(url)
-    params: dict[str, Any] = {}
-
-    if parts.path and parts.path != "/":
-        params["database"] = unquote(parts.path[1:])
-
-    userinfo, has_userinfo, hostinfo = parts.netloc.rpartition("@")
-
-    if not has_userinfo:
-        hostinfo = parts.netloc
-
-    if userinfo:
-        user, has_password, password = userinfo.partition(":")
-
-        if user:
-            params["user"] = unquote(user)
-
-        if has_password:
-            params["password"] = unquote(password)
-
-    # hostname lowercases the host, which would break unix socket paths
-    if hostinfo.startswith("["):
-        host = hostinfo[1 : hostinfo.find("]")]
-    else:
-        host = hostinfo.rpartition(":")[0] if ":" in hostinfo else hostinfo
-
-    if host:
-        params["host"] = unquote(host)
-
-    if parts.port:
-        params["port"] = parts.port
-
-    for key, value in parse_qsl(parts.query, keep_blank_values=True):
-        if key in _RESERVED_URL_PARAMS or key == "database":
-            logger.warning(
-                "Ignoring the %s parameter in database.url, it is not a "
-                "PostgreSQL connection option",
-                key,
-            )
-            continue
-
-        params[key] = value
-
-    return params
 
 
 class FrigatePgConnection(psycopg2.extensions.connection):  # type: ignore[misc]
@@ -342,9 +259,7 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
 
         params: dict[str, Any] = parse_db_url(url)
         database = params.pop("database", None)
-        params.update(
-            {k: v for k, v in kwargs.items() if k not in _RESERVED_URL_PARAMS}
-        )
+        params.update({k: v for k, v in kwargs.items() if k not in RESERVED_URL_PARAMS})
         params["options"] = build_session_options(
             pool,
             params.get("options"),

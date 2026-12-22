@@ -11,6 +11,22 @@ logger = logging.getLogger(__name__)
 
 REGEXP_TIMEOUT_SECONDS = 1.0
 
+# also used by the PostgreSQL to SQLite migration tool
+EMBEDDINGS_TABLES_SQL = (
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS vec_thumbnails USING vec0(
+        id TEXT PRIMARY KEY,
+        thumbnail_embedding FLOAT[768] distance_metric=cosine
+    );
+    """,
+    """
+    CREATE VIRTUAL TABLE IF NOT EXISTS vec_descriptions USING vec0(
+        id TEXT PRIMARY KEY,
+        description_embedding FLOAT[768] distance_metric=cosine
+    );
+    """,
+)
+
 
 class SqliteVecQueueDatabase(SqliteQueueDatabase):
     def __init__(
@@ -129,18 +145,8 @@ class SqliteVecQueueDatabase(SqliteQueueDatabase):
 
     def create_embeddings_tables(self) -> None:
         """Create vec0 virtual table for embeddings"""
-        self.execute_write("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS vec_thumbnails USING vec0(
-                id TEXT PRIMARY KEY,
-                thumbnail_embedding FLOAT[768] distance_metric=cosine
-            );
-        """)
-        self.execute_write("""
-            CREATE VIRTUAL TABLE IF NOT EXISTS vec_descriptions USING vec0(
-                id TEXT PRIMARY KEY,
-                description_embedding FLOAT[768] distance_metric=cosine
-            );
-        """)
+        for statement in EMBEDDINGS_TABLES_SQL:
+            self.execute_write(statement)
 
     def upsert_embeddings(
         self, table: str, column: str, embeddings: dict[str, bytes]
