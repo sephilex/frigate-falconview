@@ -145,7 +145,14 @@ class FrigateApp:
         for d in dirs:
             if not os.path.exists(d) and not os.path.islink(d):
                 logger.info(f"Creating directory: {d}")
-                os.makedirs(d, exist_ok=True)
+                try:
+                    os.makedirs(d, exist_ok=True)
+                except OSError as err:
+                    # cameras are still recorded while the disk with the clips
+                    # and exports is unavailable
+                    if not d.startswith((CLIPS_DIR, EXPORT_DIR)):
+                        raise
+                    logger.error("Failed to create directory %s: %s", d, err)
             else:
                 logger.debug(f"Skipping directory: {d}")
 

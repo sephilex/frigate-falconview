@@ -2,9 +2,11 @@
 
 import datetime as dt
 import logging
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta
 from functools import reduce
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Request
@@ -34,6 +36,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=[Tags.recordings])
 
 SECONDS_PER_DAY = 86400
+SECONDS_PER_HOUR = 3600
 
 # SQLite stores datetimes as milliseconds since the Julian day epoch
 _SQLITE_JD_EPOCH_MS = 210866760000000.0
@@ -380,6 +383,102 @@ def all_recordings_summary(
     return JSONResponse(content=dict(sorted(days.items())))
 
 
+class HourlyRecordings(NamedTuple):
+    """Totals of the recordings that start within one local hour."""
+
+    min_start: float
+    duration: float
+    motion: int | None
+    objects: int | None
+
+
+def _grouped_hourly_recordings(
+    camera: str, period_start: float, period_end: float, offset: float
+) -> Iterable[HourlyRecordings]:
+    """Return the hourly totals of a period, newest first, in one query."""
+    # the hour labels are formatted in Python instead of with the
+    # strftime and datetime shims, which keeps the query free of
+    # PARALLEL UNSAFE functions on PostgreSQL
+    return (
+        Recordings.select(
+            fn.MIN(Recordings.start_time).alias("min_start"),
+            fn.SUM(Recordings.duration).alias("duration"),
+            fn.SUM(Recordings.motion).alias("motion"),
+            fn.SUM(Recordings.objects).alias("objects"),
+        )
+        .where(
+            (Recordings.camera == camera)
+            & (Recordings.start_time >= period_start - MAX_SEGMENT_DURATION)
+            & (Recordings.end_time >= period_start)
+            & (Recordings.start_time <= period_end)
+        )
+        .group_by((Recordings.start_time + offset).cast("int") / SECONDS_PER_HOUR)
+        .order_by(fn.MAX(Recordings.start_time).desc())
+        .namedtuples()
+    )
+
+
+def _scan_hourly_recordings(
+    database: Database,
+    camera: str,
+    period_start: float,
+    period_end: float,
+    offset: float,
+) -> Iterator[HourlyRecordings]:
+    """Yield the hourly totals of a period, newest first, hour by hour.
+
+    SQLite evaluates the group expression and sorts for every single recording,
+    which takes longer than reading them. The covering index is already ordered
+    by start time, so summing up one range per hour needs neither.
+    """
+    lowest = period_start - MAX_SEGMENT_DURATION
+
+    def newest_hour(before: str, limit: float) -> int | None:
+        """Return the local hour of the newest recording before a time."""
+        newest = database.execute_sql(
+            "SELECT MAX(start_time) FROM recordings "
+            f"WHERE camera = ? AND start_time >= ? AND start_time {before} ?",
+            (camera, lowest, limit),
+        ).fetchone()[0]
+        return None if newest is None else int(newest + offset) // SECONDS_PER_HOUR
+
+    hour = newest_hour("<=", period_end)
+    while hour is not None:
+        hour_start = hour * SECONDS_PER_HOUR - offset
+        if hour_start + SECONDS_PER_HOUR <= lowest:
+            return
+        row = database.execute_sql(
+            "SELECT MIN(start_time), SUM(duration), SUM(motion), SUM(objects) "
+            "FROM recordings WHERE camera = ? AND start_time >= ? "
+            "AND start_time < ? AND start_time <= ? AND end_time >= ?",
+            (
+                camera,
+                max(hour_start, lowest),
+                hour_start + SECONDS_PER_HOUR,
+                period_end,
+                period_start,
+            ),
+        ).fetchone()
+        if row[0] is None:
+            # skip gaps, which can span decades after a wrong system clock
+            hour = newest_hour("<", hour_start)
+        else:
+            yield HourlyRecordings(*row)
+            hour -= 1
+
+
+def _hourly_recordings(
+    camera: str, period_start: float, period_end: float, offset: float
+) -> Iterable[HourlyRecordings]:
+    """Return the hourly recording totals of a period, newest first."""
+    database = Recordings._meta.database
+    # integer division rounds negative local times differently in SQL
+    before_epoch = period_start - MAX_SEGMENT_DURATION + offset < 0
+    if isinstance(database, PostgresqlDatabase) or before_epoch:
+        return _grouped_hourly_recordings(camera, period_start, period_end, offset)
+    return _scan_hourly_recordings(database, camera, period_start, period_end, offset)
+
+
 @router.get(
     "/{camera_name}/recordings/summary", dependencies=[Depends(require_camera_access)]
 )
@@ -401,25 +500,8 @@ def recordings_summary(camera_name: str, timezone: str = "utc"):
         hours_offset = int(period_offset / 60 / 60)
         minutes_offset = int(period_offset / 60 - hours_offset * 60)
 
-        # the hour labels are formatted in Python instead of with the
-        # strftime and datetime shims, which keeps the query free of
-        # PARALLEL UNSAFE functions on PostgreSQL
-        recording_groups = (
-            Recordings.select(
-                fn.MIN(Recordings.start_time).alias("min_start"),
-                fn.SUM(Recordings.duration).alias("duration"),
-                fn.SUM(Recordings.motion).alias("motion"),
-                fn.SUM(Recordings.objects).alias("objects"),
-            )
-            .where(
-                (Recordings.camera == camera_name)
-                & (Recordings.start_time >= period_start - MAX_SEGMENT_DURATION)
-                & (Recordings.end_time >= period_start)
-                & (Recordings.start_time <= period_end)
-            )
-            .group_by((Recordings.start_time + period_offset).cast("int") / 3600)
-            .order_by(fn.MAX(Recordings.start_time).desc())
-            .namedtuples()
+        recording_groups = _hourly_recordings(
+            camera_name, period_start, period_end, period_offset
         )
 
         event_groups = (

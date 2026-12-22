@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import errno
 import logging
 import os
 import shutil
@@ -21,11 +22,13 @@ from playhouse.sqlite_ext import SqliteExtDatabase
 from frigate import storage
 from frigate.api import event as event_api
 from frigate.config.camera.record import RecordConfig
+from frigate.events.cleanup import EventCleanup
 from frigate.models import (
     Event,
     Previews,
     Recordings,
     ReviewSegment,
+    Timeline,
     UserReviewStatus,
 )
 from frigate.object_detection import base as detector_base
@@ -357,6 +360,69 @@ class TestRecordingCleanupRetention(_DatabaseTestCase):
 
         remaining = [r.id for r in Recordings.select()]
         self.assertEqual(remaining, ["kept"])
+
+    def test_recordings_expire_while_clips_cannot_be_deleted(self) -> None:
+        old = (datetime.datetime.now() - datetime.timedelta(days=30)).timestamp()
+        self.add_recording("old", old, old + 10)
+        self.add_review("alert", old, old + 10)
+        Previews.insert(
+            id="preview",
+            camera="front",
+            path="/media/frigate/clips/previews/front/preview.mp4",
+            start_time=old,
+            end_time=old + 10,
+            duration=10,
+        ).execute()
+        real_unlink = Path.unlink
+        broken = True
+
+        def unlink(path: Path, missing_ok: bool = False) -> None:
+            if broken and (path.suffix == ".webp" or "previews" in path.parts):
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            real_unlink(path, missing_ok=missing_ok)
+
+        cleanup = self._cleanup()
+        error = OSError(errno.EIO, os.strerror(errno.EIO))
+        with (
+            patch.object(Path, "unlink", unlink),
+            patch.object(cleanup, "clean_tmp_previews"),
+            patch.object(cleanup, "clean_tmp_clips", side_effect=error),
+            patch.object(cleanup, "truncate_wal") as truncate_wal,
+            patch("frigate.record.cleanup.remove_empty_directories"),
+        ):
+            cleanup.run_cleanup_pass(True)
+            truncate_wal.assert_called_once()
+            self.assertEqual(Recordings.select().count(), 0)
+            # kept, so that their files are deleted once the disk is back
+            self.assertEqual(ReviewSegment.select().count(), 1)
+            self.assertEqual(Previews.select().count(), 1)
+
+            broken = False
+            cleanup.run_cleanup_pass(True)
+        self.assertEqual(ReviewSegment.select().count(), 0)
+        self.assertEqual(Previews.select().count(), 0)
+
+    def test_events_are_kept_until_their_thumbnail_is_deleted(self) -> None:
+        self.db.bind([Timeline], bind_refs=False, bind_backrefs=False)
+        self.add_event("expired", 1000.0, 1010.0)
+        Event.update(has_clip=False, has_snapshot=False).execute()
+        cleanup = EventCleanup(
+            SimpleNamespace(cameras={}),  # type: ignore[arg-type]
+            MagicMock(),
+            MagicMock(),
+        )
+        error = OSError(errno.EIO, os.strerror(errno.EIO))
+
+        with (
+            patch.object(cleanup, "expire_clips", return_value=[]),
+            patch.object(cleanup, "expire_snapshots"),
+        ):
+            with patch.object(Path, "unlink", side_effect=error):
+                cleanup.run_cleanup_pass()
+            self.assertEqual(Event.select().count(), 1)
+
+            cleanup.run_cleanup_pass()
+            self.assertEqual(Event.select().count(), 0)
 
     def test_deleted_camera_lookup_uses_recursive_cte(self) -> None:
         old = (datetime.datetime.now() - datetime.timedelta(days=30)).timestamp()

@@ -4,7 +4,6 @@ import base64
 import fcntl
 import logging
 import os
-import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +14,7 @@ from numpy import ndarray
 
 from frigate.const import CLIPS_DIR, THUMB_DIR
 from frigate.models import Event
+from frigate.util.builtin import LogThrottle
 from frigate.util.image import get_snapshot_bytes, relative_box_to_absolute
 
 logger = logging.getLogger(__name__)
@@ -25,39 +25,22 @@ MEDIA_ERROR_LOG_INTERVAL = 60
 ### Writing
 
 
-class MediaErrorLog:
-    """Log media write failures without flooding the log.
+# a failing disk rejects every write
+_media_error_throttle = LogThrottle(MEDIA_ERROR_LOG_INTERVAL)
 
-    A failing disk rejects every write, so each kind of error is logged at most
-    once per interval together with the number of failures skipped since then.
-    """
 
-    def __init__(self, interval: float = MEDIA_ERROR_LOG_INTERVAL) -> None:
-        self.interval = interval
-        self._lock = threading.Lock()
-        # errno -> (time of the last log message, failures skipped since)
-        self._errors: dict[int | None, tuple[float, int]] = {}
+def _log_media_error(path: str, err: OSError, action: str = "write") -> None:
+    """Report a file that was skipped, unless the same error was logged recently."""
+    skipped = _media_error_throttle.skipped((action, err.errno))
 
-    def log(self, path: str, err: OSError) -> None:
-        """Report a failed write, unless the same error was logged recently."""
-        now = time.monotonic()
-
-        with self._lock:
-            last_logged, skipped = self._errors.get(err.errno, (None, 0))
-            if last_logged is not None and now - last_logged < self.interval:
-                self._errors[err.errno] = (last_logged, skipped + 1)
-                return
-            self._errors[err.errno] = (now, 0)
-
+    if skipped is not None:
         logger.error(
-            "Failed to write %s, skipping it: %s (%d similar errors not logged)",
+            "Failed to %s %s, skipping it: %s (%d similar errors not logged)",
+            action,
             path,
             err.strerror or err,
             skipped,
         )
-
-
-_media_error_log = MediaErrorLog()
 
 
 def ensure_media_dir(directory: str) -> bool:
@@ -72,7 +55,7 @@ def ensure_media_dir(directory: str) -> bool:
     try:
         os.makedirs(directory, exist_ok=True)
     except OSError as err:
-        _media_error_log.log(directory, err)
+        _log_media_error(directory, err)
         return False
 
     return True
@@ -91,14 +74,15 @@ def write_media_file(path: str, data: bytes) -> bool:
     Returns:
         Whether the file was written completely
     """
-    if not ensure_media_dir(os.path.dirname(path)):
+    directory = os.path.dirname(path)
+    if directory and not ensure_media_dir(directory):
         return False
 
     try:
         with open(path, "wb") as f:
             f.write(data)
     except OSError as err:
-        _media_error_log.log(path, err)
+        _log_media_error(path, err)
         return False
 
     return True
@@ -326,6 +310,25 @@ def _get_event_snapshot_estimated_speed(event: Event) -> float:
 ### Deletion
 
 
+def delete_media_file(path: Path) -> bool:
+    """Delete a media file, logging instead of raising when the storage fails.
+
+    Args:
+        path: File to delete, it may be missing already
+
+    Returns:
+        Whether the file is gone. Otherwise keep its database entry, so that the
+        next cleanup tries again
+    """
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as err:
+        _log_media_error(str(path), err, "delete")
+        return False
+
+    return True
+
+
 def delete_event_images(event: Event) -> bool:
     return delete_event_snapshot(event) and delete_event_thumbnail(event)
 
@@ -350,10 +353,9 @@ def delete_event_thumbnail(event: Event) -> bool:
     if event.thumbnail:
         return True
     else:
-        Path(os.path.join(THUMB_DIR, event.camera, f"{event.id}.webp")).unlink(
-            missing_ok=True
+        return delete_media_file(
+            Path(os.path.join(THUMB_DIR, event.camera, f"{event.id}.webp"))
         )
-        return True
 
 
 ### File Locking

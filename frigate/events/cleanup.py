@@ -349,15 +349,14 @@ class EventCleanup(threading.Thread):
         self.expire_snapshots()
 
         # drop events from db where has_clip and has_snapshot are false, only
-        # loading the columns needed to remove their thumbnails
-        events_to_delete: list[Event] = list(
+        # loading the columns needed to remove their thumbnails. Events whose
+        # thumbnail cannot be deleted are kept for the next pass
+        expired_events: list[Event] = list(
             Event.select(Event.id, Event.camera, Event.thumbnail)
             .where(Event.has_clip == False, Event.has_snapshot == False)
             .iterator()
         )
-
-        for e in events_to_delete:
-            delete_event_thumbnail(e)
+        events_to_delete = [e for e in expired_events if delete_event_thumbnail(e)]
 
         logger.debug(f"Found {len(events_to_delete)} events that can be expired")
         ids_to_delete = [str(e.id) for e in events_to_delete]
