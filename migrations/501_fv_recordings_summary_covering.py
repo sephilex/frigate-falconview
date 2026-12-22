@@ -13,10 +13,16 @@ SQLite ignores PRAGMA temp_store=1 and sorts millions of index rows purely in
 RAM. In that case, run the index build through Python's stdlib sqlite3 driver
 when it supports disk-backed temp stores so large databases stay within a
 small memory footprint.
+
+That build has to run in a child process. POSIX drops all of a process's locks
+on a file when any descriptor for it is closed, so two SQLite libraries opening
+the same database in one process silently break each other's locking. See
+https://www.sqlite.org/howtocorrupt.html, section 2.2.1.
 """
 
 import os
 import sqlite3
+import subprocess
 import sys
 
 import peewee as pw
@@ -31,6 +37,23 @@ CREATE_INDEX_SQL = (
     '("camera", "start_time", "end_time", "duration", "motion", "objects")'
 )
 DROP_INDEX_SQL = f'DROP INDEX IF EXISTS "{LEGACY_INDEX}"'
+
+# argv: database path, then the statements to run
+CHILD_SCRIPT = """
+import sqlite3
+import sys
+
+conn = sqlite3.connect(sys.argv[1], timeout=60.0)
+try:
+    conn.execute("PRAGMA temp_store = 1")
+    conn.execute("PRAGMA cache_size = -16000")
+    conn.execute("PRAGMA synchronous = NORMAL")
+    for statement in sys.argv[2:]:
+        conn.execute(statement)
+    conn.commit()
+finally:
+    conn.close()
+"""
 
 
 def _driver_forces_memory_temp_store(database) -> bool:
@@ -70,6 +93,7 @@ def migrate(migrator, database, fake=False, **kwargs):
         and db_path != ":memory:"
         and not db_path.startswith("file:")
         and os.path.exists(db_path)
+        and bool(sys.executable)
         and _driver_forces_memory_temp_store(database)
         and _stdlib_supports_file_temp_store()
     )
@@ -77,16 +101,24 @@ def migrate(migrator, database, fake=False, **kwargs):
     if use_stdlib_sqlite:
 
         def _apply_with_file_temp_store() -> None:
-            conn = sqlite3.connect(db_path, timeout=60.0)
-            try:
-                conn.execute("PRAGMA temp_store = 1")
-                conn.execute("PRAGMA cache_size = -16000")
-                conn.execute("PRAGMA synchronous = NORMAL")
-                conn.execute(CREATE_INDEX_SQL)
-                conn.execute(DROP_INDEX_SQL)
-                conn.commit()
-            finally:
-                conn.close()
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    CHILD_SCRIPT,
+                    db_path,
+                    CREATE_INDEX_SQL,
+                    DROP_INDEX_SQL,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    "Building the recordings summary index failed with exit code "
+                    f"{result.returncode}: {result.stderr.strip()}"
+                )
 
         migrator.run(_apply_with_file_temp_store)
         return

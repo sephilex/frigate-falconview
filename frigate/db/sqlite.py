@@ -4,6 +4,8 @@ import logging
 import math
 from typing import Any
 
+from peewee import DatabaseError, InterfaceError
+
 from frigate.config.database import SqliteConfig
 from frigate.db.sqlitevecq import SqliteVecQueueDatabase
 from frigate.db.vector.base import VECTOR_TABLES, VectorKind, vector_table
@@ -160,7 +162,13 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
             raise ValueError(f"Unknown embeddings table {table}.{column}")
 
         with self.upsert_lock:
-            super().upsert_embeddings(table, column, embeddings)
+            try:
+                super().upsert_embeddings(table, column, embeddings)
+            except (DatabaseError, InterfaceError):
+                # the old rows may be gone without the new ones being written
+                if self._vector_index is not None and self.load_vec_extension:
+                    self._vector_index.on_write_failed(kind)
+                raise
             if self._vector_index is not None and self.load_vec_extension:
                 self._vector_index.on_upsert(kind, embeddings)
 
@@ -205,6 +213,18 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
 
         return self._search_embeddings_vec0(table, column, query, k, event_ids)
 
+    @staticmethod
+    def _vec0_id_filter(table: str, count: int) -> str:
+        """Build an IN filter limited to ids that exist in a vec0 table.
+
+        sqlite-vec 0.1.9 returns no rows at all when the list holds an id that
+        is not in the table, so unknown ids are dropped by a subquery.
+        """
+        placeholders = ",".join("?" * count)
+        return (
+            f" AND id IN (SELECT id FROM {table}_rowids WHERE id IN ({placeholders}))"
+        )
+
     def _search_embeddings_vec0(
         self,
         table: str,
@@ -213,15 +233,12 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
         k: int,
         event_ids: list[str] | None,
     ) -> list[tuple[str, float]]:
-        # k is validated above, so it is safe to inline as vec0 expects
-        base_sql = f"""
-            SELECT
-                id,
-                distance
-            FROM {table}
-            WHERE {column} MATCH ?
-                AND k = {k}
-        """
+        # k is validated above, so it is safe to inline as vec0 expects. The
+        # statement has to start with SELECT, SqliteQueueDatabase sends anything
+        # else to its writer thread
+        base_sql = (
+            f"SELECT id, distance FROM {table} WHERE {column} MATCH ? AND k = {k}"
+        )
 
         # the IN clause is the only filter sqlite-vec supports on vec0 tables
         if event_ids is not None:
@@ -230,21 +247,17 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
 
             if len(event_ids) > _SQLITE_FILTER_CHUNK_SIZE:
                 chunk_k = min(k, 4096)
-                chunk_base_sql = f"""
-                    SELECT
-                        id,
-                        distance
-                    FROM {table}
-                    WHERE {column} MATCH ?
-                        AND k = {chunk_k}
-                """
+                chunk_base_sql = (
+                    f"SELECT id, distance FROM {table} "
+                    f"WHERE {column} MATCH ? AND k = {chunk_k}"
+                )
                 best_by_id: dict[str, float] = {}
 
                 for start in range(0, len(event_ids), _SQLITE_FILTER_CHUNK_SIZE):
                     chunk = event_ids[start : start + _SQLITE_FILTER_CHUNK_SIZE]
                     chunk_sql = (
                         chunk_base_sql
-                        + " AND id IN ({})".format(",".join("?" * len(chunk)))
+                        + self._vec0_id_filter(table, len(chunk))
                         + " ORDER BY distance"
                     )
                     rows = self.execute_sql(chunk_sql, [query, *chunk]).fetchall()
@@ -264,7 +277,7 @@ class FrigateSqliteDatabase(SqliteVecQueueDatabase):
 
             sql_query = (
                 base_sql
-                + " AND id IN ({})".format(",".join("?" * len(event_ids)))
+                + self._vec0_id_filter(table, len(event_ids))
                 + " ORDER BY distance"
             )
             parameters: list[Any] = [query, *event_ids]

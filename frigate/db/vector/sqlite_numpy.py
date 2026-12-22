@@ -6,6 +6,12 @@ stay consistent using sequence watermarks and generation counters. Queries
 score directly against unit-normalized int8 vectors (in RAM when loaded,
 or directly from the fv_vec_q8 B-tree index for small filtered lookups
 when unloaded) without reading vec0 chunk BLOBs during search.
+
+vec0 is always the source of truth. Every cached row records the rowid its
+vector has in the vec0 rowids shadow table (src). That rowid is AUTOINCREMENT,
+so it changes whenever an id is embedded again, which lets each mirror
+statement check atomically that it still matches vec0, and lets a reconcile
+find exactly the rows that drifted.
 """
 
 from __future__ import annotations
@@ -20,12 +26,29 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
+import peewee
 from peewee import DatabaseError, InterfaceError
 
 from frigate.db.vector.base import VECTOR_TABLES, VectorKind, vector_table
 from frigate.util.memory import trim_heap
 
 logger = logging.getLogger(__name__)
+
+# peewee only wraps errors raised by execute, so errors raised while fetching
+# rows are the driver's own. peewee may use pysqlite3 instead of the standard
+# library, and the two do not share exception classes
+_DB_ERRORS: tuple[type[Exception], ...] = (
+    DatabaseError,
+    InterfaceError,
+    sqlite3.Error,
+    getattr(peewee, "sqlite3", sqlite3).Error,
+)
+# any of these makes a search fall back to vec0
+_SEARCH_ERRORS: tuple[type[Exception], ...] = (
+    *_DB_ERRORS,
+    RuntimeError,
+    MemoryError,
+)
 
 DEFAULT_VECTOR_DIM = 768
 DEFAULT_IDLE_UNLOAD_SECONDS = 600
@@ -39,8 +62,12 @@ _SQL_INSERT_BATCH_ROWS = 200
 _DELETE_LOG_COMPACT_THRESHOLD = 20_000
 _INITIAL_EXTRA_CAPACITY = 1024
 _GROW_MIN_CAPACITY = 4096
+_RECONCILE_SAMPLE_ROWS = 16
+_POINT_LOOKUP_RECONCILE_LIMIT = 16
+_RECONCILE_MIN_SCORE = 0.99
 
 _CACHE_SCHEMA_SQL = (
+    # backfilled = 0 means the cache has to be reconciled with vec0 before use
     """
     CREATE TABLE IF NOT EXISTS fv_vec_meta (
         kind TEXT PRIMARY KEY,
@@ -56,6 +83,7 @@ _CACHE_SCHEMA_SQL = (
         id TEXT NOT NULL,
         scale REAL NOT NULL,
         vec BLOB NOT NULL,
+        src INTEGER,
         UNIQUE(kind, id)
     )
     """,
@@ -239,6 +267,9 @@ class SqliteNumpyVectorIndex:
         self._states: dict[VectorKind, _KindState] = {
             kind: _KindState() for kind in VECTOR_TABLES
         }
+        # kinds known to have drifted whose persistent flag is not written yet
+        self._unflagged: set[VectorKind] = set()
+        self._schema_ready = False
         self._watcher_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
@@ -285,6 +316,7 @@ class SqliteNumpyVectorIndex:
                     continue
                 if not state.lock.acquire(blocking=False):
                     continue
+                unloaded_info: tuple[VectorKind, int, float] | None = None
                 try:
                     if (
                         state.loaded
@@ -293,18 +325,20 @@ class SqliteNumpyVectorIndex:
                         count = state.count
                         idle_s = time.monotonic() - state.last_used
                         state.clear()
-                        gc.collect()
-                        trimmed = trim_heap()
-                        logger.info(
-                            "Unloaded SQLite numpy vector index for %s "
-                            "(%d vectors) after %.0fs idle, heap trimmed: %s",
-                            kind,
-                            count,
-                            idle_s,
-                            trimmed,
-                        )
+                        unloaded_info = (kind, count, idle_s)
                 finally:
                     state.lock.release()
+                if unloaded_info is not None:
+                    gc.collect()
+                    trimmed = trim_heap()
+                    logger.info(
+                        "Unloaded SQLite numpy vector index for %s "
+                        "(%d vectors) after %.0fs idle, heap trimmed: %s",
+                        unloaded_info[0],
+                        unloaded_info[1],
+                        unloaded_info[2],
+                        trimmed,
+                    )
 
     def unload_now(self, kind: VectorKind | None = None) -> bool:
         """Immediately release loaded vector matrices back to the OS."""
@@ -341,34 +375,89 @@ class SqliteNumpyVectorIndex:
         for stmt in _CACHE_SCHEMA_SQL:
             self._db.execute_write(stmt)
 
+        # caches created before src existed keep NULL there, so the next
+        # reconcile refreshes every row
+        if not self._has_src_column():
+            try:
+                self._db.execute_write("ALTER TABLE fv_vec_q8 ADD COLUMN src INTEGER")
+            except DatabaseError:
+                # another process may have added it first
+                if not self._has_src_column():
+                    raise
+        self._schema_ready = True
+
+    def _has_src_column(self) -> bool:
+        row = self._db.execute_sql(
+            "SELECT 1 FROM pragma_table_info('fv_vec_q8') WHERE name = 'src'"
+        ).fetchone()
+        return row is not None
+
     def _cache_tables_exist(self) -> bool:
         return bool(self._db._table_exists("fv_vec_meta")) and bool(
             self._db._table_exists("fv_vec_q8")
         )
 
-    def _seed_meta_row(self, kind: VectorKind) -> None:
+    def _flag_reconcile(self, kind: VectorKind) -> bool:
+        """Persist that kind must be reconciled with vec0 before its next use.
+
+        Bumping the generation also stops a reconcile already running in
+        another process from marking the cache clean.
+
+        Returns:
+            True once the flag is stored. Otherwise the kind is remembered and
+            retried by the next operation on it.
+        """
+        self._unflagged.add(kind)
+        try:
+            self._ensure_cache_tables()
+            self._db.execute_write(
+                "INSERT INTO fv_vec_meta (kind, generation, backfilled, dim) "
+                "VALUES (?, 1, 0, ?) "
+                "ON CONFLICT(kind) DO UPDATE SET "
+                "generation = generation + 1, backfilled = 0",
+                (kind, self._dim),
+            )
+        except _DB_ERRORS:
+            logger.exception("Failed to flag SQLite numpy vector cache for %s", kind)
+            return False
+        self._unflagged.discard(kind)
+        return True
+
+    def _retry_flag(self, kind: VectorKind) -> bool:
+        return kind not in self._unflagged or self._flag_reconcile(kind)
+
+    def _init_kind(self, kind: VectorKind) -> None:
         table, _ = vector_table(kind)
-        has_rows = False
-        if self._db._table_exists(table):
-            row = self._db.execute_sql(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
-            has_rows = row is not None
+        has_rows = self._db.execute_sql(
+            f"SELECT EXISTS (SELECT 1 FROM {table}_rowids) "
+            "OR EXISTS (SELECT 1 FROM fv_vec_q8 WHERE kind = ?)",
+            (kind,),
+        ).fetchone()[0]
+        if has_rows:
+            # A crash, or a version without this cache, may have changed vec0
+            # since the last run
+            self._flag_reconcile(kind)
+            return
         self._db.execute_write(
             "INSERT OR IGNORE INTO fv_vec_meta (kind, generation, backfilled, dim) "
-            "VALUES (?, 1, ?, ?)",
-            (kind, 0 if has_rows else 1, self._dim),
+            "VALUES (?, 1, 1, ?)",
+            (kind, self._dim),
         )
 
     def on_tables_created(self) -> None:
-        """Ensure companion cache tables exist after vec0 tables are created."""
-        try:
-            self._ensure_cache_tables()
-            for kind in VECTOR_TABLES:
-                self._seed_meta_row(kind)
-        except (DatabaseError, InterfaceError, sqlite3.Error):
-            logger.exception("Failed to initialize SQLite numpy vector cache tables")
+        """Create the cache tables and schedule a check of existing rows."""
+        for kind in VECTOR_TABLES:
+            try:
+                self._ensure_cache_tables()
+                self._init_kind(kind)
+            except _DB_ERRORS:
+                logger.exception(
+                    "Failed to initialize SQLite numpy vector cache for %s", kind
+                )
+                self._unflagged.add(kind)
 
     def on_tables_dropped(self) -> None:
-        """Clear in-memory state and bump generation after vec0 tables are dropped."""
+        """Clear in-memory state and cached rows after vec0 tables are dropped."""
         for state in self._states.values():
             with state.lock:
                 state.clear()
@@ -376,98 +465,152 @@ class SqliteNumpyVectorIndex:
         try:
             if not self._cache_tables_exist():
                 return
+            # Bump before and after: the first stops a running reconcile from
+            # mirroring dropped vectors, the second makes readers that loaded
+            # during the purge reload
+            self._db.execute_write(
+                "UPDATE fv_vec_meta SET generation = generation + 1, backfilled = 0"
+            )
             self._db.execute_write("DELETE FROM fv_vec_q8")
             self._db.execute_write("DELETE FROM fv_vec_deletes")
             self._db.execute_write(
                 "UPDATE fv_vec_meta SET generation = generation + 1, backfilled = 1"
             )
-        except (DatabaseError, InterfaceError, sqlite3.Error):
+        except _DB_ERRORS:
             logger.exception("Failed to clear SQLite numpy vector cache tables")
+            self._schema_ready = False
+            for kind in VECTOR_TABLES:
+                self._flag_reconcile(kind)
+
+    def on_write_failed(self, kind: VectorKind) -> None:
+        """Schedule a reconcile after a vec0 write that may be half applied."""
+        self._flag_reconcile(kind)
 
     def on_upsert(self, kind: VectorKind, embeddings: dict[str, bytes]) -> None:
-        """Mirror upserted embeddings into the quantized cache table."""
+        """Mirror upserted embeddings into the quantized cache table.
+
+        The caller must hold the lock that serializes vec0 upserts, so that the
+        rowids read here belong to these embeddings.
+        """
         if not embeddings:
             return
 
+        self._retry_flag(kind)
+        table, _ = vector_table(kind)
+        event_ids = list(embeddings)
         try:
-            if not self._cache_tables_exist():
-                self._ensure_cache_tables()
-                self._seed_meta_row(kind)
-
-            valid_rows: list[tuple[str, float, bytes]] = []
-            invalid_ids: list[str] = []
-            for event_id, blob in embeddings.items():
-                quantized = quantize_float32_vector(blob, dim=self._dim)
-                if quantized is None:
-                    invalid_ids.append(event_id)
-                else:
-                    scale, q8_bytes = quantized
-                    valid_rows.append((event_id, scale, q8_bytes))
-
-            if valid_rows:
-                valid_ids = [row[0] for row in valid_rows]
-                for start in range(0, len(valid_ids), _SQL_IN_CHUNK_SIZE):
-                    chunk_ids = valid_ids[start : start + _SQL_IN_CHUNK_SIZE]
-                    ph = ",".join("?" * len(chunk_ids))
-                    # Delete first so re-inserted ids receive a strictly higher seq.
-                    self._db.execute_write(
-                        f"DELETE FROM fv_vec_q8 WHERE kind = ? AND id IN ({ph})",
-                        [kind, *chunk_ids],
-                    )
-                for start in range(0, len(valid_rows), _SQL_INSERT_BATCH_ROWS):
-                    chunk_rows = valid_rows[start : start + _SQL_INSERT_BATCH_ROWS]
-                    values = ", ".join(["(?, ?, ?, ?)"] * len(chunk_rows))
-                    params: list[Any] = []
-                    for event_id, scale, q8_bytes in chunk_rows:
-                        params.extend((kind, event_id, scale, q8_bytes))
-                    self._db.execute_write(
-                        f"INSERT INTO fv_vec_q8 (kind, id, scale, vec) VALUES {values}",
-                        params,
-                    )
-
-            if invalid_ids:
-                self._record_deletes(kind, invalid_ids)
-        except (DatabaseError, InterfaceError, sqlite3.Error):
+            if not self._schema_ready:
+                if not self._cache_tables_exist() or not self._has_src_column():
+                    self._flag_reconcile(kind)
+                    return
+                self._schema_ready = True
+            for start in range(0, len(event_ids), _SQL_IN_CHUNK_SIZE):
+                chunk = event_ids[start : start + _SQL_IN_CHUNK_SIZE]
+                ph = ",".join("?" * len(chunk))
+                rowids = self._db.execute_sql(
+                    f"SELECT id, rowid FROM {table}_rowids WHERE id IN ({ph})", chunk
+                ).fetchall()
+                self._mirror_rows(
+                    kind, [(eid, embeddings[eid], src) for eid, src in rowids]
+                )
+        except _DB_ERRORS:
             logger.exception("Failed to mirror upserts into SQLite numpy vector cache")
+            self._schema_ready = False
+            self._flag_reconcile(kind)
+
+    def _mirror_rows(
+        self,
+        kind: VectorKind,
+        rows: list[tuple[str, bytes, int]],
+        generation: int | None = None,
+    ) -> None:
+        """Cache (id, float32 bytes, vec0 rowid) rows that are still current.
+
+        Replacing in a single statement gives each row a new, higher seq and
+        never leaves a gap. Rows vec0 has since deleted or replaced are skipped.
+
+        Args:
+            kind: Which embedding table the rows come from
+            rows: The vectors to quantize and store
+            generation: Skip everything if the generation is no longer this,
+                needed when the tables may have been recreated since the rows
+                were read, because rowids then start over
+        """
+        table, _ = vector_table(kind)
+        valid, scales, q8 = quantize_float32_batch(
+            [raw for _, raw, _ in rows], dim=self._dim
+        )
+        for start in range(0, len(rows), _SQL_INSERT_BATCH_ROWS):
+            chunk = rows[start : start + _SQL_INSERT_BATCH_ROWS]
+            values = ", ".join(["(?, ?, ?, ?)"] * len(chunk))
+            params: list[Any] = []
+            for i, (event_id, _, src) in enumerate(chunk, start):
+                # an empty vec marks an unsearchable vector, such as all zeros
+                vec = q8[i].tobytes() if valid[i] else b""
+                params.extend((event_id, float(scales[i]), vec, src))
+            sql = (
+                f"WITH v(id, scale, vec, src) AS (VALUES {values}) "
+                "INSERT OR REPLACE INTO fv_vec_q8 (kind, id, scale, vec, src) "
+                "SELECT ?, v.id, v.scale, v.vec, v.src FROM v "
+                f"WHERE EXISTS (SELECT 1 FROM {table}_rowids AS r "
+                "WHERE r.id = v.id AND r.rowid = v.src)"
+            )
+            params.append(kind)
+            if generation is not None:
+                sql += (
+                    " AND EXISTS (SELECT 1 FROM fv_vec_meta "
+                    "WHERE kind = ? AND generation = ?)"
+                )
+                params.extend((kind, generation))
+            self._db.execute_write(sql, params)
 
     def on_delete(self, kind: VectorKind, event_ids: list[str]) -> None:
         """Mirror deleted event ids into the quantized cache and delete log."""
         if not event_ids:
             return
 
+        self._retry_flag(kind)
         try:
             if not self._cache_tables_exist():
                 return
             self._record_deletes(kind, event_ids)
-        except (DatabaseError, InterfaceError, sqlite3.Error):
+            self._compact_delete_log(kind)
+        except _DB_ERRORS:
             logger.exception("Failed to mirror deletes into SQLite numpy vector cache")
+            self._flag_reconcile(kind)
 
     def _record_deletes(self, kind: VectorKind, event_ids: list[str]) -> None:
+        """Remove and log ids, except any that were embedded again meanwhile."""
+        table, _ = vector_table(kind)
         for start in range(0, len(event_ids), _SQL_IN_CHUNK_SIZE):
             chunk = event_ids[start : start + _SQL_IN_CHUNK_SIZE]
             ph = ",".join("?" * len(chunk))
             self._db.execute_write(
-                f"DELETE FROM fv_vec_q8 WHERE kind = ? AND id IN ({ph})",
+                f"DELETE FROM fv_vec_q8 WHERE kind = ? AND id IN ({ph}) "
+                f"AND NOT EXISTS (SELECT 1 FROM {table}_rowids AS r "
+                "WHERE r.id = fv_vec_q8.id)",
                 [kind, *chunk],
             )
-            values = ", ".join(["(?, ?)"] * len(chunk))
-            params: list[Any] = []
-            for event_id in chunk:
-                params.extend((kind, event_id))
+            values = ", ".join(["(?)"] * len(chunk))
             self._db.execute_write(
-                f"INSERT INTO fv_vec_deletes (kind, id) VALUES {values}",
-                params,
+                f"WITH v(id) AS (VALUES {values}) "
+                "INSERT INTO fv_vec_deletes (kind, id) SELECT ?, v.id FROM v "
+                "WHERE NOT EXISTS (SELECT 1 FROM fv_vec_q8 AS q "
+                "WHERE q.kind = ? AND q.id = v.id)",
+                [*chunk, kind, kind],
             )
 
+    def _compact_delete_log(self, kind: VectorKind) -> None:
         count_row = self._db.execute_sql(
             "SELECT COUNT(*) FROM fv_vec_deletes WHERE kind = ?", (kind,)
         ).fetchone()
         if count_row and int(count_row[0]) > _DELETE_LOG_COMPACT_THRESHOLD:
-            self._db.execute_write("DELETE FROM fv_vec_deletes WHERE kind = ?", (kind,))
+            # Bump first so no reader can miss the purged deletes
             self._db.execute_write(
                 "UPDATE fv_vec_meta SET generation = generation + 1 WHERE kind = ?",
                 (kind,),
             )
+            self._db.execute_write("DELETE FROM fv_vec_deletes WHERE kind = ?", (kind,))
 
     def _read_watermarks(self, kind: VectorKind) -> tuple[int | None, int, int, int]:
         row = self._db.execute_sql(
@@ -486,56 +629,143 @@ class SqliteNumpyVectorIndex:
         max_del_seq = int(row[3]) if row[3] is not None else 0
         return gen, backfilled, max_q8_seq, max_del_seq
 
-    def _backfill_from_vec0_locked(
-        self, kind: VectorKind, table: str, column: str
-    ) -> None:
-        self._ensure_cache_tables()
-        logger.info("Backfilling SQLite numpy vector cache for %s from %s", kind, table)
-        self._db.execute_write("DELETE FROM fv_vec_q8 WHERE kind = ?", (kind,))
-        self._db.execute_write("DELETE FROM fv_vec_deletes WHERE kind = ?", (kind,))
+    def _read_vectors_point(
+        self, table: str, column: str, event_ids: list[str]
+    ) -> dict[str, bytes]:
+        """Fetch a small set of vectors by primary key without a vec0 full scan.
 
-        cursor = self._db.execute_sql(f"SELECT id, {column} FROM {table}")
-        total = 0
-        while True:
-            batch = cursor.fetchmany(_BACKFILL_BATCH_ROWS)
-            if not batch:
-                break
-            batch_ids: list[str] = []
-            batch_blobs: list[bytes] = []
-            for row in batch:
-                if row[1] is None:
+        sqlite-vec executes WHERE id IN (...) as a full virtual table scan,
+        whereas single-id equality uses the primary key lookup index.
+        """
+        result: dict[str, bytes] = {}
+        for eid in event_ids:
+            row = self._db.execute_sql(
+                f"SELECT {column} FROM {table} WHERE id = ?", (eid,)
+            ).fetchone()
+            if row and row[0] is not None:
+                result[eid] = bytes(row[0])
+        return result
+
+    def _sample_matches(
+        self, kind: VectorKind, table: str, column: str, event_ids: list[str]
+    ) -> bool:
+        """Spot check that cached vectors still equal the vec0 vectors.
+
+        Rowids start over when the tables are recreated, so after a reindex
+        this cache did not see they can match even though every vector changed.
+        """
+        if not event_ids:
+            return True
+        step = max(1, len(event_ids) // _RECONCILE_SAMPLE_ROWS)
+        sample = event_ids[::step][:_RECONCILE_SAMPLE_ROWS]
+        raw_by_id = self._read_vectors_point(table, column, sample)
+        ph = ",".join("?" * len(sample))
+        rows = self._db.execute_sql(
+            f"SELECT id, scale, vec FROM fv_vec_q8 WHERE kind = ? AND id IN ({ph})",
+            [kind, *sample],
+        ).fetchall()
+        for event_id, scale, vec in rows:
+            raw = raw_by_id.get(str(event_id))
+            if raw is None:
+                continue
+            quantized = quantize_float32_vector(raw, dim=self._dim)
+            if quantized is None or len(vec) != self._dim:
+                if quantized is None and len(vec) == 0:
                     continue
-                batch_ids.append(str(row[0]))
-                batch_blobs.append(bytes(row[1]))
-            valid, scales, q8 = quantize_float32_batch(batch_blobs, dim=self._dim)
-            valid_indices = np.flatnonzero(valid)
-            for start in range(0, len(valid_indices), _SQL_INSERT_BATCH_ROWS):
-                sub = valid_indices[start : start + _SQL_INSERT_BATCH_ROWS]
-                values = ", ".join(["(?, ?, ?, ?)"] * len(sub))
-                params: list[Any] = []
-                for idx in sub:
-                    i = int(idx)
-                    params.extend(
-                        (kind, batch_ids[i], float(scales[i]), q8[i].tobytes())
-                    )
-                self._db.execute_write(
-                    f"INSERT INTO fv_vec_q8 (kind, id, scale, vec) VALUES {values}",
-                    params,
-                )
-                total += len(sub)
+                return False
+            expected = np.frombuffer(quantized[1], dtype=np.int8).astype(np.float32)
+            cached = np.frombuffer(vec, dtype=np.int8).astype(np.float32)
+            score = float(expected @ cached) * quantized[0] * float(scale)
+            if not score >= _RECONCILE_MIN_SCORE:
+                return False
+        return True
 
+    def _reconcile_locked(self, kind: VectorKind, table: str, column: str) -> None:
+        """Bring the cache in line with vec0, rewriting only rows that differ."""
+        self._ensure_cache_tables()
         self._db.execute_write(
-            "INSERT INTO fv_vec_meta (kind, generation, backfilled, dim) "
-            "VALUES (?, 1, 1, ?) "
-            "ON CONFLICT(kind) DO UPDATE SET "
-            "generation = generation + 1, backfilled = 1, dim = excluded.dim",
+            "INSERT OR IGNORE INTO fv_vec_meta (kind, generation, backfilled, dim) "
+            "VALUES (?, 1, 0, ?)",
             (kind, self._dim),
         )
-        logger.info(
-            "Finished backfilling SQLite numpy vector cache for %s (%d vectors)",
-            kind,
-            total,
+        generation = self._read_watermarks(kind)[0]
+        if generation is None:
+            return
+
+        current = dict(
+            self._db.execute_sql(f"SELECT id, rowid FROM {table}_rowids").fetchall()
         )
+        cached = dict(
+            self._db.execute_sql(
+                "SELECT id, src FROM fv_vec_q8 WHERE kind = ?", (kind,)
+            ).fetchall()
+        )
+
+        matching = [eid for eid, src in current.items() if cached.get(eid) == src]
+        if self._sample_matches(kind, table, column, matching):
+            outdated = [eid for eid, src in current.items() if cached.get(eid) != src]
+        else:
+            outdated = list(current)
+
+        stale = [eid for eid in cached if eid not in current]
+        if stale or outdated:
+            logger.info(
+                "Reconciling SQLite numpy vector cache for %s "
+                "(%d vectors to add, %d to remove)",
+                kind,
+                len(outdated),
+                len(stale),
+            )
+
+        self._record_deletes(kind, stale)
+        if len(outdated) <= _POINT_LOOKUP_RECONCILE_LIMIT:
+            if outdated:
+                if self._stop_event.is_set():
+                    return
+                vectors = self._read_vectors_point(table, column, outdated)
+                self._mirror_rows(
+                    kind,
+                    [
+                        (eid, vectors[eid], current[eid])
+                        for eid in outdated
+                        if eid in vectors
+                    ],
+                    generation,
+                )
+        else:
+            # Stream vec0 once instead of running repeated WHERE id IN full scans.
+            outdated_map = {eid: current[eid] for eid in outdated}
+            seen: set[str] = set()
+            cursor = self._db.execute_sql(f"SELECT id, {column} FROM {table}")
+            while True:
+                if self._stop_event.is_set():
+                    return
+                batch = cursor.fetchmany(_BACKFILL_BATCH_ROWS)
+                if not batch:
+                    break
+                batch_rows: list[tuple[str, bytes, int]] = []
+                for row in batch:
+                    eid = str(row[0])
+                    src = outdated_map.get(eid)
+                    if src is None or row[1] is None:
+                        continue
+                    seen.add(eid)
+                    batch_rows.append((eid, bytes(row[1]), src))
+                if batch_rows:
+                    self._mirror_rows(kind, batch_rows, generation)
+                if len(seen) == len(outdated_map):
+                    break
+
+        if self._stop_event.is_set():
+            return
+
+        # Stays flagged if anything asked for another reconcile meanwhile
+        self._db.execute_write(
+            "UPDATE fv_vec_meta SET backfilled = 1, dim = ? "
+            "WHERE kind = ? AND generation = ?",
+            (self._dim, kind, generation),
+        )
+        self._compact_delete_log(kind)
 
     def _full_load_locked(
         self,
@@ -545,6 +775,8 @@ class SqliteNumpyVectorIndex:
         max_q8_seq: int,
         max_del_seq: int,
     ) -> None:
+        # Release the previous matrix before allocating the replacement to avoid 2x RAM.
+        state.clear()
         count_row = self._db.execute_sql(
             "SELECT COUNT(*) FROM fv_vec_q8 WHERE kind = ?", (kind,)
         ).fetchone()
@@ -609,6 +841,21 @@ class SqliteNumpyVectorIndex:
         state.mat = new_mat
         state.scales = new_scales
 
+    def _remove_locked(self, state: _KindState, event_id: str) -> None:
+        assert state.mat is not None and state.scales is not None
+        pos = state.id_to_pos.pop(event_id, None)
+        if pos is None:
+            return
+        last_pos = state.count - 1
+        if pos != last_pos:
+            moved_id = state.ids[last_pos]
+            state.mat[pos] = state.mat[last_pos]
+            state.scales[pos] = state.scales[last_pos]
+            state.ids[pos] = moved_id
+            state.id_to_pos[moved_id] = pos
+        state.ids.pop()
+        state.count -= 1
+
     def _apply_deltas_locked(
         self,
         kind: VectorKind,
@@ -620,70 +867,77 @@ class SqliteNumpyVectorIndex:
 
         # Apply deletes before upserts so delete followed by re-insert keeps the new vector.
         if max_del_seq > state.last_del_seq:
-            del_rows = self._db.execute_sql(
+            del_cursor = self._db.execute_sql(
                 "SELECT seq, id FROM fv_vec_deletes "
                 "WHERE kind = ? AND seq > ? AND seq <= ? ORDER BY seq ASC",
                 (kind, state.last_del_seq, max_del_seq),
-            ).fetchall()
-            for _, event_id in del_rows:
-                eid = str(event_id)
-                pos = state.id_to_pos.pop(eid, None)
-                if pos is None:
-                    continue
-                last_pos = state.count - 1
-                if pos != last_pos:
-                    moved_id = state.ids[last_pos]
-                    state.mat[pos] = state.mat[last_pos]
-                    state.scales[pos] = state.scales[last_pos]
-                    state.ids[pos] = moved_id
-                    state.id_to_pos[moved_id] = pos
-                state.ids.pop()
-                state.count -= 1
+            )
+            while True:
+                del_rows = del_cursor.fetchmany(_LOAD_BATCH_ROWS)
+                if not del_rows:
+                    break
+                for _, event_id in del_rows:
+                    self._remove_locked(state, str(event_id))
             state.last_del_seq = max_del_seq
 
         if max_q8_seq > state.last_q8_seq:
-            upsert_rows = self._db.execute_sql(
+            upsert_cursor = self._db.execute_sql(
                 "SELECT seq, id, scale, vec FROM fv_vec_q8 "
                 "WHERE kind = ? AND seq > ? AND seq <= ? ORDER BY seq ASC",
                 (kind, state.last_q8_seq, max_q8_seq),
-            ).fetchall()
-            for _, event_id, scale, blob in upsert_rows:
-                if blob is None or len(blob) != self._dim:
-                    continue
-                eid = str(event_id)
-                vec = np.frombuffer(blob, dtype=np.int8)
-                existing_pos = state.id_to_pos.get(eid)
-                if existing_pos is not None:
-                    state.mat[existing_pos] = vec
-                    state.scales[existing_pos] = float(scale)
-                else:
-                    self._grow_capacity_locked(state, state.count + 1)
-                    pos = state.count
-                    state.mat[pos] = vec
-                    state.scales[pos] = float(scale)
-                    state.ids.append(eid)
-                    state.id_to_pos[eid] = pos
-                    state.count += 1
+            )
+            while True:
+                upsert_rows = upsert_cursor.fetchmany(_LOAD_BATCH_ROWS)
+                if not upsert_rows:
+                    break
+                for _, event_id, scale, blob in upsert_rows:
+                    eid = str(event_id)
+                    if blob is None or len(blob) != self._dim:
+                        self._remove_locked(state, eid)
+                        continue
+                    vec = np.frombuffer(blob, dtype=np.int8)
+                    existing_pos = state.id_to_pos.get(eid)
+                    if existing_pos is not None:
+                        state.mat[existing_pos] = vec
+                        state.scales[existing_pos] = float(scale)
+                    else:
+                        self._grow_capacity_locked(state, state.count + 1)
+                        pos = state.count
+                        state.mat[pos] = vec
+                        state.scales[pos] = float(scale)
+                        state.ids.append(eid)
+                        state.id_to_pos[eid] = pos
+                        state.count += 1
             state.last_q8_seq = max_q8_seq
 
     def _ensure_synced_locked(
         self, kind: VectorKind, table: str, column: str, state: _KindState
-    ) -> None:
+    ) -> bool:
+        """Sync the loaded matrix, or return False if the cache is not usable."""
+        # the write queue may be stopped already, and waiting on it would hang
+        if self._stop_event.is_set():
+            return False
+
+        if not self._retry_flag(kind):
+            return False
+
         try:
             gen, backfilled, max_q8_seq, max_del_seq = self._read_watermarks(kind)
-        except (DatabaseError, InterfaceError, sqlite3.Error):
+        except _DB_ERRORS:
             gen, backfilled, max_q8_seq, max_del_seq = None, 0, 0, 0
 
         if gen is None or backfilled == 0:
-            self._backfill_from_vec0_locked(kind, table, column)
+            self._reconcile_locked(kind, table, column)
             gen, backfilled, max_q8_seq, max_del_seq = self._read_watermarks(kind)
-            if gen is None:
-                raise RuntimeError(f"Missing fv_vec_meta row for {kind}")
+            if gen is None or backfilled == 0:
+                logger.debug("Vector cache for %s changed while reconciling", kind)
+                return False
 
         if not state.loaded or state.generation != gen:
             self._full_load_locked(kind, state, gen, max_q8_seq, max_del_seq)
         elif max_del_seq > state.last_del_seq or max_q8_seq > state.last_q8_seq:
             self._apply_deltas_locked(kind, state, max_q8_seq, max_del_seq)
+        return True
 
     def _top_k_from_scores(
         self, ids: list[str], scores: np.ndarray, k: int
@@ -747,7 +1001,7 @@ class SqliteNumpyVectorIndex:
                     matched_ids.append(str(row[0]))
                     matched_scales.append(scale)
                     matched_vecs.append(raw_blob)
-        except (DatabaseError, InterfaceError, sqlite3.Error):
+        except _DB_ERRORS:
             return None
 
         if not matched_ids:
@@ -792,6 +1046,7 @@ class SqliteNumpyVectorIndex:
             # Avoid cold-loading the full matrix for small filtered lookups.
             if (
                 not self.is_loaded(kind)
+                and kind not in self._unflagged
                 and len(unique_ids) <= _SMALL_FILTER_DIRECT_LIMIT
             ):
                 direct = self._direct_search_q8(kind, unique_ids, q_unit, k)
@@ -801,7 +1056,8 @@ class SqliteNumpyVectorIndex:
         state = self._states[kind]
         try:
             with state.lock:
-                self._ensure_synced_locked(kind, table, column, state)
+                if not self._ensure_synced_locked(kind, table, column, state):
+                    return None
                 state.last_used = time.monotonic()
                 if state.count == 0 or state.mat is None or state.scales is None:
                     return []
@@ -832,7 +1088,9 @@ class SqliteNumpyVectorIndex:
                     ) * state.scales[sub_idx]
                 matched_ids = [state.ids[int(p)] for p in pos_arr]
                 return self._top_k_from_scores(matched_ids, scores, k)
-        except (DatabaseError, InterfaceError, sqlite3.Error, RuntimeError):
+        except _SEARCH_ERRORS:
+            with state.lock:
+                state.clear()
             logger.exception(
                 "SQLite numpy vector search failed for %s, falling back to vec0",
                 kind,
