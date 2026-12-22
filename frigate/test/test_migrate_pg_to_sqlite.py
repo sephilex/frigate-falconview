@@ -400,6 +400,22 @@ class TestExport(ExportTestCase):
         self.assertEqual(env["SQLITE_TMPDIR"], tmp)
         self.assertNotIn("FRIGATE_DB_URL", env)
 
+    def test_migrations_do_not_see_the_source_url(self) -> None:
+        seen: list[bool] = []
+        real_run = export_tool.Router.run
+
+        def run(router: Any, *args: Any, **kwargs: Any) -> Any:
+            seen.append("FRIGATE_DB_URL" in os.environ)
+            return real_run(router, *args, **kwargs)
+
+        with (
+            mock.patch.dict(os.environ, {"FRIGATE_DB_URL": SOURCE_URL}),
+            mock.patch.object(export_tool.Router, "run", run),
+        ):
+            self._export()
+            self.assertEqual(os.environ["FRIGATE_DB_URL"], SOURCE_URL)
+        self.assertEqual(seen, [False])
+
     def test_tmpdir_defaults(self) -> None:
         with mock.patch.dict(os.environ, {"SQLITE_TMPDIR": ""}):
             self.assertEqual(export_tool._resolve_tmpdir(None, self.target), self.dir)
@@ -580,11 +596,61 @@ class TestExportFailures(ExportTestCase):
 
             with (
                 mock.patch.object(export_tool, "_build_database", build),
-                self.assertRaises(MigrationError),
+                self.assertRaisesRegex(MigrationError, "stop Frigate"),
             ):
                 self._export(force=True)
         self.assertEqual(os.stat(self.target).st_ino, inode)
         self.assertFalse(os.path.exists(f"{self.target}.tmp"))
+
+    def _export_with_late_target(self, **kwargs: Any) -> Any:
+        """Let a killed process leave a target right before the switch."""
+        real_link = os.link
+
+        def link(src: str, dst: str) -> None:
+            if not os.path.exists(dst):
+                self._old_database()
+            real_link(src, dst)
+
+        with mock.patch.object(export_tool.os, "link", link):
+            return self._export(**kwargs)
+
+    def test_target_created_during_the_switch_is_kept(self) -> None:
+        with self.assertRaisesRegex(MigrationError, "created by another process"):
+            self._export_with_late_target()
+        self.assertEqual(
+            self._files(), ["frigate.db", "frigate.db-shm", "frigate.db-wal"]
+        )
+        self.assertEqual(self._query("SELECT COUNT(*) FROM old"), [(3,)])
+
+    def test_force_replaces_a_target_created_during_the_switch(self) -> None:
+        self._export_with_late_target(force=True)
+        self.assertEqual(self._files(), ["frigate.db"])
+        self.assertTrue(self._query("SELECT id FROM event"))
+        self.assertEqual(
+            self._query("SELECT name FROM sqlite_master WHERE name = 'old'"), []
+        )
+
+    def test_failure_to_place_a_new_target_leaves_nothing(self) -> None:
+        with mock.patch.object(
+            export_tool.os, "link", side_effect=PermissionError("simulated")
+        ):
+            self._assert_fails(PermissionError)
+
+    def test_descriptor_closed_during_the_scan_hides_nothing(self) -> None:
+        def listdir(path: str) -> list[str]:
+            return ["99999999"] if path == "/proc" else ["3", "4"]
+
+        def readlink(path: str) -> str:
+            if path.endswith("/3"):
+                raise FileNotFoundError(path)
+            return self.target
+
+        with (
+            mock.patch.object(export_tool.os, "listdir", listdir),
+            mock.patch.object(export_tool.os, "readlink", readlink),
+        ):
+            pids = export_tool._processes_using(self.target)
+        self.assertEqual(pids, [99999999])
 
     @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "needs /proc")
     def test_idle_rollback_journal_connection_is_found(self) -> None:
@@ -673,6 +739,19 @@ class TestVectorExport(ExportTestCase):
         )[0]
         self.assertEqual((scale, vec), (0.0, b""))
         self.assertIsNotNone(src)
+
+    def test_vectors_without_a_usable_norm(self) -> None:
+        # their squares leave the float32 range in either direction
+        for name, value in (("tiny", 1e-30), ("huge", 1e30)):
+            vector = np.zeros(DIM, dtype="<f4")
+            vector[0] = value
+            self.source.vectors["vec_thumbnails"][name] = vector.tobytes()
+        report = self._export(skip_vectors=False, sample_size=30)
+        self.assertTrue(report.verified_ok, report.verifications)
+        self.assertEqual(
+            self._query("SELECT id FROM fv_vec_q8 WHERE scale = 0 ORDER BY id"),
+            [("huge",), ("tiny",), ("zero",)],
+        )
 
     def test_first_search_does_not_quantize_again(self) -> None:
         self._export(skip_vectors=False)

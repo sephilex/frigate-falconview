@@ -1314,8 +1314,13 @@ def _verify_vector_table(
                 continue
             with pg_conn.cursor() as cur:
                 cur.execute(
-                    f'SELECT "{column}" <=> %s::vector FROM "{table}" WHERE "id" = %s',
-                    (vec_literal, sanitize_text(event_id, nullable=False)),
+                    f'SELECT "{column}" <=> %s::vector, "{column}" = %s::vector '
+                    f'FROM "{table}" WHERE "id" = %s',
+                    (
+                        vec_literal,
+                        vec_literal,
+                        sanitize_text(event_id, nullable=False),
+                    ),
                 )
                 res = cur.fetchone()
             if res is None:
@@ -1323,6 +1328,10 @@ def _verify_vector_table(
                 continue
             distance = None if res[0] is None else float(res[0])
             if distance is None or not math.isfinite(distance):
+                # undefined for a vector without a usable norm, such as an all
+                # zero one, which is fine as long as it was copied exactly
+                if res[1]:
+                    continue
                 mismatches.append(
                     f"{table}[{id_text}]: invalid cosine distance {res[0]!r}"
                 )
