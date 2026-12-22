@@ -693,6 +693,19 @@ class TestExportFailures(ExportTestCase):
                 self.assertEqual(self._files(), ["frigate.db-wal"])
                 os.remove(wal)
 
+    def test_sidecar_that_vanishes_during_the_check(self) -> None:
+        wal = self.target + "-wal"
+        with (
+            mock.patch.object(export_tool, "_sidecars", return_value=[wal]),
+            mock.patch.object(export_tool.os, "remove") as remove,
+        ):
+            # never seen before, another process is working on the target
+            with self.assertRaisesRegex(MigrationError, "during the export"):
+                export_tool._remove_orphans(self.target, {})
+            # a known orphan that somebody else deleted
+            export_tool._remove_orphans(self.target, {wal: (1, 2, 3, 4)})
+        remove.assert_not_called()
+
     def test_force_removes_orphaned_sidecars(self) -> None:
         for suffix in ("-wal", "-shm", "-journal"):
             with open(self.target + suffix, "wb") as f:
