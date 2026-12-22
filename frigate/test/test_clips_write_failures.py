@@ -1,0 +1,387 @@
+"""Tests that a failing clips volume never stops detection or recording.
+
+Regression coverage for a clips disk that dropped off the bus. Every write below
+the clips directory returned EIO, which ended the review and tracked object
+threads and left the cameras without recordings.
+"""
+
+import builtins
+import errno
+import os
+import queue
+import tempfile
+import threading
+import unittest
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import numpy as np
+
+from frigate.comms.detections_updater import DetectionTypeEnum
+from frigate.config import FrigateConfig
+from frigate.const import CLIPS_DIR, UPSERT_REVIEW_SEGMENT
+from frigate.events.types import EventStateEnum
+from frigate.output.output import move_preview_frames
+from frigate.output.preview import FFMpegConverter, PreviewRecorder
+from frigate.record.record import RecordProcess
+from frigate.review.maintainer import ReviewSegmentMaintainer
+from frigate.review.review import ReviewProcess
+from frigate.track.object_processing import TrackedObjectProcessor
+from frigate.util.file import MediaErrorLog, write_media_file
+
+CAMERA = "front_door"
+WIDTH = 320
+HEIGHT = 240
+
+CONFIG = f"""
+mqtt:
+  enabled: False
+cameras:
+  {CAMERA}:
+    ffmpeg:
+      inputs:
+        - path: rtsp://camera.example/video
+          roles:
+            - detect
+            - record
+    detect:
+      width: {WIDTH}
+      height: {HEIGHT}
+      fps: 5
+    record:
+      enabled: True
+    snapshots:
+      enabled: True
+"""
+
+
+class FailingClipsTestCase(unittest.TestCase):
+    """Make every filesystem call below the clips directory raise EIO."""
+
+    def allow_directories(self) -> None:
+        """Let directories succeed, so that writing the files themselves fails."""
+        patcher = patch("frigate.util.file.os.makedirs")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assert_attempted(self, *names: str) -> None:
+        for name in names:
+            self.assertTrue(any(name in path for path in self.failed_calls), name)
+
+    def setUp(self) -> None:
+        self.failed_calls: list[str] = []
+
+        for target, name in (
+            (builtins, "open"),
+            (os, "mkdir"),
+            (os, "stat"),
+            (os, "unlink"),
+        ):
+            patcher = patch.object(target, name, self._failing(getattr(target, name)))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        # OpenCV reports a failed write through its return value
+        patcher = patch("cv2.imwrite", return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.config = FrigateConfig.parse_yaml(CONFIG)
+
+    def _failing(self, original: Any) -> Any:
+        def wrapper(path: Any, *args: Any, **kwargs: Any) -> Any:
+            if isinstance(path, (str, os.PathLike)) and os.fspath(path).startswith(
+                CLIPS_DIR
+            ):
+                self.failed_calls.append(os.fspath(path))
+                raise OSError(errno.EIO, os.strerror(errno.EIO), os.fspath(path))
+            return original(path, *args, **kwargs)
+
+        return wrapper
+
+
+def yuv_frame() -> np.ndarray:
+    return np.full((HEIGHT * 3 // 2, WIDTH), 128, np.uint8)
+
+
+def detection(frame_time: float) -> dict[str, Any]:
+    return {
+        "id": "1000.0-abcdef",
+        "label": "person",
+        "sub_label": None,
+        "score": 0.9,
+        "score_history": [0.9, 0.9, 0.9],
+        "box": (100, 60, 160, 180),
+        "area": 7200,
+        "ratio": 0.5,
+        "region": (0, 0, 240, 240),
+        "centroid": (130, 120),
+        "frame_time": frame_time,
+        "start_time": 1000.0,
+        "motionless_count": 0,
+        "position_changes": 2,
+        "attributes": [],
+        "false_positive": False,
+        "pending_loitering": False,
+        "current_zones": [],
+    }
+
+
+class TestReviewMaintainer(FailingClipsTestCase):
+    def _run(self, frames: list[tuple[float, list[dict[str, Any]]]]) -> MagicMock:
+        """Run the maintainer loop over the frames and return its requestor."""
+        stop_event = threading.Event()
+        pending = [
+            (
+                DetectionTypeEnum.video.value,
+                (CAMERA, "frame", frame_time, objects, [], []),
+            )
+            for frame_time, objects in frames
+        ]
+
+        def next_detection(timeout: float) -> Any:
+            if pending:
+                return pending.pop(0)
+            stop_event.set()
+            return None
+
+        module = "frigate.review.maintainer"
+        with (
+            patch(f"{module}.InterProcessRequestor"),
+            patch(f"{module}.CameraConfigUpdateSubscriber") as config_subscriber,
+            patch(f"{module}.DetectionSubscriber") as detections,
+            patch(f"{module}.ReviewDataPublisher"),
+            patch(f"{module}.LoggerConfigSubscriber"),
+            patch(f"{module}.SharedMemoryFrameManager") as frame_manager,
+        ):
+            config_subscriber.return_value.check_for_updates.return_value = {}
+            detections.return_value.check_for_update.side_effect = next_detection
+            frame_manager.return_value.get.return_value = yuv_frame()
+
+            maintainer = ReviewSegmentMaintainer(self.config, stop_event)
+            maintainer.run()
+
+        self.assertEqual(pending, [])
+        return maintainer.requestor
+
+    def test_segments_are_published_without_directory(self) -> None:
+        self._check_segments()
+
+    def test_segments_are_published_without_thumbnails(self) -> None:
+        self.allow_directories()
+        self._check_segments()
+        self.assert_attempted("review/thumb-")
+
+    def _check_segments(self) -> None:
+        requestor = self._run(
+            [
+                (1000.0, [detection(1000.0)]),
+                # a second active object rewrites the thumbnail
+                (1001.0, [detection(1001.0), detection(1001.0) | {"id": "other"}]),
+                (2000.0, []),
+            ]
+        )
+
+        segments = [
+            call.args[1]
+            for call in requestor.send_data.call_args_list
+            if call.args[0] == UPSERT_REVIEW_SEGMENT
+        ]
+        self.assertEqual(len(segments), 3)
+        self.assertIsNone(segments[0]["end_time"])
+        self.assertIsNotNone(segments[-1]["end_time"])
+        self.assertTrue(self.failed_calls)
+
+
+class TestTrackedObjectProcessor(FailingClipsTestCase):
+    def _create_processor(self) -> TrackedObjectProcessor:
+        module = "frigate.track.object_processing"
+        with (
+            patch(f"{module}.CameraConfigUpdateSubscriber") as config_subscriber,
+            patch(f"{module}.InterProcessRequestor"),
+            patch(f"{module}.DetectionPublisher"),
+            patch(f"{module}.EventUpdatePublisher"),
+            patch(f"{module}.EventEndSubscriber") as event_end,
+            patch(f"{module}.EventMetadataSubscriber") as metadata,
+            patch(f"{module}.ConfigSubscriber") as ui_config,
+            patch(f"{module}.SharedMemoryFrameManager") as frame_manager,
+        ):
+            config_subscriber.return_value.check_for_updates.return_value = {}
+            event_end.return_value.check_for_update.return_value = None
+            metadata.return_value.check_for_update.return_value = None
+            ui_config.return_value.check_for_update.return_value = (None, None)
+            frame_manager.return_value.get.return_value = yuv_frame()
+
+            return TrackedObjectProcessor(
+                self.config, MagicMock(), MagicMock(), MagicMock(), threading.Event()
+            )
+
+    def test_loop_continues_without_directories(self) -> None:
+        self._check_ended_object()
+
+    def test_loop_continues_without_files(self) -> None:
+        self.allow_directories()
+        self._check_ended_object()
+        self.assert_attempted("thumbs", "-clean.webp")
+
+    def _check_ended_object(self) -> None:
+        processor = self._create_processor()
+        frames = [(t, {"1000.0-abcdef": detection(t)}) for t in (1000.0, 1000.2)]
+        # the object ends on the first empty frame, the second one has to follow
+        frames += [(1000.4, {}), (1000.6, {})]
+
+        def next_frame(block: bool, timeout: float) -> Any:
+            if frames:
+                frame_time, objects = frames.pop(0)
+                return (CAMERA, f"frame{frame_time}", frame_time, objects, [], [])
+            processor.stop_event.set()
+            raise queue.Empty
+
+        processor.tracked_objects_queue.get.side_effect = next_frame
+        processor.run()
+
+        self.assertEqual(processor.detection_publisher.publish.call_count, 4)
+        states = [
+            call.args[0][1] for call in processor.event_sender.publish.call_args_list
+        ]
+        self.assertEqual(states.count(EventStateEnum.end), 1)
+        self.assertTrue(self.failed_calls)
+
+    def test_manual_event_is_still_created(self) -> None:
+        self.allow_directories()
+        processor = self._create_processor()
+        processor.camera_states[CAMERA]._current_frame = yuv_frame()
+
+        processor.create_manual_event(
+            (1000.0, CAMERA, "bell", "id", True, 0, None, 30, "api", {}, None)
+        )
+
+        self.assertEqual(processor.event_sender.publish.call_count, 1)
+        self.assertEqual(processor.detection_publisher.publish.call_count, 1)
+        self.assert_attempted("thumbs", "-clean.webp")
+
+    def test_shutdown_finishes(self) -> None:
+        processor = self._create_processor()
+        camera_state = processor.camera_states[CAMERA]
+        camera_state.update("frame", 1000.0, {"a": detection(1000.0)}, [], [])
+
+        self.allow_directories()
+        camera_state.shutdown()
+
+        self.assert_attempted("thumbs")
+
+
+class TestPreviews(FailingClipsTestCase):
+    def test_recorder_starts(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as cache_dir,
+            patch("frigate.output.preview.InterProcessRequestor"),
+            patch("frigate.output.preview.CACHE_DIR", cache_dir),
+            patch(
+                "frigate.output.preview.PREVIEW_CACHE_DIR",
+                os.path.join(cache_dir, "preview_frames"),
+            ),
+        ):
+            recorder = PreviewRecorder(self.config.cameras[CAMERA])
+
+        self.assertEqual(recorder.camera_name, CAMERA)
+
+    def test_converter_still_clears_cached_frames(self) -> None:
+        requestor = MagicMock()
+        converter = FFMpegConverter(
+            self.config.cameras[CAMERA], [1.0, 2.0, 3.0], requestor
+        )
+
+        with (
+            patch("frigate.output.preview.sp.run") as run,
+            patch("frigate.output.preview.Path.unlink") as unlink,
+        ):
+            converter.run()
+
+        run.assert_not_called()
+        requestor.send_data.assert_not_called()
+        self.assertEqual(unlink.call_count, 2)
+
+    def test_restart_cache_move_failure_is_ignored(self) -> None:
+        error = OSError(errno.EIO, os.strerror(errno.EIO))
+        with (
+            patch("frigate.output.output.os.path.exists", return_value=True),
+            patch("frigate.output.output.shutil.move", side_effect=error),
+        ):
+            move_preview_frames("cache")
+            move_preview_frames("clips")
+
+
+class TestMediaFiles(unittest.TestCase):
+    def test_write_creates_missing_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "thumbs", CAMERA, "id.webp")
+
+            self.assertTrue(write_media_file(path, b"data"))
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), b"data")
+
+    def test_same_error_is_logged_once_per_interval(self) -> None:
+        error_log = MediaErrorLog(interval=60)
+        io_error = OSError(errno.EIO, os.strerror(errno.EIO))
+        full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+        with (
+            patch("frigate.util.file.time.monotonic") as monotonic,
+            self.assertLogs("frigate.util.file", "ERROR") as logs,
+        ):
+            monotonic.return_value = 5.0
+            for _ in range(3):
+                error_log.log("a.webp", io_error)
+            error_log.log("b.webp", full)
+            self.assertEqual(len(logs.records), 2)
+
+            monotonic.return_value = 65.0
+            error_log.log("c.webp", io_error)
+
+        self.assertEqual(len(logs.records), 3)
+        self.assertIn("(2 similar errors not logged)", logs.output[-1])
+
+
+class TestMaintainerThreadDeath(unittest.TestCase):
+    """A dead maintainer thread has to end its process with a failure.
+
+    The watchdog restarts a process only for a non-zero exit code.
+    """
+
+    def _run_process(self, process_type: Any, maintainer: str, stopping: bool) -> None:
+        stop_event = threading.Event()
+        if stopping:
+            stop_event.set()
+
+        process = process_type(FrigateConfig.parse_yaml(CONFIG), stop_event)
+        thread = threading.Thread(target=lambda: None)
+
+        with (
+            patch.object(process, "pre_run_setup"),
+            patch(maintainer, return_value=thread),
+            patch("frigate.record.record.create_database"),
+        ):
+            process.run()
+
+    def test_unexpected_exit_is_a_failure(self) -> None:
+        for process_type, maintainer in (
+            (ReviewProcess, "frigate.review.review.ReviewSegmentMaintainer"),
+            (RecordProcess, "frigate.record.record.RecordingMaintainer"),
+        ):
+            with self.subTest(process=process_type.__name__):
+                with self.assertRaises(SystemExit) as context:
+                    self._run_process(process_type, maintainer, stopping=False)
+                self.assertEqual(context.exception.code, 1)
+
+    def test_requested_shutdown_is_clean(self) -> None:
+        for process_type, maintainer in (
+            (ReviewProcess, "frigate.review.review.ReviewSegmentMaintainer"),
+            (RecordProcess, "frigate.record.record.RecordingMaintainer"),
+        ):
+            with self.subTest(process=process_type.__name__):
+                self._run_process(process_type, maintainer, stopping=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

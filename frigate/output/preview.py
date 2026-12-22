@@ -22,6 +22,7 @@ from frigate.ffmpeg_presets import (
     parse_preset_hardware_acceleration_encode,
 )
 from frigate.models import Previews
+from frigate.util.file import ensure_media_dir
 from frigate.util.image import copy_yuv_to_position, get_blank_yuv_frame, get_yuv_crop
 
 logger = logging.getLogger(__name__)
@@ -159,8 +160,16 @@ class FFMpegConverter(threading.Thread):
                 f"duration {self.frame_times[t_idx + 1] - self.frame_times[t_idx]}"
             )
 
-        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        if ensure_media_dir(os.path.dirname(self.path)):
+            self._create_preview(playlist)
 
+        # unlink files from cache, also when no preview could be saved
+        # don't delete last frame as it will be used as first frame in next segment
+        for t in self.frame_times[0:-1]:
+            Path(get_cache_image_name(self.config.name, t)).unlink(missing_ok=True)  # type: ignore[arg-type]
+
+    def _create_preview(self, playlist: list[str]) -> None:
+        """Encode the cached frames and store the finished preview."""
         try:
             p = sp.run(
                 self.ffmpeg_cmd.split(" "),
@@ -198,11 +207,6 @@ class FFMpegConverter(threading.Thread):
             )
         else:
             logger.error(f"Error saving preview for {self.config.name} :: {p.stderr}")
-
-        # unlink files from cache
-        # don't delete last frame as it will be used as first frame in next segment
-        for t in self.frame_times[0:-1]:
-            Path(get_cache_image_name(self.config.name, t)).unlink(missing_ok=True)  # type: ignore[arg-type]
 
 
 class PreviewRecorder:
@@ -259,9 +263,7 @@ class PreviewRecorder:
         )
 
         Path(PREVIEW_CACHE_DIR).mkdir(exist_ok=True)
-        Path(os.path.join(CLIPS_DIR, f"previews/{config.name}")).mkdir(
-            parents=True, exist_ok=True
-        )
+        ensure_media_dir(os.path.join(CLIPS_DIR, f"previews/{config.name}"))
 
         # check for existing items in cache
         start_ts = (

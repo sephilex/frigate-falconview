@@ -18,6 +18,7 @@ from frigate.config import (
 from frigate.const import CLIPS_DIR, THUMB_DIR
 from frigate.ptz.autotrack import PtzAutoTrackerThread
 from frigate.track.tracked_object import TrackedObject
+from frigate.util.file import write_media_file
 from frigate.util.image import (
     SharedMemoryFrameManager,
     draw_box_with_label,
@@ -656,21 +657,21 @@ class CameraState:
         )
 
         if ret:
-            with open(
-                os.path.join(
-                    CLIPS_DIR,
-                    f"{self.name}-{event_id}-clean.webp",
-                ),
-                "wb",
-            ) as p:
-                p.write(webp.tobytes())
+            write_media_file(
+                os.path.join(CLIPS_DIR, f"{self.name}-{event_id}-clean.webp"),
+                webp.tobytes(),
+            )
 
         # create thumbnail with max height of 175 and save
         width = int(175 * img_frame.shape[1] / img_frame.shape[0])
         thumb = cv2.resize(img_frame, dsize=(width, 175), interpolation=cv2.INTER_AREA)
-        thumb_path = os.path.join(THUMB_DIR, self.name)
-        os.makedirs(thumb_path, exist_ok=True)
-        cv2.imwrite(os.path.join(thumb_path, f"{event_id}.webp"), thumb)
+        ret, webp = cv2.imencode(".webp", thumb)
+
+        if ret:
+            write_media_file(
+                os.path.join(THUMB_DIR, self.name, f"{event_id}.webp"),
+                webp.tobytes(),
+            )
 
     def shutdown(self) -> None:
         for obj in self.tracked_objects.values():
