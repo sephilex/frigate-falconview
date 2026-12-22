@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from functools import reduce
 from io import StringIO
 from pathlib import Path as FilePath
+from types import SimpleNamespace
 from typing import Any
 
 import aiofiles
@@ -49,7 +50,7 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateTopic,
 )
 from frigate.config.env import substitute_frigate_vars
-from frigate.const import REDACTED_CREDENTIAL_SENTINEL
+from frigate.const import REDACTED_CREDENTIAL_SENTINEL, REPLAY_CAMERA_PREFIX
 from frigate.db.url import (
     has_redacted_password,
     redact_database_url,
@@ -84,6 +85,7 @@ from frigate.util.restart_state import RestartStateTracker
 from frigate.util.schema import get_config_schema
 from frigate.util.services import (
     Go2rtcStreamIssue,
+    calculate_camera_recycle_shm_plan,
     find_restricted_go2rtc_exec_changes,
     find_restricted_go2rtc_stream_changes,
     get_nvidia_driver_info,
@@ -1119,6 +1121,29 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
             else:
                 grouped[cam][section] = value
 
+        # Snapshot regular camera config before mutating so detect resize can
+        # be SHM-gated before broadcasting updates. Replay cameras keep their
+        # existing in-memory tuning path unchanged.
+        old_config_snapshot: Any | None = None
+        if body.update_topic and body.update_topic.startswith("config/cameras/"):
+            topic_parts = body.update_topic.split("/")
+            if (
+                len(topic_parts) == 4
+                and topic_parts[3] == "detect"
+                and not topic_parts[2].startswith(REPLAY_CAMERA_PREFIX)
+            ):
+                target_cam = config.cameras.get(topic_parts[2])
+                if target_cam is not None:
+                    cam_copy = (
+                        target_cam.model_copy(deep=True)
+                        if hasattr(target_cam, "model_copy")
+                        else copy.deepcopy(target_cam)
+                    )
+                    old_config_snapshot = SimpleNamespace(
+                        cameras={topic_parts[2]: cam_copy},
+                        birdseye=config.birdseye,
+                    )
+
         # Apply each section update
         for cam_name, sections in grouped.items():
             camera_config = config.cameras.get(cam_name)
@@ -1145,6 +1170,24 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
             settings = getattr(config.cameras.get(camera, None), field, None)
 
             if settings is not None:
+                if field == "detect" and old_config_snapshot is not None:
+                    shm_plan = calculate_camera_recycle_shm_plan(
+                        config, camera, old_config=old_config_snapshot
+                    )
+                    if not shm_plan.get("feasible"):
+                        return JSONResponse(
+                            content={
+                                "success": True,
+                                "message": "Config applied in-memory, restart to apply",
+                                "requires_restart": True,
+                                "restart_reason": str(
+                                    shm_plan.get("reason")
+                                    or "Insufficient /dev/shm for recycle"
+                                ),
+                            },
+                            status_code=200,
+                        )
+
                 request.app.config_publisher.publish_update(
                     CameraConfigUpdateTopic(CameraConfigUpdateEnum[field], camera),
                     settings,
@@ -1196,6 +1239,204 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
         )
 
 
+# Global config paths that require a full Frigate restart and must never be
+# hot-reloaded even if a client passes requires_restart=0.
+_TIER3_RESTART_PATHS: tuple[tuple[str, ...], ...] = (
+    ("semantic_search", "enabled"),
+    ("semantic_search", "model"),
+    ("semantic_search", "model_size"),
+    ("semantic_search", "device"),
+    ("semantic_search", "reindex"),
+    ("face_recognition", "model_size"),
+    ("face_recognition", "device"),
+    ("lpr", "model_size"),
+    ("lpr", "device"),
+    ("detect", "width"),
+    ("detect", "height"),
+    ("detect", "fps"),
+    ("motion", "frame_height"),
+)
+
+_CAMERA_DETECT_RECYCLE_FIELDS: tuple[str, ...] = ("width", "height", "fps")
+_CAMERA_MOTION_RECYCLE_FIELDS: tuple[str, ...] = ("frame_height",)
+
+
+def _get_nested_attr(obj: Any, path: tuple[str, ...]) -> tuple[bool, Any]:
+    """Read a nested attribute chain safely, returning (found, value)."""
+    current = obj
+    for part in path:
+        if current is None or not hasattr(current, part):
+            return False, None
+        current = getattr(current, part)
+    return True, current
+
+
+def _find_tier3_restart_keys(
+    old_config: FrigateConfig | None,
+    new_config: FrigateConfig,
+    update_keys: Any,
+) -> list[str]:
+    """Return dotted Tier-3 paths that were updated and actually changed."""
+    keys_list = list(update_keys)
+    flagged: list[str] = []
+
+    def _add_once(dotted: str) -> None:
+        if dotted not in flagged:
+            flagged.append(dotted)
+
+    for path in _TIER3_RESTART_PATHS:
+        dotted = ".".join(path)
+        section = path[0]
+        touched = any(
+            key == dotted or key.startswith(f"{dotted}.") or key == section
+            for key in keys_list
+        )
+        if not touched:
+            continue
+
+        if old_config is None:
+            _add_once(dotted)
+            continue
+
+        old_found, old_val = _get_nested_attr(old_config, path)
+        new_found, new_val = _get_nested_attr(new_config, path)
+        if not old_found or not new_found or old_val != new_val:
+            _add_once(dotted)
+
+    # Global audio_transcription model/device/config changes require restart.
+    audio_keys = [
+        key
+        for key in keys_list
+        if key == "audio_transcription" or key.startswith("audio_transcription.")
+    ]
+    for key in audio_keys:
+        parts = tuple(key.split("."))
+        if old_config is None:
+            _add_once(key)
+            continue
+        old_found, old_val = _get_nested_attr(old_config, parts)
+        new_found, new_val = _get_nested_attr(new_config, parts)
+        if not old_found or not new_found or old_val != new_val:
+            _add_once(key)
+
+    return flagged
+
+
+def _tier3_blocks_topic(tier3_keys: list[str], topic: str | None) -> bool:
+    """Return True if any Tier-3 guarded change blocks publishing topic."""
+    if not topic:
+        return False
+    prefix_map = {
+        "config/semantic_search": "semantic_search.",
+        "config/face_recognition": "face_recognition.",
+        "config/lpr": "lpr.",
+        "config/audio_transcription": "audio_transcription",
+        "config/detect": "detect.",
+        "config/motion": "motion.",
+        "config/cameras/*/detect": "detect.",
+        "config/cameras/*/motion": "motion.",
+    }
+    guard_prefix = prefix_map.get(topic)
+    if guard_prefix is None:
+        return False
+    return any(
+        key == guard_prefix or key.startswith(guard_prefix) for key in tier3_keys
+    )
+
+
+def _find_camera_recycle_targets(
+    old_config: FrigateConfig | None,
+    new_config: FrigateConfig,
+    update_keys: Any,
+    update_topic: str | None,
+    requires_restart: int,
+) -> dict[str, set[str]]:
+    """Return {camera: {touched sections}} for B3b-1 camera recycle updates."""
+    targets: dict[str, set[str]] = {}
+    if requires_restart != 0:
+        return targets
+
+    def _record(cam: str, section: str) -> None:
+        if cam in new_config.cameras:
+            targets.setdefault(cam, set()).add(section)
+
+    for key in update_keys:
+        parts = key.split(".")
+        if len(parts) < 3 or parts[0] != "cameras":
+            continue
+        cam, section = parts[1], parts[2]
+        if cam not in new_config.cameras:
+            continue
+
+        old_cam = old_config.cameras.get(cam) if old_config else None
+        new_cam = new_config.cameras[cam]
+
+        if section == "detect":
+            if len(parts) >= 4 and parts[3] in _CAMERA_DETECT_RECYCLE_FIELDS:
+                field = parts[3]
+                if old_cam is None or getattr(old_cam.detect, field, None) != getattr(
+                    new_cam.detect, field, None
+                ):
+                    _record(cam, "detect")
+            elif len(parts) == 3:
+                if old_cam is None or any(
+                    getattr(old_cam.detect, f, None) != getattr(new_cam.detect, f, None)
+                    for f in _CAMERA_DETECT_RECYCLE_FIELDS
+                ):
+                    _record(cam, "detect")
+        elif section == "motion":
+            if len(parts) >= 4 and parts[3] in _CAMERA_MOTION_RECYCLE_FIELDS:
+                field = parts[3]
+                if (
+                    old_cam is None
+                    or old_cam.motion is None
+                    or new_cam.motion is None
+                    or getattr(old_cam.motion, field, None)
+                    != getattr(new_cam.motion, field, None)
+                ):
+                    _record(cam, "motion")
+            elif len(parts) == 3:
+                if (
+                    old_cam is None
+                    or old_cam.motion is None
+                    or new_cam.motion is None
+                    or any(
+                        getattr(old_cam.motion, f, None)
+                        != getattr(new_cam.motion, f, None)
+                        for f in _CAMERA_MOTION_RECYCLE_FIELDS
+                    )
+                ):
+                    _record(cam, "motion")
+
+    return targets
+
+
+def _find_camera_mqtt_targets(
+    new_config: FrigateConfig,
+    update_keys: Any,
+    update_topic: str | None,
+    requires_restart: int,
+) -> set[str]:
+    """Return camera names whose camera-level mqtt config should be republished."""
+    targets: set[str] = set()
+    if update_topic and update_topic.startswith("config/cameras/"):
+        parts = update_topic.split("/")
+        if len(parts) == 4 and parts[3] == "mqtt":
+            if parts[2] == "*":
+                targets.update(new_config.cameras.keys())
+            elif parts[2] in new_config.cameras:
+                targets.add(parts[2])
+
+    if requires_restart == 0:
+        for key in update_keys:
+            parts = key.split(".")
+            if len(parts) >= 3 and parts[0] == "cameras" and parts[2] == "mqtt":
+                if parts[1] in new_config.cameras:
+                    targets.add(parts[1])
+
+    return targets
+
+
 def _apply_zero_restart_hot_reload(
     request: Request,
     config: FrigateConfig,
@@ -1203,20 +1444,53 @@ def _apply_zero_restart_hot_reload(
     update_topic: str | None,
     requires_restart: int,
     published_topics: set[str],
-) -> None:
-    """Apply and broadcast Tier-2 zero-restart settings after config swap."""
+    old_config: FrigateConfig | None = None,
+    tier3_keys: list[str] | None = None,
+    recycle_targets: dict[str, set[str]] | None = None,
+    shm_plans: dict[str, dict[str, Any]] | None = None,
+    defer_mqtt_reload: bool = False,
+) -> tuple[list[str], str | None]:
+    """Apply and broadcast Tier-2/B3b zero-restart settings after config swap.
+
+    Returns:
+        (pending_keys, restart_reason) where pending_keys lists exact config
+        keys that still require a restart after SHM fallback or Tier-3 guards.
+    """
+    keys_list = list(update_keys)
     config_publisher = getattr(request.app, "config_publisher", None)
     publisher = getattr(config_publisher, "publisher", None)
+    effective_tier3 = (
+        _find_tier3_restart_keys(old_config, config, keys_list)
+        if tier3_keys is None
+        else tier3_keys
+    )
+    restart_reasons: list[str] = []
+    pending_keys: list[str] = []
+
+    def _add_pending_key(key: str) -> None:
+        if key not in pending_keys:
+            pending_keys.append(key)
 
     def _touches_prefix(prefix: str) -> bool:
-        return any(key == prefix or key.startswith(f"{prefix}.") for key in update_keys)
+        return any(key == prefix or key.startswith(f"{prefix}.") for key in keys_list)
 
-    def _publish_once(topic: str, settings: Any) -> None:
+    def _publish_once(topic: str, settings: Any) -> bool:
         if topic in published_topics:
-            return
+            return False
         if publisher is not None:
             publisher.publish(topic, settings)
         published_topics.add(topic)
+        return True
+
+    def _publish_camera_once(
+        update_type: CameraConfigUpdateEnum, camera: str, settings: Any
+    ) -> None:
+        topic = CameraConfigUpdateTopic(update_type, camera)
+        if topic.topic in published_topics:
+            return
+        if config_publisher is not None:
+            config_publisher.publish_update(topic, settings)
+        published_topics.add(topic.topic)
 
     if update_topic == "config/logger" or (
         requires_restart == 0 and _touches_prefix("logger")
@@ -1236,11 +1510,56 @@ def _apply_zero_restart_hot_reload(
             set_ef_search(config.database.pool.hnsw_ef_search)
         _publish_once("config/database/pool", config.database.pool)
 
-    if update_topic == "config/semantic_search" or (
-        requires_restart == 0
-        and _touches_prefix("semantic_search.text_model_idle_unload")
+    # B3b-3: Tier-3 guarded semantic_search / face_recognition / lpr / bird.
+    if effective_tier3:
+        restart_reasons.append(f"Restart required for: {', '.join(effective_tier3)}")
+        for key in effective_tier3:
+            _add_pending_key(key)
+        for section in (
+            "semantic_search",
+            "face_recognition",
+            "lpr",
+            "audio_transcription",
+            "detect",
+            "motion",
+        ):
+            if _tier3_blocks_topic(effective_tier3, f"config/{section}"):
+                for key in keys_list:
+                    if key == section or key.startswith(f"{section}."):
+                        _add_pending_key(key)
+
+    if not _tier3_blocks_topic(effective_tier3, "config/semantic_search"):
+        if update_topic == "config/semantic_search" or (
+            requires_restart == 0
+            and _touches_prefix("semantic_search.text_model_idle_unload")
+        ):
+            _publish_once("config/semantic_search", config.semantic_search)
+
+    if not _tier3_blocks_topic(effective_tier3, "config/face_recognition"):
+        if update_topic == "config/face_recognition" or (
+            requires_restart == 0 and _touches_prefix("face_recognition")
+        ):
+            if (
+                _publish_once("config/face_recognition", config.face_recognition)
+                and config_publisher is not None
+            ):
+                publish_camera_section_updates(
+                    request.app, config, CameraConfigUpdateEnum.face_recognition
+                )
+
+    if not _tier3_blocks_topic(effective_tier3, "config/lpr"):
+        if update_topic == "config/lpr" or (
+            requires_restart == 0 and _touches_prefix("lpr")
+        ):
+            if _publish_once("config/lpr", config.lpr) and config_publisher is not None:
+                publish_camera_section_updates(
+                    request.app, config, CameraConfigUpdateEnum.lpr
+                )
+
+    if update_topic == "config/classification" or (
+        requires_restart == 0 and _touches_prefix("classification")
     ):
-        _publish_once("config/semantic_search", config.semantic_search)
+        _publish_once("config/classification", config.classification)
 
     if update_topic == "config/telemetry" or (
         requires_restart == 0 and _touches_prefix("telemetry")
@@ -1249,6 +1568,69 @@ def _apply_zero_restart_hot_reload(
 
     if update_topic == "config/ui" or (requires_restart == 0 and _touches_prefix("ui")):
         _publish_once("config/ui", config.ui)
+
+    # B3b-2: Global MQTT reload and camera-level MQTT updates.
+    if update_topic == "config/mqtt" or (
+        requires_restart == 0 and _touches_prefix("mqtt")
+    ):
+        if not defer_mqtt_reload:
+            dispatcher = getattr(request.app, "dispatcher", None)
+            reload_mqtt_fn = getattr(dispatcher, "reload_mqtt", None)
+            if callable(reload_mqtt_fn):
+                reload_mqtt_fn(config)
+        _publish_once("config/mqtt", config.mqtt)
+
+    for cam in sorted(
+        _find_camera_mqtt_targets(config, keys_list, update_topic, requires_restart)
+    ):
+        cam_cfg = config.cameras.get(cam)
+        if cam_cfg is not None and cam_cfg.mqtt is not None:
+            _publish_camera_once(CameraConfigUpdateEnum.mqtt, cam, cam_cfg.mqtt)
+
+    # B3b-1: Single regular camera detect.{width,height,fps} & motion.frame_height.
+    effective_recycle_targets = (
+        _find_camera_recycle_targets(
+            old_config, config, keys_list, update_topic, requires_restart
+        )
+        if recycle_targets is None
+        else recycle_targets
+    )
+    for cam, sections in sorted(effective_recycle_targets.items()):
+        cam_cfg = config.cameras.get(cam)
+        if cam_cfg is None:
+            continue
+        if shm_plans is not None and cam in shm_plans:
+            shm_plan = shm_plans[cam]
+        else:
+            shm_plan = dict(
+                calculate_camera_recycle_shm_plan(config, cam, old_config=old_config)
+            )
+        if shm_plan.get("feasible"):
+            if "detect" in sections:
+                _publish_camera_once(CameraConfigUpdateEnum.detect, cam, cam_cfg.detect)
+            if cam_cfg.motion is not None:
+                _publish_camera_once(CameraConfigUpdateEnum.motion, cam, cam_cfg.motion)
+            _publish_camera_once(CameraConfigUpdateEnum.objects, cam, cam_cfg.objects)
+            if cam_cfg.zones:
+                _publish_camera_once(CameraConfigUpdateEnum.zones, cam, cam_cfg.zones)
+            _publish_camera_once(CameraConfigUpdateEnum.refresh, cam, cam_cfg)
+        else:
+            reason = str(shm_plan.get("reason") or "Insufficient /dev/shm for recycle")
+            restart_reasons.append(reason)
+            cam_prefixes = (
+                f"cameras.{cam}.detect",
+                f"cameras.{cam}.motion",
+            )
+            for key in keys_list:
+                if any(
+                    key == prefix or key.startswith(f"{prefix}.")
+                    for prefix in cam_prefixes
+                ):
+                    _add_pending_key(key)
+
+    if restart_reasons:
+        return pending_keys, "; ".join(restart_reasons)
+    return [], None
 
 
 @router.put("/config/set", dependencies=[Depends(require_role(["admin"]))])
@@ -1439,8 +1821,33 @@ def config_set(request: Request, body: AppConfigSetBody):
             if request.app.dispatcher is not None:
                 request.app.dispatcher.clear_runtime_state_for_yaml_keys(updates.keys())
 
+            restart_required_response = False
+            restart_reason: str | None = None
+            should_reload_mqtt = False
+            post_lock_config: FrigateConfig | None = None
+            mqtt_pending_keys: list[str] = []
+
             if body.requires_restart == 0 or body.update_topic:
                 old_config: FrigateConfig = request.app.frigate_config
+                keys_list = list(updates.keys())
+                tier3_keys = _find_tier3_restart_keys(old_config, config, keys_list)
+                recycle_targets = _find_camera_recycle_targets(
+                    old_config,
+                    config,
+                    keys_list,
+                    body.update_topic,
+                    body.requires_restart,
+                )
+                shm_plans: dict[str, dict[str, Any]] = {}
+                infeasible_shm_cameras: set[str] = set()
+                for cam in sorted(recycle_targets):
+                    plan = calculate_camera_recycle_shm_plan(
+                        config, cam, old_config=old_config
+                    )
+                    shm_plans[cam] = dict(plan)
+                    if not plan.get("feasible"):
+                        infeasible_shm_cameras.add(cam)
+
                 swap_runtime_config(request.app, config)
                 config_publisher = getattr(request.app, "config_publisher", None)
                 publisher = getattr(config_publisher, "publisher", None)
@@ -1450,21 +1857,30 @@ def config_set(request: Request, body: AppConfigSetBody):
                     if body.update_topic.startswith("config/cameras/"):
                         _, _, camera, field = body.update_topic.split("/")
 
-                        if camera == "*":
+                        if _tier3_blocks_topic(tier3_keys, body.update_topic):
+                            pass
+                        elif camera == "*":
                             # Wildcard: fan out update to all cameras
                             enum_value = CameraConfigUpdateEnum[field]
                             for camera_name in config.cameras:
+                                if (
+                                    field in ("detect", "motion")
+                                    and camera_name in infeasible_shm_cameras
+                                ):
+                                    continue
                                 settings = config.get_nested_object(
                                     f"config/cameras/{camera_name}/{field}"
                                 )
+                                topic_obj = CameraConfigUpdateTopic(
+                                    enum_value, camera_name
+                                )
                                 if config_publisher is not None:
-                                    config_publisher.publish_update(
-                                        CameraConfigUpdateTopic(
-                                            enum_value, camera_name
-                                        ),
-                                        settings,
-                                    )
-                        else:
+                                    config_publisher.publish_update(topic_obj, settings)
+                                published_topics.add(topic_obj.topic)
+                        elif not (
+                            field in ("detect", "motion")
+                            and camera in infeasible_shm_cameras
+                        ):
                             if field == "add":
                                 settings = config.cameras[camera]
                             elif field == "remove":
@@ -1472,14 +1888,13 @@ def config_set(request: Request, body: AppConfigSetBody):
                             else:
                                 settings = config.get_nested_object(body.update_topic)
 
+                            topic_obj = CameraConfigUpdateTopic(
+                                CameraConfigUpdateEnum[field], camera
+                            )
                             if config_publisher is not None:
-                                config_publisher.publish_update(
-                                    CameraConfigUpdateTopic(
-                                        CameraConfigUpdateEnum[field], camera
-                                    ),
-                                    settings,
-                                )
-                    else:
+                                config_publisher.publish_update(topic_obj, settings)
+                            published_topics.add(topic_obj.topic)
+                    elif not _tier3_blocks_topic(tier3_keys, body.update_topic):
                         # Generic handling for global config updates
                         settings = config.get_nested_object(body.update_topic)
 
@@ -1501,32 +1916,101 @@ def config_set(request: Request, body: AppConfigSetBody):
                             publish_camera_section_updates(
                                 request.app, config, CameraConfigUpdateEnum.birdseye
                             )
+                        elif (
+                            body.update_topic == "config/face_recognition"
+                            and config_publisher is not None
+                        ):
+                            publish_camera_section_updates(
+                                request.app,
+                                config,
+                                CameraConfigUpdateEnum.face_recognition,
+                            )
+                        elif (
+                            body.update_topic == "config/lpr"
+                            and config_publisher is not None
+                        ):
+                            publish_camera_section_updates(
+                                request.app, config, CameraConfigUpdateEnum.lpr
+                            )
+
+                should_reload_mqtt = body.update_topic == "config/mqtt" or (
+                    body.requires_restart == 0
+                    and any(k == "mqtt" or k.startswith("mqtt.") for k in keys_list)
+                )
+                if should_reload_mqtt:
+                    post_lock_config = config
+                    mqtt_pending_keys = [
+                        k for k in keys_list if k == "mqtt" or k.startswith("mqtt.")
+                    ] or ["mqtt"]
 
                 try:
-                    _apply_zero_restart_hot_reload(
+                    pending_keys, restart_reason = _apply_zero_restart_hot_reload(
                         request,
                         config,
-                        updates.keys(),
+                        keys_list,
                         body.update_topic,
                         body.requires_restart,
                         published_topics,
+                        old_config=old_config,
+                        tier3_keys=tier3_keys,
+                        recycle_targets=recycle_targets,
+                        shm_plans=shm_plans,
+                        defer_mqtt_reload=True,
                     )
-                except (zmq.ZMQError, ValueError):
+                except (zmq.ZMQError, ValueError, RuntimeError, OSError):
                     logger.exception("Failed to apply zero-restart hot reload updates")
+                    pending_keys = keys_list
+                    restart_reason = "Failed to apply hot reload updates"
 
-            return JSONResponse(
-                content=(
-                    {
-                        "success": True,
-                        "message": (
-                            "Config successfully updated"
-                            if body.requires_restart == 0
-                            else "Config successfully updated, restart to apply"
-                        ),
-                    }
-                ),
-                status_code=200,
-            )
+                restart_required_response = bool(pending_keys)
+                if pending_keys and restart_state is not None:
+                    restart_state.record_pending(
+                        pending_keys,
+                        updated_by=request.headers.get("remote-user"),
+                        source="config_set",
+                    )
+
+        # Reload MQTT outside the config file lock so a slow or unreachable
+        # broker never blocks concurrent config saves.
+        if should_reload_mqtt and post_lock_config is not None:
+            dispatcher = getattr(request.app, "dispatcher", None)
+            reload_mqtt_fn = getattr(dispatcher, "reload_mqtt", None)
+            if callable(reload_mqtt_fn):
+                try:
+                    reload_mqtt_fn(post_lock_config)
+                except (zmq.ZMQError, ValueError, RuntimeError, OSError):
+                    logger.exception("Failed to reload MQTT configuration")
+                    restart_required_response = True
+                    failure_msg = "Failed to reload MQTT configuration"
+                    restart_reason = (
+                        f"{restart_reason}; {failure_msg}"
+                        if restart_reason
+                        else failure_msg
+                    )
+                    if restart_state is not None:
+                        restart_state.record_pending(
+                            mqtt_pending_keys,
+                            updated_by=request.headers.get("remote-user"),
+                            source="config_set",
+                        )
+
+        response_content: dict[str, Any] = {
+            "success": True,
+            "message": (
+                "Config successfully updated"
+                if body.requires_restart == 0 and not restart_required_response
+                else "Config successfully updated, restart to apply"
+            ),
+        }
+        if restart_required_response:
+            response_content["requires_restart"] = True
+            if restart_reason:
+                response_content["restart_reason"] = restart_reason
+
+        return JSONResponse(
+            content=response_content,
+            status_code=200,
+        )
     except Timeout:
         return JSONResponse(
             content=(

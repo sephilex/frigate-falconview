@@ -50,6 +50,7 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
         metrics: DataProcessorMetrics,
     ):
         super().__init__(config, metrics)
+        self._shutdown = False
         self.face_config = config.face_recognition
         self.requestor = requestor
         self.sub_label_publisher = sub_label_publisher
@@ -100,18 +101,39 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
 
     def update_config(self, topic: str, payload: Any) -> None:
         """Update face recognition config at runtime."""
-        if topic != self.CONFIG_UPDATE_TOPIC:
+        if topic != self.CONFIG_UPDATE_TOPIC or payload is None:
             return
 
-        previous_min_area = self.config.face_recognition.min_area
+        previous_min_area = self.face_config.min_area
         self.config.face_recognition = payload
         self.face_config = payload
+
+        recognizer = getattr(self, "recognizer", None)
+        if recognizer is not None:
+            recognizer.config = self.config
 
         for camera_config in self.config.cameras.values():
             if camera_config.face_recognition.min_area == previous_min_area:
                 camera_config.face_recognition.min_area = payload.min_area
 
         logger.debug("Face recognition config updated dynamically")
+
+    def shutdown(self) -> None:
+        """Release face detector and recognizer resources."""
+        self._shutdown = True
+        self.face_detector = None
+        recognizer = getattr(self, "recognizer", None)
+        if recognizer is not None:
+            recognizer.clear()
+            if hasattr(recognizer, "face_embedder"):
+                recognizer.face_embedder = None
+            if hasattr(recognizer, "landmark_detector"):
+                recognizer.landmark_detector = None
+            self.recognizer = None  # type: ignore[assignment]
+        self.person_face_history.clear()
+        self.camera_current_people.clear()
+        self.label_map.clear()
+        logger.debug("FaceRealTimeProcessor shut down")
 
     def __download_models(self, path: str) -> None:
         try:
@@ -124,6 +146,9 @@ class FaceRealTimeProcessor(RealTimeProcessorApi):
             logger.error(f"Failed to download {path}: {e}")
 
     def __build_detector(self) -> None:
+        if getattr(self, "_shutdown", False):
+            logger.debug("Skipping face detector build after shutdown")
+            return
         self.face_detector = cv2.FaceDetectorYN.create(
             os.path.join(MODEL_CACHE_DIR, "facedet/facedet.onnx"),
             config="",

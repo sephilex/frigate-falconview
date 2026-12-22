@@ -118,7 +118,8 @@ class TestVectorReadSql(unittest.TestCase):
                 (
                     "SELECT id, distance FROM vec_descriptions "
                     "WHERE description_embedding MATCH ? AND k = 5 "
-                    "AND id IN (?,?) ORDER BY distance",
+                    "AND id IN (SELECT id FROM vec_descriptions_rowids "
+                    "WHERE id IN (?,?)) ORDER BY distance",
                     [b"q", "a", "b"],
                 )
             ],
@@ -280,6 +281,23 @@ class TestVectorReadsEndToEnd(unittest.TestCase):
         result = self.db.search_embeddings("thumbnail", _vector(1.0, 0.0), event_ids=[])
 
         self.assertEqual(result, [])
+
+    def test_vec0_search_ignores_missing_event_ids(self) -> None:
+        source = self.db._vector_source("thumbnail")
+        assert source is not None
+
+        def search(event_ids: list[str]) -> list[str]:
+            rows = self.db._search_embeddings_vec0(
+                *source, _vector(1.0, 0.0), 10, event_ids
+            )
+            return [row[0] for row in rows]
+
+        self.assertEqual(search(["missing", "far", "mid"]), ["mid", "far"])
+        self.assertEqual(search(["missing"]), [])
+
+        # more ids than fit in one statement, with hits in different chunks
+        missing = [f"missing-{i}" for i in range(600)]
+        self.assertEqual(search(["far", *missing, "near"]), ["near", "far"])
 
     def test_search_large_event_ids_filter_chunks_safely(self) -> None:
         vectors = {f"bulk-{i}": _vector(0.0, 1.0) for i in range(600)}

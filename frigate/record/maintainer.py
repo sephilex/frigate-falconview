@@ -93,7 +93,12 @@ class RecordingMaintainer(threading.Thread):
         self.config_subscriber = CameraConfigUpdateSubscriber(
             self.config,
             self.config.cameras,
-            [CameraConfigUpdateEnum.add, CameraConfigUpdateEnum.record],
+            [
+                CameraConfigUpdateEnum.add,
+                CameraConfigUpdateEnum.detect,
+                CameraConfigUpdateEnum.record,
+                CameraConfigUpdateEnum.refresh,
+            ],
         )
         self.detection_subscriber = DetectionSubscriber(DetectionTypeEnum.all.value)
         self.recordings_publisher = RecordingsDataPublisher()

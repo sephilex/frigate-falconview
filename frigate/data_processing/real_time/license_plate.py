@@ -44,18 +44,27 @@ class LicensePlateRealTimeProcessor(LicensePlateProcessingMixin, RealTimeProcess
 
     def update_config(self, topic: str, payload: Any) -> None:
         """Update LPR config at runtime."""
-        if topic != self.CONFIG_UPDATE_TOPIC:
+        if topic != self.CONFIG_UPDATE_TOPIC or payload is None:
             return
 
-        previous_min_area = self.config.lpr.min_area
+        previous_min_area = self.lpr_config.min_area
+        previous_enhancement = self.lpr_config.enhancement
         self.config.lpr = payload
         self.lpr_config = payload
 
         for camera_config in self.config.cameras.values():
             if camera_config.lpr.min_area == previous_min_area:
                 camera_config.lpr.min_area = payload.min_area
+            if camera_config.lpr.enhancement == previous_enhancement:
+                camera_config.lpr.enhancement = payload.enhancement
 
         logger.debug("LPR config updated dynamically")
+
+    def shutdown(self) -> None:
+        """Release LPR processor references."""
+        self.model_runner = None  # type: ignore[assignment]
+        self.camera_current_cars.clear()
+        logger.debug("LicensePlateRealTimeProcessor shut down")
 
     def process_frame(
         self,

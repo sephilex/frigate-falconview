@@ -97,6 +97,65 @@ def _get_present_recording_cameras(database: Database) -> set[str]:
     return {row[0] for row in cursor.fetchall()}
 
 
+def _get_recordings_time_range(
+    database: Database,
+    camera_list: list[str],
+    *,
+    all_cameras: bool = False,
+) -> tuple[float | None, float | None]:
+    """Return (min_start_time, max_start_time) using index endpoint seeks.
+
+    SQLite only optimizes a single MIN or MAX aggregate without IN (...), so
+    SELECT MIN(start_time), MAX(start_time) WHERE camera IN (...) scans the
+    whole index. Separate LIMIT 1 seeks use O(log N) covering index lookups
+    on both SQLite and PostgreSQL.
+    """
+    if all_cameras:
+        min_row = database.execute_sql(
+            "SELECT start_time FROM recordings "
+            "WHERE start_time IS NOT NULL "
+            "ORDER BY start_time ASC LIMIT 1"
+        ).fetchone()
+        if not min_row or min_row[0] is None:
+            return None, None
+        max_row = database.execute_sql(
+            "SELECT start_time FROM recordings "
+            "WHERE start_time IS NOT NULL "
+            "ORDER BY start_time DESC LIMIT 1"
+        ).fetchone()
+        if not max_row or max_row[0] is None:
+            return None, None
+        return float(min_row[0]), float(max_row[0])
+
+    if not camera_list:
+        return None, None
+
+    param = database.param
+    min_time: float | None = None
+    max_time: float | None = None
+    for camera in dict.fromkeys(camera_list):
+        min_row = database.execute_sql(
+            f"SELECT start_time FROM recordings "
+            f"WHERE camera = {param} AND start_time IS NOT NULL "
+            f"ORDER BY start_time ASC LIMIT 1",
+            (camera,),
+        ).fetchone()
+        if not min_row or min_row[0] is None:
+            continue
+        cam_min = float(min_row[0])
+        max_row = database.execute_sql(
+            f"SELECT start_time FROM recordings "
+            f"WHERE camera = {param} AND start_time IS NOT NULL "
+            f"ORDER BY start_time DESC LIMIT 1",
+            (camera,),
+        ).fetchone()
+        cam_max = float(max_row[0]) if max_row and max_row[0] is not None else cam_min
+        min_time = cam_min if min_time is None else min(min_time, cam_min)
+        max_time = cam_max if max_time is None else max(max_time, cam_max)
+
+    return min_time, max_time
+
+
 def _recording_days_query(
     database: Database,
     camera_list: list[str],
@@ -278,18 +337,26 @@ def all_recordings_summary(
     else:
         camera_list = allowed_cameras
 
-    time_range_query = (
-        Recordings.select(
-            fn.MIN(Recordings.start_time).alias("min_time"),
-            fn.MAX(Recordings.start_time).alias("max_time"),
-        )
-        .where(Recordings.camera << camera_list)
-        .dicts()
-        .get()
-    )
+    camera_list = list(dict.fromkeys(camera_list))
+    if not camera_list:
+        return JSONResponse(content={})
 
-    min_time = time_range_query.get("min_time")
-    max_time = time_range_query.get("max_time")
+    database = Recordings._meta.database
+    present_cameras = _get_present_recording_cameras(database)
+    if not present_cameras:
+        return JSONResponse(content={})
+
+    active_cameras = [cam for cam in camera_list if cam in present_cameras]
+    if not active_cameras:
+        return JSONResponse(content={})
+
+    # without a camera predicate a single seek per day covers every camera,
+    # which is only correct when no other camera has recordings
+    all_cameras = set(active_cameras) >= present_cameras
+
+    min_time, max_time = _get_recordings_time_range(
+        database, active_cameras, all_cameras=all_cameras
+    )
 
     if min_time is None or max_time is None:
         return JSONResponse(content={})
@@ -298,21 +365,10 @@ def all_recordings_summary(
 
     days: dict[str, bool] = {}
 
-    camera_list = list(dict.fromkeys(camera_list))
-    if not camera_list:
-        return JSONResponse(content={})
-
-    database = Recordings._meta.database
-    present_cameras = _get_present_recording_cameras(database)
-
-    # without a camera predicate a single seek per day covers every camera,
-    # which is only correct when no other camera has recordings
-    all_cameras = bool(present_cameras) and set(camera_list) >= present_cameras
-
     for period_start, period_end, period_offset in dst_periods:
         for day_idx in _recording_day_indexes(
             database,
-            camera_list,
+            active_cameras,
             period_start,
             period_end,
             period_offset,
@@ -330,18 +386,9 @@ def all_recordings_summary(
 def recordings_summary(camera_name: str, timezone: str = "utc"):
     """Returns hourly summary for recordings of given camera"""
 
-    time_range_query = (
-        Recordings.select(
-            fn.MIN(Recordings.start_time).alias("min_time"),
-            fn.MAX(Recordings.start_time).alias("max_time"),
-        )
-        .where(Recordings.camera == camera_name)
-        .dicts()
-        .get()
+    min_time, max_time = _get_recordings_time_range(
+        Recordings._meta.database, [camera_name], all_cameras=False
     )
-
-    min_time = time_range_query.get("min_time")
-    max_time = time_range_query.get("max_time")
 
     days: dict[str, dict] = {}
 

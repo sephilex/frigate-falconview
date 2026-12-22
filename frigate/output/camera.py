@@ -19,7 +19,7 @@ class FFMpegConverter(threading.Thread):
         camera: str,
         ffmpeg: FfmpegConfig,
         input_queue: queue.Queue,
-        stop_event: MpEvent,
+        stop_event: MpEvent | threading.Event,
         in_width: int,
         in_height: int,
         out_width: int,
@@ -76,6 +76,19 @@ class FFMpegConverter(threading.Thread):
         except ValueError:
             return False
 
+    def terminate(self) -> None:
+        """Terminate the ffmpeg process and close stdin to unblock writers."""
+        try:
+            self.process.terminate()
+        except (ProcessLookupError, OSError):
+            pass
+
+        if self.process.stdin is not None and not self.process.stdin.closed:
+            try:
+                self.process.stdin.close()
+            except (OSError, ValueError):
+                pass
+
     def exit(self) -> None:
         self.process.terminate()
 
@@ -102,7 +115,7 @@ class BroadcastThread(threading.Thread):
         camera: str,
         converter: FFMpegConverter,
         websocket_server: Any,
-        stop_event: MpEvent,
+        stop_event: MpEvent | threading.Event,
         config: FrigateConfig,
     ):
         super().__init__()
@@ -142,7 +155,7 @@ class JsmpegCamera:
         self,
         config: CameraConfig,
         frigate_config: FrigateConfig,
-        stop_event: MpEvent,
+        stop_event: MpEvent | threading.Event,
         websocket_server: Any,
     ) -> None:
         self.config = config
@@ -180,5 +193,13 @@ class JsmpegCamera:
             pass
 
     def stop(self) -> None:
-        self.converter.join()
-        self.broadcaster.join()
+        self.converter.terminate()
+        self.converter.join(timeout=5)
+        self.broadcaster.join(timeout=5)
+
+        if self.converter.is_alive() or self.converter.process.poll() is None:
+            try:
+                self.converter.process.kill()
+            except (ProcessLookupError, OSError):
+                pass
+            self.converter.join(timeout=2)

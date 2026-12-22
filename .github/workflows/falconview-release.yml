@@ -344,6 +344,8 @@ jobs:
             frigate.test.test_db_factory \
             frigate.test.test_db_maintenance \
             frigate.test.test_vector_store_sqlite \
+            frigate.test.test_sqlite_numpy_vector \
+            frigate.test.test_sqlite_recordings_summary_index \
             frigate.test.test_sqlitevecq_embeddings \
             frigate.test.test_sqlitevecq_regexp \
             frigate.test.test_memory_and_lazy_embeddings \
@@ -364,7 +366,11 @@ jobs:
             frigate.test.test_falconview_notify \
             frigate.test.test_falconview_notify_engine \
             frigate.test.test_falconview_trajectory \
-            frigate.test.test_nginx_fv_settings
+            frigate.test.test_nginx_fv_settings \
+            frigate.test.test_falconview_b3b_camera_recycle \
+            frigate.test.test_falconview_b3b_mqtt_reload \
+            frigate.test.test_falconview_b3b_ai_reload \
+            frigate.test.test_falconview_b3b_api
 
   test_container_arm64:
     name: Verify Built Image (arm64)
@@ -397,6 +403,8 @@ jobs:
           docker run --rm --entrypoint python3 "${IMAGE}" -u -m unittest -v \
             frigate.test.test_db_factory \
             frigate.test.test_vector_store_sqlite \
+            frigate.test.test_sqlite_numpy_vector \
+            frigate.test.test_sqlite_recordings_summary_index \
             frigate.test.test_sqlitevecq_embeddings \
             frigate.test.test_memory_and_lazy_embeddings \
             frigate.test.test_query_perf_and_affinity \
@@ -408,7 +416,11 @@ jobs:
             frigate.test.test_falconview_notify \
             frigate.test.test_falconview_notify_engine \
             frigate.test.test_falconview_trajectory \
-            frigate.test.test_nginx_fv_settings
+            frigate.test.test_nginx_fv_settings \
+            frigate.test.test_falconview_b3b_camera_recycle \
+            frigate.test.test_falconview_b3b_mqtt_reload \
+            frigate.test.test_falconview_b3b_ai_reload \
+            frigate.test.test_falconview_b3b_api
 
   publish:
     name: Publish Multi-Arch & RK Tags

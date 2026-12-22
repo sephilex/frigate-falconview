@@ -1,6 +1,5 @@
 """Emit stats to listeners."""
 
-import itertools
 import json
 import logging
 import threading
@@ -50,6 +49,7 @@ class StatsEmitter(threading.Thread):
         self.telemetry_config_subscriber = ConfigSubscriber(
             "config/telemetry", exact=True
         )
+        self.mqtt_config_subscriber = ConfigSubscriber("config/mqtt", exact=True)
         self.logger_config_subscriber = LoggerConfigSubscriber()
 
     @property
@@ -135,6 +135,15 @@ class StatsEmitter(threading.Thread):
                 if topic == "config/telemetry" and payload is not None:
                     self.config.telemetry = payload
 
+        mqtt_sub = getattr(self, "mqtt_config_subscriber", None)
+        if mqtt_sub is not None:
+            for _ in range(_MAX_CONFIG_UPDATES_PER_POLL):
+                topic, payload = mqtt_sub.check_for_update()
+                if topic is None:
+                    break
+                if topic == "config/mqtt" and payload is not None:
+                    self.config.mqtt = payload
+
         self.sync_version_check(background=False)
 
     def stop(self) -> None:
@@ -142,6 +151,7 @@ class StatsEmitter(threading.Thread):
         for sub_name in (
             "logger_config_subscriber",
             "telemetry_config_subscriber",
+            "mqtt_config_subscriber",
             "requestor",
         ):
             sub = getattr(self, sub_name, None)
@@ -245,9 +255,8 @@ class StatsEmitter(threading.Thread):
         try:
             if self.stop_event.wait(10):
                 return
-            for counter in itertools.cycle(
-                range(int(self.config.mqtt.stats_interval / FREQUENCY_STATS_POINTS))
-            ):
+            ticks_since_emit = 0
+            while True:
                 if self.stop_event.wait(FREQUENCY_STATS_POINTS):
                     break
 
@@ -259,8 +268,14 @@ class StatsEmitter(threading.Thread):
                 self.stats_history.append(stats)
                 self.stats_history = self.stats_history[-MAX_STATS_POINTS:]
 
-                if counter == 0:
+                emit_every = max(
+                    1, int(self.config.mqtt.stats_interval / FREQUENCY_STATS_POINTS)
+                )
+                if ticks_since_emit == 0 or ticks_since_emit >= emit_every:
                     self.requestor.send_data("stats", json.dumps(stats))
+                    ticks_since_emit = 1
+                else:
+                    ticks_since_emit += 1
 
                 logger.debug("Finished stats collection")
         finally:

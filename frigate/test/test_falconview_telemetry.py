@@ -331,7 +331,13 @@ class TestConfigEndpointsRecordRestartState(FalconViewHttpTestCase):
     def test_hot_update_records_nothing(self) -> None:
         app = self.make_app()
 
-        with AuthTestClient(app) as client:
+        with (
+            patch(
+                "frigate.api.app.calculate_camera_recycle_shm_plan",
+                return_value={"feasible": True, "shm_frame_count": 20, "reason": ""},
+            ),
+            AuthTestClient(app) as client,
+        ):
             resp = self._put(
                 client,
                 {

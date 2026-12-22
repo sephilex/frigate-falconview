@@ -101,20 +101,103 @@ class OutputProcess(FrigateProcess):
         preview_recorders: dict[str, PreviewRecorder],
         preview_write_times: dict[str, float],
         birdseye: Birdseye | None,
+        camera_stop_events: dict[str, threading.Event] | None = None,
     ) -> None:
         camera_config = self.config.cameras[camera]
+        cam_stop_event: MpEvent | threading.Event = self.stop_event
+        if camera_stop_events is not None:
+            per_camera_stop = threading.Event()
+            camera_stop_events[camera] = per_camera_stop
+            cam_stop_event = per_camera_stop
+
         jsmpeg_cameras[camera] = JsmpegCamera(
-            camera_config, self.config, self.stop_event, websocket_server
+            camera_config,
+            self.config,
+            cam_stop_event,
+            websocket_server,
         )
         preview_recorders[camera] = PreviewRecorder(camera_config)
         preview_write_times[camera] = 0
 
-        if (
-            birdseye is not None
-            and self.config.birdseye.enabled
-            and camera_config.birdseye.enabled
-        ):
+        if birdseye is not None and self.config.birdseye.enabled:
             birdseye.add_camera(camera)
+
+    def remove_camera(
+        self,
+        camera: str,
+        frame_manager: SharedMemoryFrameManager,
+        jsmpeg_cameras: dict[str, JsmpegCamera],
+        preview_recorders: dict[str, PreviewRecorder],
+        preview_write_times: dict[str, float],
+        failed_frame_requests: dict[str, int],
+        birdseye: Birdseye | None,
+        camera_stop_events: dict[str, threading.Event] | None = None,
+    ) -> None:
+        """Stop output workers and close cached SHM handles for a camera."""
+        frame_manager.close_camera_slots(camera)
+
+        if camera_stop_events is not None:
+            cam_stop_event = camera_stop_events.pop(camera, None)
+            if cam_stop_event is not None:
+                cam_stop_event.set()
+
+        jsmpeg = jsmpeg_cameras.pop(camera, None)
+        if jsmpeg is not None:
+            jsmpeg.stop()
+
+        preview = preview_recorders.pop(camera, None)
+        if preview is not None:
+            preview.stop()
+
+        preview_write_times.pop(camera, None)
+        failed_frame_requests.pop(camera, None)
+
+        if birdseye is not None:
+            birdseye.remove_camera(camera)
+
+    def recycle_camera(
+        self,
+        camera: str,
+        frame_manager: SharedMemoryFrameManager,
+        websocket_server: WSGIServer,
+        jsmpeg_cameras: dict[str, JsmpegCamera],
+        preview_recorders: dict[str, PreviewRecorder],
+        preview_write_times: dict[str, float],
+        failed_frame_requests: dict[str, int],
+        birdseye: Birdseye | None,
+        camera_stop_events: dict[str, threading.Event] | None = None,
+    ) -> None:
+        """Rebuild output workers and drop stale SHM handles after detect/refresh."""
+        if self.is_debug_replay_camera(camera):
+            return
+
+        if camera not in jsmpeg_cameras and camera not in preview_recorders:
+            return
+
+        self.remove_camera(
+            camera,
+            frame_manager,
+            jsmpeg_cameras,
+            preview_recorders,
+            preview_write_times,
+            failed_frame_requests,
+            birdseye,
+            camera_stop_events=camera_stop_events,
+        )
+
+        camera_config = self.config.cameras.get(camera)
+        if camera_config is not None and camera_config.enabled_in_config:
+            self.add_camera(
+                camera,
+                websocket_server,
+                jsmpeg_cameras,
+                preview_recorders,
+                preview_write_times,
+                birdseye,
+                camera_stop_events=camera_stop_events,
+            )
+
+        failed_frame_requests[camera] = 0
 
     def run(self) -> None:
         self.pre_run_setup(self.config.logger)
@@ -140,8 +223,11 @@ class OutputProcess(FrigateProcess):
             [
                 CameraConfigUpdateEnum.add,
                 CameraConfigUpdateEnum.birdseye,
+                CameraConfigUpdateEnum.detect,
                 CameraConfigUpdateEnum.enabled,
                 CameraConfigUpdateEnum.record,
+                CameraConfigUpdateEnum.refresh,
+                CameraConfigUpdateEnum.remove,
             ],
         )
         birdseye_config_subscriber = ConfigSubscriber("config/birdseye", exact=True)
@@ -152,6 +238,7 @@ class OutputProcess(FrigateProcess):
         preview_recorders: dict[str, PreviewRecorder] = {}
         preview_write_times: dict[str, float] = {}
         failed_frame_requests: dict[str, int] = {}
+        camera_stop_events: dict[str, threading.Event] = {}
         last_disabled_cam_check = datetime.datetime.now().timestamp()
 
         move_preview_frames("cache")
@@ -167,6 +254,7 @@ class OutputProcess(FrigateProcess):
                 preview_recorders,
                 preview_write_times,
                 birdseye,
+                camera_stop_events=camera_stop_events,
             )
 
         if self.config.birdseye.enabled:
@@ -190,7 +278,7 @@ class OutputProcess(FrigateProcess):
             # check if there is an updated config
             updates = config_subscriber.check_for_updates()
 
-            if CameraConfigUpdateEnum.add in updates:
+            if CameraConfigUpdateEnum.add.name in updates:
                 for camera in updates["add"]:
                     if not self.is_debug_replay_camera(camera):
                         self.add_camera(
@@ -200,7 +288,36 @@ class OutputProcess(FrigateProcess):
                             preview_recorders,
                             preview_write_times,
                             birdseye,
+                            camera_stop_events=camera_stop_events,
                         )
+
+            for camera in updates.get(CameraConfigUpdateEnum.remove.name, []):
+                self.remove_camera(
+                    camera,
+                    frame_manager,
+                    jsmpeg_cameras,
+                    preview_recorders,
+                    preview_write_times,
+                    failed_frame_requests,
+                    birdseye,
+                    camera_stop_events=camera_stop_events,
+                )
+
+            refreshed_cameras = set(
+                updates.get(CameraConfigUpdateEnum.refresh.name, [])
+            )
+            for camera in refreshed_cameras:
+                self.recycle_camera(
+                    camera,
+                    frame_manager,
+                    websocket_server,
+                    jsmpeg_cameras,
+                    preview_recorders,
+                    preview_write_times,
+                    failed_frame_requests,
+                    birdseye,
+                    camera_stop_events=camera_stop_events,
+                )
 
             _result = detection_subscriber.check_for_update(timeout=1)
             if _result is None:
@@ -318,6 +435,9 @@ class OutputProcess(FrigateProcess):
             frame_manager.close(frame_name)
 
         detection_subscriber.stop()
+
+        for cam_stop_event in camera_stop_events.values():
+            cam_stop_event.set()
 
         for jsmpeg in jsmpeg_cameras.values():
             jsmpeg.stop()

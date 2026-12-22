@@ -310,6 +310,15 @@ class CameraState:
     def on(self, event_type: str, callback: Callable[..., Any]) -> None:
         self.callbacks[event_type].append(callback)
 
+    def end_active_events(self) -> None:
+        """End all active tracked objects using end callbacks."""
+        now = datetime.datetime.now().timestamp()
+        for obj in list(self.tracked_objects.values()):
+            if "end_time" not in obj.obj_data:
+                obj.obj_data["end_time"] = now
+                for callback in self.callbacks["end"]:
+                    callback(self.name, obj, self.previous_frame_id)
+
     def _discard_stale_resolution_state(
         self, current_detections: dict[str, dict[str, Any]]
     ) -> bool:
@@ -326,6 +335,7 @@ class CameraState:
             logger.debug(
                 f"{self.name}: detect resolution changed {self._last_frame_shape} -> {current_shape}, dropping tracked state"
             )
+            self.end_active_events()
             with self.current_frame_lock:
                 self.tracked_objects.clear()
                 self.motion_boxes = []

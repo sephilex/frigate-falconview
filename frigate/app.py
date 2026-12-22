@@ -273,8 +273,7 @@ class FrigateApp:
     def init_dispatcher(self) -> None:
         comms: list[Communicator] = []
 
-        if self.config.mqtt.enabled:
-            comms.append(MqttClient(self.config))
+        comms.append(MqttClient(self.config))
 
         notification_cameras = [
             c
