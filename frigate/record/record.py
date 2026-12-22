@@ -1,6 +1,7 @@
 """Run recording maintainer and cleanup."""
 
 import logging
+import sys
 from multiprocessing.synchronize import Event as MpEvent
 
 from frigate.config import FrigateConfig
@@ -47,3 +48,9 @@ class RecordProcess(FrigateProcess):
             maintainer.join()
         finally:
             db.stop()
+
+        # surface a crashed maintainer thread as a non-zero exit so the watchdog
+        # restarts the process instead of treating it as a clean shutdown
+        if not self.stop_event.is_set():
+            logger.error("Recording maintainer thread exited unexpectedly")
+            sys.exit(1)

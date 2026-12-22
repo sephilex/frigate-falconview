@@ -21,6 +21,7 @@ from frigate.const import CLIPS_DIR, REPLAY_CAMERA_PREFIX, THUMB_DIR
 from frigate.detectors.detector_config import ModelConfig
 from frigate.review.types import SeverityEnum
 from frigate.util.builtin import sanitize_float
+from frigate.util.file import write_media_file
 from frigate.util.image import (
     area,
     get_snapshot_bytes,
@@ -539,14 +540,13 @@ class TrackedObject:
         if webp_bytes is None:
             logger.warning(f"Unable to save snapshot for {self.obj_data['id']}.")
         else:
-            with open(
+            write_media_file(
                 os.path.join(
                     CLIPS_DIR,
                     f"{self.camera_config.name}-{self.obj_data['id']}-clean.webp",
                 ),
-                "wb",
-            ) as p:
-                p.write(webp_bytes)
+                webp_bytes,
+            )
 
     def write_thumbnail_to_disk(self) -> None:
         if not self.camera_config.name:
@@ -556,16 +556,12 @@ class TrackedObject:
             return
 
         directory = os.path.join(THUMB_DIR, self.camera_config.name)
-
-        os.makedirs(directory, exist_ok=True)
-
         thumb_bytes = self.get_thumbnail("webp")
 
         if thumb_bytes:
-            with open(
-                os.path.join(directory, f"{self.obj_data['id']}.webp"), "wb"
-            ) as f:
-                f.write(thumb_bytes)
+            write_media_file(
+                os.path.join(directory, f"{self.obj_data['id']}.webp"), thumb_bytes
+            )
 
 
 def zone_filtered(obj: TrackedObject, object_config: dict[str, FilterConfig]) -> bool:

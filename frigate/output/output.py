@@ -484,9 +484,11 @@ def move_preview_frames(loc: str) -> None:
             src,
             dst,
         )
-    except shutil.Error:
+    except OSError as err:
+        # shutil.Error is an OSError, a failing disk raises the plain one
         logger.error(
-            "Failed to move preview restart cache from %s to %s",
+            "Failed to move preview restart cache from %s to %s: %s",
             src,
             dst,
+            err,
         )

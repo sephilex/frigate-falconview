@@ -4,6 +4,7 @@ import base64
 import fcntl
 import logging
 import os
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,93 @@ from frigate.models import Event
 from frigate.util.image import get_snapshot_bytes, relative_box_to_absolute
 
 logger = logging.getLogger(__name__)
+
+MEDIA_ERROR_LOG_INTERVAL = 60
+
+
+### Writing
+
+
+class MediaErrorLog:
+    """Log media write failures without flooding the log.
+
+    A failing disk rejects every write, so each kind of error is logged at most
+    once per interval together with the number of failures skipped since then.
+    """
+
+    def __init__(self, interval: float = MEDIA_ERROR_LOG_INTERVAL) -> None:
+        self.interval = interval
+        self._lock = threading.Lock()
+        # errno -> (time of the last log message, failures skipped since)
+        self._errors: dict[int | None, tuple[float, int]] = {}
+
+    def log(self, path: str, err: OSError) -> None:
+        """Report a failed write, unless the same error was logged recently."""
+        now = time.monotonic()
+
+        with self._lock:
+            last_logged, skipped = self._errors.get(err.errno, (None, 0))
+            if last_logged is not None and now - last_logged < self.interval:
+                self._errors[err.errno] = (last_logged, skipped + 1)
+                return
+            self._errors[err.errno] = (now, 0)
+
+        logger.error(
+            "Failed to write %s, skipping it: %s (%d similar errors not logged)",
+            path,
+            err.strerror or err,
+            skipped,
+        )
+
+
+_media_error_log = MediaErrorLog()
+
+
+def ensure_media_dir(directory: str) -> bool:
+    """Create a media directory, logging instead of raising when that fails.
+
+    Args:
+        directory: Directory to create, including missing parents
+
+    Returns:
+        Whether the directory exists
+    """
+    try:
+        os.makedirs(directory, exist_ok=True)
+    except OSError as err:
+        _media_error_log.log(directory, err)
+        return False
+
+    return True
+
+
+def write_media_file(path: str, data: bytes) -> bool:
+    """Write a media file, skipping it when the storage fails.
+
+    Detection and recording depend on the threads that save these files, so an
+    unavailable or full disk must only cost the file itself.
+
+    Args:
+        path: Destination, missing parent directories are created
+        data: Encoded file contents
+
+    Returns:
+        Whether the file was written completely
+    """
+    if not ensure_media_dir(os.path.dirname(path)):
+        return False
+
+    try:
+        with open(path, "wb") as f:
+            f.write(data)
+    except OSError as err:
+        _media_error_log.log(path, err)
+        return False
+
+    return True
+
+
+### Reading
 
 
 def get_event_thumbnail_bytes(event: Event) -> bytes | None:

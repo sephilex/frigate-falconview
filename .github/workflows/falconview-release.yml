@@ -282,6 +282,7 @@ jobs:
             frigate.test.test_query_perf_and_affinity \
             frigate.test.test_storage \
             frigate.test.test_record_retention \
+            frigate.test.test_clips_write_failures \
             frigate.test.test_timeline \
             frigate.test.test_config \
             frigate.test.test_detection_runners \
@@ -337,6 +338,7 @@ jobs:
             frigate.test.test_query_perf_and_affinity \
             frigate.test.test_storage \
             frigate.test.test_record_retention \
+            frigate.test.test_clips_write_failures \
             frigate.test.test_falconview_telemetry \
             frigate.test.test_falconview_discover \
             frigate.test.test_falconview_hot_reload \
