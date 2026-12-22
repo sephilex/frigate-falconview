@@ -23,6 +23,7 @@ __all__ = [
     "LZ4_COLUMNS",
     "MIGRATIONS_PG_DIR",
     "SCHEMA_ADVISORY_LOCK_KEY",
+    "SQLITE_ONLY_MIGRATIONS",
     "apply_functions",
     "apply_lz4_compression",
     "check_collation",
@@ -100,6 +101,10 @@ FALCONVIEW_MIGRATIONS: tuple[str, ...] = (
     "500_fv_create_notify_tables",
     "501_fv_recordings_summary_covering",
 )
+
+# SQLite-only FalconView migrations whose index or tuning effect is already
+# covered on PostgreSQL by baseline.sql and earlier PostgreSQL migrations.
+SQLITE_ONLY_MIGRATIONS: tuple[str, ...] = ("501_fv_recordings_summary_covering",)
 
 MIGRATIONS_PG_DIR = Path(frigate.db.migrations_pg.__file__).parent
 

@@ -42,7 +42,12 @@ from frigate.db.maintenance import (
     vacuum_if_needed_for_config,
 )
 from frigate.db.pg_compat import glob_to_like
-from frigate.db.pg_schema.schema import BASELINE_MIGRATIONS, MIGRATIONS_PG_DIR
+from frigate.db.pg_schema.schema import (
+    BASELINE_MIGRATIONS,
+    FALCONVIEW_MIGRATIONS,
+    MIGRATIONS_PG_DIR,
+    SQLITE_ONLY_MIGRATIONS,
+)
 from frigate.db.postgres import (
     DEFAULT_POOL_SIZES,
     FrigatePostgresDatabase,
@@ -500,11 +505,29 @@ class TestMigrationsLayout(unittest.TestCase):
             if name[:3].isdigit()
             and name.endswith(".py")
             and name[:-3] not in BASELINE_MIGRATIONS
+            and name[:-3] not in SQLITE_ONLY_MIGRATIONS
         }
         postgres = {
             name for name in os.listdir(MIGRATIONS_PG_DIR) if name[:3].isdigit()
         }
         self.assertEqual(later - postgres, set())
+
+    def test_sqlite_only_migrations_exist_and_are_registered(self):
+        upstream_dir = os.path.join(os.path.dirname(__file__), "..", "..", "migrations")
+        upstream = {
+            name[:-3]
+            for name in os.listdir(upstream_dir)
+            if name[:3].isdigit() and name.endswith(".py")
+        }
+        postgres = {
+            name[:-3]
+            for name in os.listdir(MIGRATIONS_PG_DIR)
+            if name[:3].isdigit() and name.endswith(".py")
+        }
+        for name in SQLITE_ONLY_MIGRATIONS:
+            self.assertIn(name, upstream)
+            self.assertIn(name, FALCONVIEW_MIGRATIONS)
+            self.assertNotIn(name, postgres)
 
 
 class TestSqliteImportGuard(unittest.TestCase):
