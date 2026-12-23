@@ -76,6 +76,7 @@ from frigate.ptz.autotrack import PtzAutoTrackerThread
 from frigate.ptz.onvif import OnvifController
 from frigate.record.cleanup import RecordingCleanup
 from frigate.record.export import migrate_exports
+from frigate.record.outage_monitor import RecordingOutageMonitor
 from frigate.record.record import RecordProcess
 from frigate.review.review import ReviewProcess
 from frigate.stats.emitter import StatsEmitter
@@ -425,6 +426,12 @@ class FrigateApp:
         self.record_cleanup = RecordingCleanup(self.config, self.stop_event)
         self.record_cleanup.start()
 
+    def start_recording_outage_monitor(self) -> None:
+        self.recording_outage_monitor = RecordingOutageMonitor(
+            self.config_holder, self.dispatcher, self.stop_event
+        )
+        self.recording_outage_monitor.start()
+
     def start_storage_maintainer(self) -> None:
         self.storage_maintainer = StorageMaintainer(self.config, self.stop_event)
         self.storage_maintainer.start()
@@ -593,6 +600,7 @@ class FrigateApp:
         self.profile_manager.restore_persisted_profile()
         self.dispatcher.restore_runtime_state()
 
+        self.start_recording_outage_monitor()
         self.init_auth()
 
         try:
@@ -677,6 +685,7 @@ class FrigateApp:
 
         self.event_cleanup.join()
         self.record_cleanup.join()
+        self.recording_outage_monitor.join()
         self.stats_emitter.join()
         self.frigate_watchdog.join()
         self.camera_maintainer.join()

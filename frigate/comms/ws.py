@@ -151,10 +151,12 @@ _WS_GLOBAL_OUTBOUND_TOPICS = frozenset(
 
 # Topics that restricted roles must never receive. Birdseye composites span
 # all cameras, so the existing JSMPEG policy already restricts birdseye access
-# to unrestricted roles; the layout broadcast follows the same rule.
+# to unrestricted roles; the layout broadcast follows the same rule. Recording
+# outages list every affected camera in one message.
 _WS_UNRESTRICTED_ONLY_TOPICS = frozenset(
     {
         "birdseye_layout",
+        "recording_outage",
     }
 )
 

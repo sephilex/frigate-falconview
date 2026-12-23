@@ -57,6 +57,10 @@ DEFAULT_STOP_TIMEOUT_SECONDS = 5.0
 # a 12 hour expiry leaves a wide margin for clock skew on the push service.
 VAPID_CLAIM_EXPIRY_SECONDS = 12 * 3600
 VAPID_REFRESH_INTERVAL_SECONDS = 3600
+# How long push services keep outage messages for devices that are offline
+RECORDING_OUTAGE_TTL_SECONDS = 12 * 3600
+RECORDING_OUTAGE_MAX_LISTED_CAMERAS = 5
+RECORDING_OUTAGE_MAX_NAME_LENGTH = 40
 
 _BREAKER_CLOSED = "closed"
 _BREAKER_OPEN = "open"
@@ -1108,6 +1112,10 @@ class WebPushClient(Communicator):
                 logger.debug(f"Notifications for {camera} are currently suspended.")
                 return
             self.send_camera_monitoring(decoded)
+        elif topic == "recording_outage":
+            # Never held back by a suspension, it is rare and means that
+            # footage is being lost
+            self.send_recording_outage(json.loads(payload))
         elif topic == "notification_test":
             if not self.config.notifications.enabled and not any(
                 cam.notifications.enabled for cam in self.config.cameras.values()
@@ -1529,6 +1537,96 @@ class WebPushClient(Communicator):
                 payload=payload,
                 title=title,
                 message=message,
+            )
+
+    def _format_recording_outage(
+        self, state: str, cameras: list[dict[str, Any]]
+    ) -> tuple[str, str]:
+        """Return the title and message for the cameras a user may see."""
+        labels: list[str] = []
+
+        for entry in cameras[:RECORDING_OUTAGE_MAX_LISTED_CAMERAS]:
+            camera: str = entry["camera"]
+            name: str = getattr(
+                self.config.cameras[camera], "friendly_name", None
+            ) or titlecase(camera.replace("_", " "))
+
+            if len(name) > RECORDING_OUTAGE_MAX_NAME_LENGTH:
+                name = f"{name[: RECORDING_OUTAGE_MAX_NAME_LENGTH - 3]}..."
+
+            if len(cameras) == 1:
+                subject = name
+
+            if state == "recovery":
+                hours, minutes = divmod(int(entry["duration"]) // 60, 60)
+                detail = f"after {hours}h {minutes}m" if hours else f"after {minutes}m"
+            else:
+                since = datetime.datetime.fromtimestamp(entry["start_time"])
+                detail = f"since {since.strftime('%b %d %H:%M')}"
+
+            labels.append(f"{name} ({detail})")
+
+        if len(cameras) > 1:
+            subject = f"{len(cameras)} Cameras"
+
+        listed = ", ".join(labels)
+
+        if len(cameras) > len(labels):
+            listed += f" and {len(cameras) - len(labels)} more"
+
+        if state == "recovery":
+            return f"Recording Restored: {subject}", f"Recording again on {listed}"
+
+        title = (
+            "Recording Outage Continues" if state == "reminder" else "Recording Outage"
+        )
+        return f"{title}: {subject}", f"No new recordings from {listed}"
+
+    def send_recording_outage(self, payload: dict[str, Any]) -> None:
+        """Notify users about recording outages of the cameras they may see.
+
+        Neither checks nor updates the cooldowns, which are meant for
+        frequent notifications such as alerts.
+        """
+        if not self.config.notifications.email:
+            return
+
+        cameras = [
+            entry
+            for entry in payload["cameras"]
+            if entry["camera"] in self.config.cameras
+            and self.config.cameras[entry["camera"]].notifications.enabled
+        ]
+
+        if not cameras:
+            return
+
+        self.check_registrations()
+
+        for user in self.web_pushers:
+            visible = [
+                entry
+                for entry in cameras
+                if self._user_has_camera_access(user, entry["camera"])
+            ]
+
+            if not visible:
+                logger.debug(
+                    "Skipping notification for user %s - no access to any camera "
+                    "with a recording outage",
+                    user,
+                )
+                continue
+
+            title, message = self._format_recording_outage(payload["type"], visible)
+            self.send_push_notification(
+                user=user,
+                payload={"type": payload["type"], "cameras": visible},
+                title=title,
+                message=message,
+                direct_url=f"/#{visible[0]['camera']}" if len(visible) == 1 else "/",
+                notification_type="recording_outage",
+                ttl=RECORDING_OUTAGE_TTL_SECONDS,
             )
 
     def stop(self) -> None:

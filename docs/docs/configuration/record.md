@@ -275,6 +275,70 @@ record:
 
 This configuration will retain recording segments that overlap with alerts and detections for 10 days. Because multiple tracked objects can reference the same recording segments, this avoids storing duplicate footage for overlapping tracked objects and reduces overall storage needs.
 
+## Recording Outage Alerts
+
+Frigate can send a notification when a camera that should be recording continuously has not stored any new recording for a while, and another one when it records again. This covers camera and network failures as well as problems inside Frigate itself, because it only checks whether new recordings keep arriving in the database. It is disabled by default.
+
+<ConfigTabs>
+<TabItem value="ui">
+
+Navigate to <NavPath path="Settings > Global configuration > Recording" />.
+
+| Field                                                      | Description                                                                          |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| **Recording outage alert > Enable recording outage alert** | Send notifications about recording outages                                           |
+| **Recording outage alert > Outage threshold**              | Minutes without any new recording before a notification is sent, at least 5          |
+| **Recording outage alert > Reminder interval**             | Hours between reminders while the outage continues, 0 to only send the first message |
+
+To exclude a camera, navigate to <NavPath path="Settings > Camera configuration > (select camera) > Recording" /> and turn off **Enable recording outage alert**.
+
+</TabItem>
+<TabItem value="yaml">
+
+```yaml
+record:
+  enabled: True
+  continuous:
+    days: 7
+  outage_alert:
+    enabled: True
+    threshold: 15 # <- minutes without new recordings before the notification
+    reminder_interval: 6 # <- hours between reminders, 0 to disable them
+
+cameras:
+  weak_wifi_camera:
+    record:
+      outage_alert:
+        enabled: False # <- only excludes this camera from outage alerts
+```
+
+</TabItem>
+</ConfigTabs>
+
+A camera is watched while it is enabled, recording is on, and `continuous` retention is above 0 days. Turning a camera or its recording off does not send any notification, and the threshold starts over when it is turned back on or Frigate restarts.
+
+Cameras that stop at about the same time are combined into one notification. An outage only ends once new recordings have kept arriving for 3 minutes, so a camera that keeps dropping out does not cause a new notification every time. Ongoing outages are remembered in `.recording_outage_state.json` next to the Frigate config, so a restart does not report them again.
+
+Notifications are delivered in two ways:
+
+- [Push notifications](/configuration/notifications) to the users who have access to the affected cameras. The camera must have notifications enabled, but the cooldown and temporarily suspended notifications do not hold them back.
+- The MQTT topic [`frigate/recording_outage`](/integrations/mqtt#frigaterecording_outage), for example for Home Assistant automations.
+
+:::warning
+
+- Nothing can be sent while Frigate itself is stopped or the host has no power. Use an external check if you need to be alerted about that.
+- Push notifications need internet access. They are lost if the push service cannot be reached when they are sent, until the next reminder.
+- Only the arrival of new recordings is checked, not whether the files can be played.
+- Cameras that only retain recordings of motion, alerts, or detections are not watched, because gaps are normal for them.
+
+:::
+
+:::note
+
+Versions of Frigate without this option reject the config as invalid if it is present. Remove every `outage_alert` section, including the ones below cameras and profiles, before going back to such a version.
+
+:::
+
 ## Can I have "continuous" recordings, but only at certain times?
 
 Using Frigate UI, Home Assistant, or MQTT, cameras can be automated to only record in certain situations or at certain times.

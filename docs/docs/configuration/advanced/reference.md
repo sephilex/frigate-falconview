@@ -597,6 +597,20 @@ record:
     # Optional: Quality of recording preview (default: shown below).
     # Options are: very_low, low, medium, high, very_high
     quality: medium
+  # Optional: Notifications about cameras that stop storing recordings
+  # NOTE: Only cameras with recording enabled and continuous retention above 0 days are watched.
+  # WARNING: Remove outage_alert before going back to a version that does not support it,
+  #          otherwise the config is rejected as invalid.
+  outage_alert:
+    # Optional: Enable recording outage alerts (default: shown below)
+    # Can be set per camera, for example to exclude a camera with a weak connection.
+    enabled: False
+    # Optional: Minutes without any new recording before a notification is sent (default: shown below)
+    # The minimum is 5.
+    threshold: 15
+    # Optional: Hours between reminders while the outage continues (default: shown below)
+    # Set to 0 to only send the first notification.
+    reminder_interval: 6
   # Optional: alert recording settings
   alerts:
     # Optional: Number of seconds before the alert to include (default: shown below)
