@@ -284,6 +284,7 @@ jobs:
             frigate.test.test_record_retention \
             frigate.test.test_clips_write_failures \
             frigate.test.http_api.test_http_config_set \
+            frigate.test.test_ipc_handler_errors \
             frigate.test.http_api.test_http_media \
             frigate.test.test_timeline \
             frigate.test.test_config \
@@ -342,6 +343,7 @@ jobs:
             frigate.test.test_record_retention \
             frigate.test.test_clips_write_failures \
             frigate.test.http_api.test_http_config_set \
+            frigate.test.test_ipc_handler_errors \
             frigate.test.test_falconview_telemetry \
             frigate.test.test_falconview_discover \
             frigate.test.test_falconview_hot_reload \
