@@ -113,7 +113,7 @@ class TestRecordingOutageNotifications(unittest.TestCase):
         self.assertEqual(client.notification_queue.qsize(), 3)
 
         for sent in client.notification_queue.queue:
-            self.assertEqual(sent.notification_type, "recording_outage")
+            self.assertEqual(sent.notification_type, "test")
             self.assertGreaterEqual(sent.ttl, 2 * 3600)
 
     def test_texts(self):

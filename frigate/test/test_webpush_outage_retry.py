@@ -1,4 +1,4 @@
-"""Tests for retrying recording outage pushes that no push service accepted.
+"""Tests for the format and the retries of recording outage pushes.
 
 They run the real Dispatcher, WebPushClient and outage monitor and only
 replace the network request that sends a push.
@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -36,7 +37,7 @@ OFFLINE = requests.ConnectionError("network is unreachable")
 def _config() -> FrigateConfig:
     return FrigateConfig(
         mqtt={"enabled": False},
-        notifications={"enabled": True, "email": "user@example.com"},
+        notifications={"enabled": True, "email": "user@example.com", "cooldown": 0},
         record={
             "enabled": True,
             "continuous": {"days": 7},
@@ -79,7 +80,7 @@ class ScriptedPusher(FakePusher):
         self.status = 201
 
 
-class TestOutagePushRetry(unittest.TestCase):
+class _OutagePushTestCase(unittest.TestCase):
     def setUp(self) -> None:
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
@@ -153,6 +154,8 @@ class TestOutagePushRetry(unittest.TestCase):
     def _titles(self, pusher: ScriptedPusher) -> list[str]:
         return [push["title"] for push in pusher.accepted]
 
+
+class TestOutagePushRetry(_OutagePushTestCase):
     # failures
 
     def test_retries_after_the_component_raised(self):
@@ -409,6 +412,194 @@ class TestOutagePushRetry(unittest.TestCase):
 
         self.assertEqual(self._titles(self.phone), ["Recording Outage: 2 Cameras"])
         self.assertEqual(self.mqtt.publish.call_count, 1)
+
+
+class StrictPusher(ScriptedPusher):
+    """A push service that only knows the notification types of upstream."""
+
+    def send(self, headers, ttl, data, timeout):
+        push = json.loads(data)
+
+        if push["type"] != "test" and not (push["type"] == "alert" and push["id"]):
+            self.status = 400
+            self.content = b'{"error": {"code": "INVALID_NOTIFICATION_SCHEMA"}}'
+
+        return super().send(headers, ttl, data, timeout)
+
+
+class TestOutagePushFormat(_OutagePushTestCase):
+    def test_strict_push_service_accepts_every_message(self):
+        phone = StrictPusher("https://push.example.com/t/phone")
+        self._set_up(phone)
+
+        for count, message_type in enumerate(("outage", "reminder", "recovery"), 1):
+            self._publish(message_type, "front")
+            self._wait_for_failures(phone, count=count)
+
+        self._wait_for_idle()
+        self.assertEqual(
+            self._titles(phone),
+            [
+                "Recording Outage: Front",
+                "Recording Outage Continues: Front",
+                "Recording Restored: Front",
+            ],
+        )
+        self.assertEqual(phone.send_count, 3)
+        self.assertEqual({call["ttl"] for call in phone.calls}, {12 * 3600})
+        self.assertEqual(
+            set(phone.accepted[0]),
+            {"title", "message", "direct_url", "image", "id", "type"},
+        )
+        self.assertEqual(phone.accepted[0]["direct_url"], "/#front")
+        # an alert would be opened as the review item with that id
+        self.assertEqual({push["type"] for push in phone.accepted}, {"test"})
+        self.assertTrue(all(push["id"] for push in phone.accepted))
+
+    def test_ids_are_unique_and_differ_from_review_ids(self):
+        self._set_up(self.phone)
+
+        # the clock can stand still or repeat between messages
+        with patch("frigate.comms.webpush._now", return_value=1718987129.308396):
+            for count in range(1, 21):
+                self._publish("outage", "front")
+                self._wait_for_failures(self.phone, count=count)
+
+        ids = [push["id"] for push in self.phone.accepted]
+        self.assertEqual(len(set(ids)), 20)
+
+        for push_id in ids:
+            self.assertRegex(push_id, r"^[0-9]+\.[0-9]{6}-[a-z0-9]+$")
+            self.assertLessEqual(len(push_id), 30)
+            # review and event ids always end in 6 random characters
+            self.assertNotRegex(push_id, r"-[a-z0-9]{6}$")
+
+    def test_retries_keep_the_id(self):
+        self.phone.raises = OFFLINE
+        self._set_up(self.phone)
+        self._publish("outage", *CAMERAS)
+        self._wait_for_failures(self.phone, count=2)
+        # still the same message after one of its cameras recovered
+        self._publish("recovery", "front")
+        self.phone.go_online()
+        self._wait_for_idle()
+
+        ids: dict[str, set[str]] = {
+            "Recording Outage": set(),
+            "Recording Restored": set(),
+        }
+
+        for call in self.phone.calls:
+            push = json.loads(call["data"])
+            ids[push["title"].split(":")[0]].add(push["id"])
+
+        self.assertEqual([len(found) for found in ids.values()], [1, 1])
+        self.assertTrue(all(all(found) for found in ids.values()))
+        self.assertNotEqual(*ids.values())
+
+    def test_every_device_gets_the_same_id(self):
+        client = self._set_up(self.phone, self.tablet)
+        client.web_pushers = {"admin": [self.phone], "viewer": [self.tablet]}
+        self._publish("outage", "front")
+        self._wait_for_failures(self.phone, self.tablet)
+        self.assertEqual(self.phone.accepted[0]["id"], self.tablet.accepted[0]["id"])
+
+    def test_mqtt_and_websocket_payload_is_unchanged(self):
+        self._set_up(self.phone)
+        payload = json.dumps(
+            {
+                "type": "outage",
+                "cameras": [{"camera": "front", "start_time": 1.8e9, "duration": 960}],
+            }
+        )
+        self.dispatcher.publish("recording_outage", payload)
+        self._wait_for_failures(self.phone)
+
+        for communicator in (self.mqtt, self.websocket):
+            communicator.publish.assert_called_once_with(
+                "recording_outage", payload, False
+            )
+
+    def test_other_notifications_are_unchanged(self):
+        client = self._set_up(self.phone)
+        front = self.config.cameras["front"]
+        front.semantic_search.triggers = {
+            "car": SimpleNamespace(actions=["notification"])
+        }
+        review = {
+            "id": "1718987129.308396-fqk5ka",
+            "camera": "front",
+            "severity": "alert",
+            "thumb_path": "/media/frigate/clips/review/thumb.webp",
+            "data": {"objects": ["person"], "sub_labels": [], "zones": ["yard"]},
+        }
+        messages = [
+            ("notification_test", ""),
+            (
+                "camera_monitoring",
+                json.dumps({"camera": "front", "message": "Someone is here"}),
+            ),
+            (
+                "triggers",
+                json.dumps(
+                    {
+                        "name": "car",
+                        "camera": "front",
+                        "event_id": "1.2-abcdef",
+                        "type": "thumbnail",
+                        "score": 0.85,
+                    }
+                ),
+            ),
+            (
+                "reviews",
+                json.dumps({"type": "new", "before": review, "after": review}),
+            ),
+        ]
+
+        for count, (topic, payload) in enumerate(messages, 1):
+            self.dispatcher.publish(topic, payload)
+            self._wait_for_failures(self.phone, count=count)
+
+        self.assertEqual(client.last_notification_time > 0, True)
+        self.assertEqual([call["ttl"] for call in self.phone.calls], [0, 0, 0, 0])
+        self.assertEqual(
+            self.phone.accepted,
+            [
+                {
+                    "title": "Test Notification",
+                    "message": "This is a test notification from Frigate.",
+                    "direct_url": "/",
+                    "image": "",
+                    "id": "",
+                    "type": "test",
+                },
+                {
+                    "title": "Front: Monitoring Alert",
+                    "message": "Someone is here",
+                    "direct_url": "",
+                    "image": "",
+                    "id": "",
+                    "type": "alert",
+                },
+                {
+                    "title": "car triggered on Front",
+                    "message": "Thumbnail trigger fired for Front with score 0.85",
+                    "direct_url": "/explore?event_id=1.2-abcdef",
+                    "image": "clips/triggers/front/1.2-abcdef.webp",
+                    "id": "",
+                    "type": "alert",
+                },
+                {
+                    "title": "Person detected in Yard",
+                    "message": "Detected on Front",
+                    "direct_url": "/#front",
+                    "image": "/clips/review/thumb.webp",
+                    "id": "1718987129.308396-fqk5ka",
+                    "type": "alert",
+                },
+            ],
+        )
 
 
 if __name__ == "__main__":
