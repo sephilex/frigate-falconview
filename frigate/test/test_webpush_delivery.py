@@ -53,9 +53,15 @@ def _subscription(endpoint: str, auth: str = VALID_AUTH) -> dict[str, Any]:
 
 
 class FakeResponse:
-    def __init__(self, status_code: int, headers: dict[str, str] | None = None):
+    def __init__(
+        self,
+        status_code: int,
+        headers: dict[str, str] | None = None,
+        content: bytes = b"",
+    ):
         self.status_code = status_code
         self.headers = headers or {}
+        self.content = content
 
 
 class FakePusher:
@@ -69,6 +75,7 @@ class FakePusher:
         raises: BaseException | None = None,
         gate: threading.Event | None = None,
         headers: dict[str, str] | None = None,
+        content: bytes = b"",
     ) -> None:
         self.subscription_info = {"endpoint": endpoint}
         self.status = status
@@ -76,6 +83,7 @@ class FakePusher:
         self.raises = raises
         self.gate = gate
         self.headers = headers
+        self.content = content
         self.lock = threading.Lock()
         self.calls: list[dict[str, Any]] = []
         self.finished: list[float] = []
@@ -96,7 +104,7 @@ class FakePusher:
                 time.sleep(self.delay)
             if self.raises is not None:
                 raise self.raises
-            return FakeResponse(self.status, self.headers)
+            return FakeResponse(self.status, self.headers, self.content)
         finally:
             with self.lock:
                 self.active -= 1
@@ -665,6 +673,103 @@ class TestLogRedaction(unittest.TestCase):
         self.assertTrue(any(_endpoint_short_id(f"{base}1") in m for m in warnings))
         self.assertTrue(any(_endpoint_short_id(f"{base}4") in m for m in warnings))
         self.assertTrue(all("push.example.com" in m for m in warnings))
+
+
+class TestErrorCodeLogging(unittest.TestCase):
+    ENDPOINT = "https://push.example.com/wpush/SECRETTOKEN"
+
+    def _deliver(self, content: Any, status: int = 400) -> str:
+        """Deliver to a service that answers with the content, return the log."""
+        lane = _HostLane("push.example.com", _EndpointBreakerRegistry(), MagicMock())
+        pusher = FakePusher(self.ENDPOINT, status=status, content=content)
+
+        with self.assertLogs("frigate.comms.webpush", level="DEBUG") as logs:
+            self.assertFalse(lane._deliver(_task(pusher)))
+
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(lane._breaker.state_of(self.ENDPOINT), "closed")
+        return logs.records[0].getMessage()
+
+    def test_error_code_is_logged_without_the_rest_of_the_body(self):
+        for body in (
+            {
+                "error": {
+                    "code": "INVALID_NOTIFICATION_SCHEMA",
+                    "message": "SECRETBODY",
+                    "requestId": "SECRETREQUEST",
+                },
+                "endpoint": self.ENDPOINT,
+            },
+            {"code": "INVALID_NOTIFICATION_SCHEMA", "requestId": "SECRETREQUEST"},
+        ):
+            with self.subTest(body=body):
+                message = self._deliver(json.dumps(body).encode())
+                self.assertTrue(
+                    message.endswith(", error code INVALID_NOTIFICATION_SCHEMA"),
+                    message,
+                )
+                self.assertNotIn("SECRET", message)
+                self.assertNotIn("wpush", message)
+
+    def test_unusable_bodies_are_ignored(self):
+        def code(value: Any) -> bytes:
+            return json.dumps({"error": {"code": value}}).encode()
+
+        for content in (
+            b"",
+            b"SECRETBODY",
+            b"\xff\xfe\x00",
+            b"[" * 4000,
+            b'"SECRET"',
+            b"null",
+            b'{"error": "SECRET"}',
+            b'{"error": ["SECRET"]}',
+            code(400),
+            code(None),
+            code(["SECRET"]),
+            code(""),
+            code("SECRET CODE"),
+            code("SECRET\n"),
+            code("SECRÉT"),
+            code("https://push.example.com/SECRET"),
+            code("SECRET" * 20),
+            json.dumps({"code": "SECRET", "pad": "x" * 1_000_000}).encode(),
+            None,
+            "SECRET",
+            MagicMock(),
+        ):
+            with self.subTest(content=repr(content)[:60]):
+                message = self._deliver(content)
+                self.assertIn(" :: 400 after ", message)
+                self.assertTrue(message.endswith(" ms"), message)
+                self.assertNotIn("SECR", message)
+
+    def test_unreadable_body_does_not_stop_the_delivery(self):
+        class BrokenResponse:
+            status_code = 403
+
+            @property
+            def content(self) -> bytes:
+                raise RuntimeError("SECRETBODY")
+
+        lane = _HostLane("push.example.com", _EndpointBreakerRegistry(), MagicMock())
+        pusher = FakePusher(self.ENDPOINT)
+
+        with (
+            patch.object(pusher, "send", return_value=BrokenResponse()),
+            self.assertLogs("frigate.comms.webpush", level="DEBUG") as logs,
+        ):
+            self.assertFalse(lane._deliver(_task(pusher)))
+
+        self.assertEqual(len(logs.records), 1)
+        self.assertNotIn("SECRET", logs.records[0].getMessage())
+
+    def test_statuses_with_their_own_handling_do_not_log_a_code(self):
+        content = b'{"error": {"code": "SOME_CODE"}}'
+
+        for status in (404, 410, 429, 503):
+            with self.subTest(status=status):
+                self.assertNotIn("SOME_CODE", self._deliver(content, status))
 
 
 class TestStaleAndOverflow(unittest.TestCase):

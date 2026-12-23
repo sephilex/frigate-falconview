@@ -8,6 +8,9 @@ import logging
 import math
 import os
 import queue
+import random
+import re
+import string
 import threading
 import time
 from collections.abc import Callable
@@ -64,6 +67,8 @@ RECORDING_OUTAGE_TTL_SECONDS = 12 * 3600
 RECORDING_OUTAGE_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0)
 RECORDING_OUTAGE_MAX_LISTED_CAMERAS = 5
 RECORDING_OUTAGE_MAX_NAME_LENGTH = 40
+# Larger responses of push services are not searched for an error code
+MAX_ERROR_BODY_BYTES = 4096
 
 _BREAKER_CLOSED = "closed"
 _BREAKER_OPEN = "open"
@@ -78,6 +83,17 @@ def _user_database() -> Any:
 def _now() -> float:
     """Return the wall clock time, isolated so tests can pin it."""
     return time.time()
+
+
+def _new_outage_id() -> str:
+    """Return a unique id for an outage message in the style of review ids.
+
+    Browsers replace notifications with the same id, so a repeated push is only
+    shown once. Review ids end in only 6 random characters, so this can never be
+    the id of a review item.
+    """
+    rand_id = "".join(random.choices(string.ascii_lowercase + string.digits, k=6))
+    return f"{_now():.6f}-outage{rand_id}"
 
 
 class _DeliveryTracker:
@@ -124,6 +140,8 @@ class _OutageMessage:
 
     state: str
     cameras: list[dict[str, Any]]
+    # shared by all attempts, so that devices can recognize a repeated push
+    id: str = field(default_factory=_new_outage_id)
     attempts: int = 0
     # monotonic time of the next attempt, None while one is running
     retry_at: float | None = None
@@ -194,6 +212,38 @@ def _endpoint_host(endpoint: str) -> str:
 def _endpoint_short_id(endpoint: str) -> str:
     """Return a short stable hash that identifies an endpoint in logs."""
     return hashlib.sha256(endpoint.encode("utf-8")).hexdigest()[:8]
+
+
+def _parse_error_code(resp: Any) -> str | None:
+    """Return the error code from the response of a push service, if it has one.
+
+    Nothing else may be logged, since the body can contain the endpoint, tokens,
+    or request ids.
+    """
+    try:
+        content = resp.content
+
+        if not isinstance(content, bytes) or len(content) > MAX_ERROR_BODY_BYTES:
+            return None
+
+        body = json.loads(content)
+    except Exception:
+        # reading the reason must never get in the way of the delivery
+        return None
+
+    if not isinstance(body, dict):
+        return None
+
+    error = body.get("error")
+
+    for code in (
+        error.get("code") if isinstance(error, dict) else None,
+        body.get("code"),
+    ):
+        if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_]{1,40}", code):
+            return code
+
+    return None
 
 
 def _parse_retry_after(header_value: str | None, now: float) -> float | None:
@@ -658,13 +708,15 @@ class _HostLane:
             else:
                 self._breaker.record_neutral(task.endpoint)
                 recorded = True
+                code = _parse_error_code(resp) if 400 <= status < 500 else None
                 logger.warning(
-                    "Failed to send notification to %s via %s (%s) :: %d after %d ms",
+                    "Failed to send notification to %s via %s (%s) :: %d after %d ms%s",
                     task.user,
                     host,
                     short_id,
                     status,
                     elapsed_ms,
+                    f", error code {code}" if code else "",
                 )
         finally:
             # A BaseException escaping send() must still release a half open
@@ -1727,7 +1779,11 @@ class WebPushClient(Communicator):
         failed = False
 
         with self._outage_lock:
-            payload = {"type": message.state, "cameras": message.cameras}
+            payload = {
+                "type": message.state,
+                "id": message.id,
+                "cameras": message.cameras,
+            }
 
         try:
             self.send_recording_outage(payload, tracker)
@@ -1781,7 +1837,7 @@ class WebPushClient(Communicator):
         they are rare and mean that footage is being lost.
 
         Args:
-            payload: Message type and the affected cameras
+            payload: Message type and id, and the affected cameras
             tracker: Learns whether any push service accepted the message
         """
         if not self.config.notifications.email:
@@ -1819,11 +1875,14 @@ class WebPushClient(Communicator):
             title, message = self._format_recording_outage(payload["type"], visible)
             self.send_push_notification(
                 user=user,
-                payload={"type": payload["type"], "cameras": visible},
+                payload={"after": {"id": payload["id"]}},
                 title=title,
                 message=message,
                 direct_url=f"/#{visible[0]['camera']}" if len(visible) == 1 else "/",
-                notification_type="recording_outage",
+                # Third-party push relays reject types that upstream does not
+                # have, and treat an alert as the review item with its id. A
+                # test notification is shown as it is
+                notification_type="test",
                 ttl=RECORDING_OUTAGE_TTL_SECONDS,
                 tracker=tracker,
             )
