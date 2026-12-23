@@ -241,6 +241,7 @@ jobs:
                 frigate/storage.py \
                 frigate/record/cleanup.py \
                 frigate/record/record.py \
+                frigate/record/outage_monitor.py \
                 frigate/events/cleanup.py \
                 frigate/embeddings/lazy.py \
                 frigate/embeddings/embeddings.py \
@@ -285,6 +286,9 @@ jobs:
             frigate.test.test_clips_write_failures \
             frigate.test.http_api.test_http_config_set \
             frigate.test.test_ipc_handler_errors \
+            frigate.test.test_recording_outage_monitor \
+            frigate.test.test_webpush_recording_outage \
+            frigate.test.test_webpush_outage_retry \
             frigate.test.http_api.test_http_media \
             frigate.test.test_timeline \
             frigate.test.test_config \
@@ -344,6 +348,9 @@ jobs:
             frigate.test.test_clips_write_failures \
             frigate.test.http_api.test_http_config_set \
             frigate.test.test_ipc_handler_errors \
+            frigate.test.test_recording_outage_monitor \
+            frigate.test.test_webpush_recording_outage \
+            frigate.test.test_webpush_outage_retry \
             frigate.test.test_falconview_telemetry \
             frigate.test.test_falconview_discover \
             frigate.test.test_falconview_hot_reload \
