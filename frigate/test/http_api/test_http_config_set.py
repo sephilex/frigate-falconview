@@ -229,7 +229,7 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                 resp = client.put(
                     "/config/set",
                     json={
-                        "config_data": {"detect": {"fps": 15}},
+                        "config_data": {"detect": {"annotation_offset": 40}},
                         "update_topic": "config/cameras/*/detect",
                         "requires_restart": 0,
                     },
@@ -238,6 +238,7 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                 self.assertEqual(resp.status_code, 200)
                 data = resp.json()
                 self.assertTrue(data["success"])
+                self.assertNotIn("requires_restart", data)
 
                 # Verify publish_update called for each camera
                 self.assertEqual(mock_publisher.publish_update.call_count, 2)
@@ -253,6 +254,46 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
 
                 # Global publisher should NOT be called for wildcard
                 mock_publisher.publisher.publish.assert_not_called()
+        finally:
+            os.unlink(config_path)
+
+    @patch("frigate.api.app.find_config_file")
+    def test_wildcard_detect_fps_update_requires_restart(self, mock_find_config):
+        """A global detect.fps change is saved for restart, not broadcast.
+
+        Global detect width, height, and fps size every camera's ffmpeg command
+        and frame buffers, so they are never hot-reloaded even when the client
+        sends requires_restart=0.
+        """
+        config_path = self._write_config_file()
+        mock_find_config.return_value = config_path
+
+        try:
+            app, mock_publisher = self._create_app_with_publisher()
+            with AuthTestClient(app) as client:
+                resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {"detect": {"fps": 15}},
+                        "update_topic": "config/cameras/*/detect",
+                        "requires_restart": 0,
+                    },
+                )
+
+                self.assertEqual(resp.status_code, 200)
+                data = resp.json()
+                self.assertTrue(data["success"])
+                self.assertIs(data["requires_restart"], True)
+                self.assertEqual(
+                    data["restart_reason"], "Restart required for: detect.fps"
+                )
+
+                mock_publisher.publish_update.assert_not_called()
+                mock_publisher.publisher.publish.assert_not_called()
+
+            with open(config_path) as f:
+                saved = ruamel.yaml.YAML(typ="safe").load(f)
+            self.assertEqual(saved["detect"]["fps"], 15)
         finally:
             os.unlink(config_path)
 
@@ -299,6 +340,52 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                     "/config/set",
                     json={
                         "config_data": {
+                            "cameras": {
+                                "front_door": {"detect": {"annotation_offset": 40}}
+                            }
+                        },
+                        "update_topic": "config/cameras/front_door/detect",
+                        "requires_restart": 0,
+                    },
+                )
+
+                self.assertEqual(resp.status_code, 200)
+                self.assertNotIn("requires_restart", resp.json())
+
+                # Only one camera updated
+                self.assertEqual(mock_publisher.publish_update.call_count, 1)
+                topic, settings = mock_publisher.publish_update.call_args[0]
+                self.assertEqual(topic.camera, "front_door")
+                self.assertEqual(topic.update_type, CameraConfigUpdateEnum.detect)
+                self.assertEqual(settings.annotation_offset, 40)
+
+                # Global publisher should NOT be called
+                mock_publisher.publisher.publish.assert_not_called()
+        finally:
+            os.unlink(config_path)
+
+    @patch("frigate.api.app.calculate_camera_recycle_shm_plan")
+    @patch("frigate.api.app.find_config_file")
+    def test_camera_specific_detect_fps_recycles_one_camera(
+        self, mock_find_config, mock_shm_plan
+    ):
+        """A camera detect.fps change recycles that camera and no other.
+
+        The new fps only takes effect once the camera processes are rebuilt, so
+        the save also sends the sections derived from detect, then refresh.
+        """
+        config_path = self._write_config_file()
+        mock_find_config.return_value = config_path
+        # keep the result independent of the host's /dev/shm size
+        mock_shm_plan.return_value = {"feasible": True}
+
+        try:
+            app, mock_publisher = self._create_app_with_publisher()
+            with AuthTestClient(app) as client:
+                resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {
                             "cameras": {"front_door": {"detect": {"fps": 20}}}
                         },
                         "update_topic": "config/cameras/front_door/detect",
@@ -307,12 +394,36 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                 )
 
                 self.assertEqual(resp.status_code, 200)
+                self.assertNotIn("requires_restart", resp.json())
 
-                # Only one camera updated
-                self.assertEqual(mock_publisher.publish_update.call_count, 1)
-                topic = mock_publisher.publish_update.call_args[0][0]
-                self.assertEqual(topic.camera, "front_door")
-                self.assertEqual(topic.update_type, CameraConfigUpdateEnum.detect)
+                # refresh makes the camera maintainer rebuild the processes, so it
+                # must follow the section updates
+                published = [
+                    call[0] for call in mock_publisher.publish_update.call_args_list
+                ]
+                self.assertEqual(
+                    [topic.topic for topic, _ in published],
+                    [
+                        "config/cameras/front_door/detect",
+                        "config/cameras/front_door/motion",
+                        "config/cameras/front_door/objects",
+                        "config/cameras/front_door/refresh",
+                    ],
+                )
+
+                camera_config = app.frigate_config.cameras["front_door"]
+                self.assertEqual(camera_config.detect.fps, 20)
+                for (_, settings), expected in zip(
+                    published,
+                    [
+                        camera_config.detect,
+                        camera_config.motion,
+                        camera_config.objects,
+                        camera_config,
+                    ],
+                    strict=True,
+                ):
+                    self.assertIs(settings, expected)
 
                 # Global publisher should NOT be called
                 mock_publisher.publisher.publish.assert_not_called()
@@ -322,6 +433,9 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
     @patch("frigate.api.app.find_config_file")
     def test_wildcard_sends_merged_per_camera_config(self, mock_find_config):
         """Wildcard fan-out sends each camera's own merged config."""
+        # explicit override that must win over the new global value
+        self.minimal_config["cameras"]["back_yard"]["detect"]["annotation_offset"] = -20
+
         config_path = self._write_config_file()
         mock_find_config.return_value = config_path
 
@@ -331,7 +445,7 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                 resp = client.put(
                     "/config/set",
                     json={
-                        "config_data": {"detect": {"fps": 15}},
+                        "config_data": {"detect": {"annotation_offset": 40}},
                         "update_topic": "config/cameras/*/detect",
                         "requires_restart": 0,
                     },
@@ -339,10 +453,27 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
 
                 self.assertEqual(resp.status_code, 200)
 
-                for c in mock_publisher.publish_update.call_args_list:
-                    camera_detect_config = c[0][1]
-                    self.assertIsNotNone(camera_detect_config)
-                    self.assertTrue(hasattr(camera_detect_config, "fps"))
+                self.assertEqual(mock_publisher.publish_update.call_count, 2)
+                published = {
+                    call[0][0].camera: call[0][1]
+                    for call in mock_publisher.publish_update.call_args_list
+                }
+                self.assertEqual(set(published), {"front_door", "back_yard"})
+
+                # front_door inherits the new global value, back_yard keeps its
+                # override, and both keep their own resolution and fps
+                front_door = published["front_door"]
+                self.assertEqual(front_door.annotation_offset, 40)
+                self.assertEqual(
+                    (front_door.width, front_door.height, front_door.fps),
+                    (1920, 1080, 5),
+                )
+                back_yard = published["back_yard"]
+                self.assertEqual(back_yard.annotation_offset, -20)
+                self.assertEqual(
+                    (back_yard.width, back_yard.height, back_yard.fps),
+                    (1280, 720, 10),
+                )
         finally:
             os.unlink(config_path)
 
