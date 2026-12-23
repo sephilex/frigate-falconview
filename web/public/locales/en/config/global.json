@@ -1100,6 +1100,22 @@
         "description": "Preview quality level (very_low, low, medium, high, very_high)."
       }
     },
+    "outage_alert": {
+      "label": "Recording outage alert",
+      "description": "Notifications about cameras with continuous recording that stop storing recordings.",
+      "enabled": {
+        "label": "Enable recording outage alert",
+        "description": "Send a notification when a camera with continuous recording stops storing recordings, and another one when it records again."
+      },
+      "threshold": {
+        "label": "Outage threshold",
+        "description": "Minutes without any new recording before a notification is sent."
+      },
+      "reminder_interval": {
+        "label": "Reminder interval",
+        "description": "Hours between reminders while the outage continues. Set to 0 to only send the first notification."
+      }
+    },
     "enabled_in_config": {
       "label": "Original recording state",
       "description": "Indicates whether recording was enabled in the original static configuration."

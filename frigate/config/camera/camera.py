@@ -239,6 +239,16 @@ class CameraConfig(FrigateBaseModel):
     def ffmpeg_cmds(self) -> list[dict[str, list[str]]]:
         return self._ffmpeg_cmds
 
+    @property
+    def watch_recording_outages(self) -> bool:
+        """Whether the camera should store recordings all the time and alert if not."""
+        return (
+            self.enabled
+            and self.record.enabled
+            and self.record.continuous.days > 0
+            and self.record.outage_alert.enabled
+        )
+
     def get_formatted_name(self) -> str:
         """Return the friendly name if set, otherwise return a formatted version of the camera name."""
         if self.friendly_name:

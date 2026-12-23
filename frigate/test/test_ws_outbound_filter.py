@@ -106,6 +106,11 @@ class TestClassifyOutbound(unittest.TestCase):
     def test_birdseye_layout_is_unrestricted_only(self):
         self.assertEqual(self._classify("birdseye_layout"), ("unrestricted_only", None))
 
+    def test_recording_outage_is_unrestricted_only(self):
+        self.assertEqual(
+            self._classify("recording_outage"), ("unrestricted_only", None)
+        )
+
     # --- Camera-prefixed ---
 
     def test_camera_state_topic_resolves_to_camera(self):
@@ -720,6 +725,22 @@ class TestPublishEndToEnd(unittest.TestCase):
         self.client.publish(
             "birdseye_layout",
             json.dumps({"front_door": {"x": 0, "y": 0, "width": 1, "height": 1}}),
+        )
+        self.assertEqual(len(self.admin.sent), 1)
+        self.assertEqual(len(self.restricted.sent), 0)
+        self.assertEqual(len(self.anon.sent), 0)
+
+    def test_recording_outage_blocked_for_restricted_and_anon(self):
+        self.client.publish(
+            "recording_outage",
+            json.dumps(
+                {
+                    "type": "outage",
+                    "cameras": [
+                        {"camera": "front_door", "start_time": 1.0, "duration": 960}
+                    ],
+                }
+            ),
         )
         self.assertEqual(len(self.admin.sent), 1)
         self.assertEqual(len(self.restricted.sent), 0)

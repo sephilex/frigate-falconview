@@ -11,6 +11,7 @@ __all__ = [
     "ChaptersEnum",
     "RecordConfig",
     "RecordExportConfig",
+    "RecordOutageAlertConfig",
     "RecordPreviewConfig",
     "RecordQualityEnum",
     "EventsConfig",
@@ -110,6 +111,26 @@ class RecordExportConfig(FrigateBaseModel):
     )
 
 
+class RecordOutageAlertConfig(FrigateBaseModel):
+    enabled: bool = Field(
+        default=False,
+        title="Enable recording outage alert",
+        description="Send a notification when a camera with continuous recording stops storing recordings, and another one when it records again.",
+    )
+    threshold: int = Field(
+        default=15,
+        ge=5,
+        title="Outage threshold",
+        description="Minutes without any new recording before a notification is sent.",
+    )
+    reminder_interval: int = Field(
+        default=6,
+        ge=0,
+        title="Reminder interval",
+        description="Hours between reminders while the outage continues. Set to 0 to only send the first notification.",
+    )
+
+
 class RecordConfig(FrigateBaseModel):
     enabled: bool = Field(
         default=False,
@@ -150,6 +171,11 @@ class RecordConfig(FrigateBaseModel):
         default_factory=RecordPreviewConfig,
         title="Preview config",
         description="Settings controlling the quality of recording previews shown in the UI.",
+    )
+    outage_alert: RecordOutageAlertConfig = Field(
+        default_factory=RecordOutageAlertConfig,
+        title="Recording outage alert",
+        description="Notifications about cameras with continuous recording that stop storing recordings.",
     )
     enabled_in_config: bool | None = Field(
         default=None,

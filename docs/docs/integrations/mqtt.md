@@ -280,6 +280,27 @@ Message published when a trigger defined in a camera's `semantic_search` configu
 }
 ```
 
+### `frigate/recording_outage`
+
+Message published when cameras with [recording outage alerts](/configuration/record#recording-outage-alerts) enabled stop storing recordings, and when they record again. Cameras that are affected at about the same time are combined into one message. The message is not retained.
+
+```json
+{
+  "type": "outage", // outage, reminder, recovery
+  "cameras": [
+    {
+      "camera": "front_door",
+      "start_time": 1718987129.308396, // when the outage started
+      "duration": 960 // seconds the outage has lasted so far, or in total for recovery
+    }
+  ]
+}
+```
+
+- `outage`: no new recordings for at least the configured threshold
+- `reminder`: the outage is still ongoing, repeated at the configured interval
+- `recovery`: new recordings have been arriving again for at least 3 minutes
+
 ### `frigate/stats`
 
 Same data available at `/api/stats` published at a configurable interval.
