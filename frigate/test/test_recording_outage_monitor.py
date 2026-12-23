@@ -59,19 +59,14 @@ def _config(
 
 
 class FakeDispatcher:
-    """Collects published messages, or fails while an error is set."""
+    """Collects published messages."""
 
     def __init__(self) -> None:
         self.messages: list[dict[str, Any]] = []
         self.attempts = 0
-        self.error: Exception | None = None
 
     def publish(self, topic: str, payload: Any, retain: bool = False) -> None:
         self.attempts += 1
-
-        if self.error is not None:
-            raise self.error
-
         assert topic == "recording_outage"
         assert retain is False
         self.messages.append(json.loads(payload))
@@ -386,34 +381,6 @@ class OutageMonitorTests:
 
         self.assertEqual(self._types(), ["outage"])
         self.assertEqual(self._cameras(), ["front", "back", "garage"])
-        self._run(10, ("front", "back", "garage"))
-        self.assertEqual(self._types(), ["outage", "recovery"])
-
-    def test_failed_message_is_sent_again(self):
-        self.dispatcher.error = RuntimeError("socket closed")
-        self._run(17)
-        self.assertEqual(self.dispatcher.attempts, 1)
-        self.assertFalse(os.path.exists(self.state_path))
-
-        self.dispatcher.error = None
-        self._run(3)
-        self.assertEqual(self._types(), ["outage"])
-        self.assertEqual(len(self._state()), 3)
-
-    def test_failed_messages_back_off(self):
-        self.dispatcher.error = RuntimeError("socket closed")
-        self._run(17 + 2 * 60)
-        self.assertLess(self.dispatcher.attempts, 15)
-        self.dispatcher.error = None
-        self._run(16)
-        self.assertEqual(self._types(), ["outage"])
-
-    def test_failed_recovery_is_sent_again(self):
-        self._run(20)
-        self.dispatcher.error = RuntimeError("socket closed")
-        self._run(6, ("front", "back", "garage"))
-        self.assertEqual(len(self._state()), 3)
-        self.dispatcher.error = None
         self._run(10, ("front", "back", "garage"))
         self.assertEqual(self._types(), ["outage", "recovery"])
 

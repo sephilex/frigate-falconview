@@ -2,7 +2,6 @@
 
 import datetime
 import json
-import queue
 import threading
 import unittest
 from types import SimpleNamespace
@@ -18,6 +17,7 @@ def _camera(friendly_name: str | None = None, notifications: bool = True) -> Any
     return SimpleNamespace(
         friendly_name=friendly_name,
         notifications=SimpleNamespace(enabled=notifications, cooldown=3600),
+        watch_recording_outages=True,
     )
 
 
@@ -41,7 +41,7 @@ class TestRecordingOutageNotifications(unittest.TestCase):
         client.last_camera_notification_time = dict.fromkeys(cameras, 0)
         client.last_notification_time = 0
         client.check_registrations = MagicMock()
-        client.notification_queue = queue.Queue()
+        client._init_delivery()
         return client
 
     def _publish(

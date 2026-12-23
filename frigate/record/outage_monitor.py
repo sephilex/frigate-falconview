@@ -14,7 +14,6 @@ from typing import Any
 from peewee import fn
 
 from frigate.comms.dispatcher import Dispatcher
-from frigate.config import CameraConfig
 from frigate.config.holder import ConfigHolder
 from frigate.const import REPLAY_CAMERA_PREFIX
 from frigate.db.connection import release_pooled_connection
@@ -36,7 +35,6 @@ MAX_PROGRESS_GAP_SECONDS = 150
 REMINDER_MERGE_SECONDS = 900
 # segments are stored after they end, so look back this far for new ones
 CLOCK_FALLBACK_LOOKBACK_SECONDS = 300
-MAX_RETRY_SECONDS = 900
 
 
 @dataclass
@@ -57,16 +55,6 @@ class _CameraState:
     outage_start_time: float = 0.0  # wall clock, as it was reported
     last_notified: float = 0.0
     recovering_since: float | None = None
-
-
-def _is_watched(camera: CameraConfig) -> bool:
-    """Return whether a camera should be storing recordings all the time."""
-    return (
-        camera.enabled
-        and camera.record.enabled
-        and camera.record.continuous.days > 0
-        and camera.record.outage_alert.enabled
-    )
 
 
 class RecordingOutageMonitor(threading.Thread):
@@ -102,8 +90,6 @@ class RecordingOutageMonitor(threading.Thread):
         self._save_failed = False
         # message types that wait one check for more cameras to join
         self._gathering: set[str] = set()
-        self._retry_at = -math.inf
-        self._retry_delay = CHECK_INTERVAL_SECONDS
 
     def run(self) -> None:
         """Check until Frigate stops, no error may end this thread."""
@@ -135,7 +121,8 @@ class RecordingOutageMonitor(threading.Thread):
         watched = [
             name
             for name, camera in list(config.cameras.items())
-            if not name.startswith(REPLAY_CAMERA_PREFIX) and _is_watched(camera)
+            if not name.startswith(REPLAY_CAMERA_PREFIX)
+            and camera.watch_recording_outages
         ]
         now = self._monotonic()
 
@@ -169,7 +156,7 @@ class RecordingOutageMonitor(threading.Thread):
                     failed.append(name)
                     error = err
         finally:
-            release_pooled_connection(Recordings._meta.database)
+            release_pooled_connection(Recordings._meta.database)  # type: ignore[attr-defined]
 
         if failed:
             logger.warning(
@@ -265,9 +252,6 @@ class RecordingOutageMonitor(threading.Thread):
         recovered = self._gather("recovery", recovered)
         stopped = self._gather("outage", stopped)
 
-        if now < self._retry_at:
-            return
-
         if recovered and self._send("recovery", recovered, now):
             for name in recovered:
                 state = self._cameras[name]
@@ -307,8 +291,8 @@ class RecordingOutageMonitor(threading.Thread):
         return names
 
     def _send(self, message_type: str, names: list[str], now: float) -> bool:
-        """Publish one message, returning whether that worked."""
-        if self.stop_event.is_set() or now < self._retry_at:
+        """Publish one message, returning False during shutdown."""
+        if self.stop_event.is_set():
             return False
 
         cameras: list[dict[str, Any]] = []
@@ -333,24 +317,12 @@ class RecordingOutageMonitor(threading.Thread):
                 }
             )
 
-        try:
-            self.dispatcher.publish(
-                RECORDING_OUTAGE_TOPIC,
-                json.dumps({"type": message_type, "cameras": cameras}),
-            )
-        except Exception:
-            # Some communicators may already have delivered the message, so do
-            # not repeat it every minute if another one keeps failing
-            logger.exception(
-                "Failed to send recording %s message, trying again in %d seconds",
-                message_type,
-                self._retry_delay,
-            )
-            self._retry_at = now + self._retry_delay
-            self._retry_delay = min(self._retry_delay * 2, MAX_RETRY_SECONDS)
-            return False
-
-        self._retry_delay = CHECK_INTERVAL_SECONDS
+        # Never raises, communicators handle their own failures. The push client
+        # keeps trying on its own threads until a push service accepts it
+        self.dispatcher.publish(
+            RECORDING_OUTAGE_TOPIC,
+            json.dumps({"type": message_type, "cameras": cameras}),
+        )
         self._gathering.discard(message_type)
         self._save_pending = True
         logger.log(

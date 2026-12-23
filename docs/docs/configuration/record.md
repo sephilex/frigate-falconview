@@ -327,7 +327,7 @@ Notifications are delivered in two ways:
 :::warning
 
 - Nothing can be sent while Frigate itself is stopped or the host has no power. Use an external check if you need to be alerted about that.
-- Push notifications need internet access. They are lost if the push service cannot be reached when they are sent, until the next reminder.
+- Push notifications need internet access. If no push service accepts one, for example because the router failed together with the cameras, Frigate keeps trying at intervals of up to 5 minutes. It stops once at least one subscribed device's push service has accepted it, or when a newer message about the same cameras replaces it: after a recovery, only the recovery is sent. Undelivered notifications are not kept when Frigate restarts, so the next one is a reminder or the recovery.
 - Only the arrival of new recordings is checked, not whether the files can be played.
 - Cameras that only retain recordings of motion, alerts, or detections are not watched, because gaps are normal for them.
 

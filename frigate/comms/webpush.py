@@ -59,6 +59,9 @@ VAPID_CLAIM_EXPIRY_SECONDS = 12 * 3600
 VAPID_REFRESH_INTERVAL_SECONDS = 3600
 # How long push services keep outage messages for devices that are offline
 RECORDING_OUTAGE_TTL_SECONDS = 12 * 3600
+# Pauses before an outage message that no endpoint accepted is sent again. The
+# last one repeats and must not be shorter than the longest breaker pause
+RECORDING_OUTAGE_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (30.0, 60.0, 120.0, 300.0)
 RECORDING_OUTAGE_MAX_LISTED_CAMERAS = 5
 RECORDING_OUTAGE_MAX_NAME_LENGTH = 40
 
@@ -77,6 +80,55 @@ def _now() -> float:
     return time.time()
 
 
+class _DeliveryTracker:
+    """Reports once everything that belongs to one message was handled.
+
+    Every queued notification and delivery holds the tracker until it was
+    accepted, failed, or dropped for any reason.
+    """
+
+    def __init__(self, on_done: Callable[[bool, bool], None]) -> None:
+        """Start with one hold, owned by the caller.
+
+        Args:
+            on_done: Called with whether any endpoint accepted the message, and
+                whether anything failed
+        """
+        self._on_done = on_done
+        self._lock = threading.Lock()
+        self._holds = 1
+        self._accepted = False
+        self._failed = False
+
+    def hold(self) -> None:
+        """Wait for one more part of the message."""
+        with self._lock:
+            self._holds += 1
+
+    def release(self, *, accepted: bool = False, failed: bool = False) -> None:
+        """Finish one part of the message."""
+        with self._lock:
+            self._holds -= 1
+            self._accepted |= accepted
+            self._failed |= failed
+
+            if self._holds > 0:
+                return
+
+        self._on_done(self._accepted, self._failed)
+
+
+@dataclass(eq=False)
+class _OutageMessage:
+    """A recording outage message that no endpoint has accepted yet."""
+
+    state: str
+    cameras: list[dict[str, Any]]
+    attempts: int = 0
+    # monotonic time of the next attempt, None while one is running
+    retry_at: float | None = None
+
+
 @dataclass
 class PushNotification:
     user: str
@@ -87,6 +139,7 @@ class PushNotification:
     image: str = ""
     notification_type: str = "alert"
     ttl: int = 0
+    tracker: _DeliveryTracker | None = None
 
 
 def _build_web_pushers(user: str, subs: list[dict[str, Any]]) -> list[WebPusher]:
@@ -330,6 +383,12 @@ class _DeliveryTask:
     data: str
     ttl: int
     enqueued_at: float = field(default_factory=time.monotonic)
+    tracker: _DeliveryTracker | None = None
+
+    def finish(self, accepted: bool) -> None:
+        """Report the outcome, must be called exactly once per task."""
+        if self.tracker is not None:
+            self.tracker.release(accepted=accepted, failed=not accepted)
 
 
 class _HostLane:
@@ -392,10 +451,14 @@ class _HostLane:
                 return dropped
             except queue.Full:
                 try:
-                    self._queue.get_nowait()
-                    dropped = True
+                    evicted = self._queue.get_nowait()
                 except queue.Empty:
-                    pass
+                    continue
+
+                dropped = True
+
+                if evicted is not None:
+                    evicted.finish(False)
 
     def enqueue(self, task: _DeliveryTask) -> None:
         """Queue a delivery and start another worker if none is free."""
@@ -455,8 +518,10 @@ class _HostLane:
             # enqueue in that window may have skipped spawning a needed worker
             self._maybe_spawn_worker()
 
+            accepted = False
+
             try:
-                self._deliver(task)
+                accepted = self._deliver(task)
             except Exception as exc:
                 # Never let one delivery kill the worker, and never log the
                 # exception text since request errors embed the endpoint url
@@ -465,8 +530,11 @@ class _HostLane:
                     self.label,
                     type(exc).__name__,
                 )
+            finally:
+                task.finish(accepted)
 
-    def _deliver(self, task: _DeliveryTask) -> None:
+    def _deliver(self, task: _DeliveryTask) -> bool:
+        """Send one push, returning whether the push service accepted it."""
         max_age = (
             self._realtime_max_age
             if task.ttl == 0
@@ -487,7 +555,7 @@ class _HostLane:
                 short_id,
                 age,
             )
-            return
+            return False
 
         if not self._breaker.try_acquire(task.endpoint):
             with self._worker_lock:
@@ -499,7 +567,7 @@ class _HostLane:
                 host,
                 short_id,
             )
-            return
+            return False
 
         started = time.monotonic()
         recorded = False
@@ -536,7 +604,7 @@ class _HostLane:
                         pause,
                         failures,
                     )
-                return
+                return False
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
             status = int(getattr(resp, "status_code", 0) or 0)
@@ -603,6 +671,8 @@ class _HostLane:
             # probe, otherwise the endpoint would stay paused forever
             if not recorded:
                 self._breaker.record_failure(task.endpoint)
+
+        return 200 <= status < 300
 
     def signal_stop(self) -> None:
         """Ask every worker to exit as soon as its current send finishes."""
@@ -728,6 +798,9 @@ class WebPushClient(Communicator):
         self._lanes_lock = threading.Lock()
         self._local_stop = threading.Event()
         self._dirty_users: set[str] = set()
+        self._outage_lock = threading.Lock()
+        self._outage_messages: list[_OutageMessage] = []
+        self._outage_retry_backoff = RECORDING_OUTAGE_RETRY_BACKOFF_SECONDS
         self._lanes: dict[str, _HostLane] = {}
         self._overflow_lane: _HostLane | None = None
         self._overflow_warned = False
@@ -1046,8 +1119,8 @@ class WebPushClient(Communicator):
                         f"{camera}/notifications/suspended", "0", True
                     )
 
-    def publish(self, topic: str, payload: Any, retain: bool = False) -> None:
-        """Wrapper for publishing when client is in valid state."""
+    def _apply_config_updates(self) -> None:
+        """Pick up notification, auth, and camera config changes."""
         with self.config_lock:
             # check for updated global config (notifications, auth)
             while True:
@@ -1071,6 +1144,14 @@ class WebPushClient(Communicator):
                     self.last_camera_notification_time[camera] = 0
 
                 self._refresh_user_cameras()
+
+    def publish(self, topic: str, payload: Any, retain: bool = False) -> None:
+        """Wrapper for publishing when client is in valid state."""
+        if topic == "recording_outage":
+            self._publish_recording_outage(json.loads(payload))
+            return
+
+        self._apply_config_updates()
 
         if topic == "reviews":
             decoded = json.loads(payload)
@@ -1112,10 +1193,6 @@ class WebPushClient(Communicator):
                 logger.debug(f"Notifications for {camera} are currently suspended.")
                 return
             self.send_camera_monitoring(decoded)
-        elif topic == "recording_outage":
-            # Never held back by a suspension, it is rare and means that
-            # footage is being lost
-            self.send_recording_outage(json.loads(payload))
         elif topic == "notification_test":
             if not self.config.notifications.enabled and not any(
                 cam.notifications.enabled for cam in self.config.cameras.values()
@@ -1136,6 +1213,7 @@ class WebPushClient(Communicator):
         image: str = "",
         notification_type: str = "alert",
         ttl: int = 0,
+        tracker: _DeliveryTracker | None = None,
     ) -> None:
         notification = PushNotification(
             user=user,
@@ -1146,12 +1224,19 @@ class WebPushClient(Communicator):
             image=image,
             notification_type=notification_type,
             ttl=ttl,
+            tracker=tracker,
         )
+
+        if tracker is not None:
+            tracker.hold()
+
         self.notification_queue.put(notification)
 
     def _process_notifications(self) -> None:
         """Coordinator loop that fans notifications out to per-host lanes."""
         while not self._should_stop():
+            self._retry_recording_outages()
+
             try:
                 notification = self.notification_queue.get(timeout=1.0)
             except queue.Empty:
@@ -1168,10 +1253,16 @@ class WebPushClient(Communicator):
                 self._run_maintenance()
                 continue
 
+            failed = False
+
             try:
                 self._dispatch_notification(notification)
             except Exception as exc:
+                failed = True
                 logger.error("Error processing notification: %s", type(exc).__name__)
+            finally:
+                if notification.tracker is not None:
+                    notification.tracker.release(failed=failed)
 
             if not self._should_stop():
                 self._run_maintenance()
@@ -1231,6 +1322,10 @@ class WebPushClient(Communicator):
 
             headers = dict(base_headers)
             headers["urgency"] = "high"
+
+            if notification.tracker is not None:
+                notification.tracker.hold()
+
             self._get_or_create_lane(audience).enqueue(
                 _DeliveryTask(
                     user=notification.user,
@@ -1240,6 +1335,7 @@ class WebPushClient(Communicator):
                     data=payload_data,
                     ttl=notification.ttl,
                     enqueued_at=enqueued_at,
+                    tracker=notification.tracker,
                 )
             )
 
@@ -1582,11 +1678,111 @@ class WebPushClient(Communicator):
         )
         return f"{title}: {subject}", f"No new recordings from {listed}"
 
-    def send_recording_outage(self, payload: dict[str, Any]) -> None:
+    def _publish_recording_outage(self, payload: dict[str, Any]) -> None:
+        """Send an outage message, and keep it until an endpoint accepts it.
+
+        Failures are handled here since the dispatcher only logs errors. The
+        message replaces what is still undelivered about the same cameras.
+        """
+        try:
+            self._apply_config_updates()
+        except Exception:
+            logger.exception("Failed to apply config updates for notifications")
+
+        message = _OutageMessage(payload["type"], payload["cameras"])
+        updated = {entry["camera"] for entry in message.cameras}
+
+        with self._outage_lock:
+            for pending in self._outage_messages:
+                pending.cameras = [
+                    entry for entry in pending.cameras if entry["camera"] not in updated
+                ]
+
+            self._outage_messages = [m for m in self._outage_messages if m.cameras]
+            self._outage_messages.append(message)
+
+        self._attempt_recording_outage(message)
+
+    def _retry_recording_outages(self) -> None:
+        """Send the outage messages again whose pause has elapsed."""
+        now = time.monotonic()
+        due: list[_OutageMessage] = []
+
+        with self._outage_lock:
+            for message in self._outage_messages:
+                if message.retry_at is not None and message.retry_at <= now:
+                    message.retry_at = None
+                    due.append(message)
+
+        for message in due:
+            self._attempt_recording_outage(message)
+
+    def _attempt_recording_outage(self, message: _OutageMessage) -> None:
+        """Queue a message for delivery without waiting for the outcome."""
+        tracker = _DeliveryTracker(
+            lambda accepted, failed: self._finish_outage_attempt(
+                message, accepted, failed
+            )
+        )
+        failed = False
+
+        with self._outage_lock:
+            payload = {"type": message.state, "cameras": message.cameras}
+
+        try:
+            self.send_recording_outage(payload, tracker)
+        except Exception as exc:
+            failed = True
+            logger.error(
+                "Error sending recording outage notification: %s", type(exc).__name__
+            )
+        finally:
+            tracker.release(failed=failed)
+
+    def _finish_outage_attempt(
+        self, message: _OutageMessage, accepted: bool, failed: bool
+    ) -> None:
+        """Forget a message, or schedule another attempt if nobody got it."""
+        with self._outage_lock:
+            if message not in self._outage_messages:
+                return
+
+            # Without a failure there was nobody to send it to
+            if accepted or not failed:
+                self._outage_messages.remove(message)
+                delay = None
+            else:
+                step = min(message.attempts, len(self._outage_retry_backoff) - 1)
+                delay = self._outage_retry_backoff[step]
+                message.attempts += 1
+                message.retry_at = time.monotonic() + delay
+
+        if delay is not None:
+            logger.log(
+                logging.WARNING if message.attempts == 1 else logging.DEBUG,
+                "No push service accepted the recording %s notification, "
+                "trying again in %.0f s",
+                message.state,
+                delay,
+            )
+        elif accepted and message.attempts:
+            logger.info(
+                "Delivered the recording %s notification after %d failed attempts",
+                message.state,
+                message.attempts,
+            )
+
+    def send_recording_outage(
+        self, payload: dict[str, Any], tracker: _DeliveryTracker | None = None
+    ) -> None:
         """Notify users about recording outages of the cameras they may see.
 
-        Neither checks nor updates the cooldowns, which are meant for
-        frequent notifications such as alerts.
+        Neither the cooldowns nor suspended notifications hold these back, as
+        they are rare and mean that footage is being lost.
+
+        Args:
+            payload: Message type and the affected cameras
+            tracker: Learns whether any push service accepted the message
         """
         if not self.config.notifications.email:
             return
@@ -1596,6 +1792,8 @@ class WebPushClient(Communicator):
             for entry in payload["cameras"]
             if entry["camera"] in self.config.cameras
             and self.config.cameras[entry["camera"]].notifications.enabled
+            # can change before a retry
+            and self.config.cameras[entry["camera"]].watch_recording_outages
         ]
 
         if not cameras:
@@ -1627,6 +1825,7 @@ class WebPushClient(Communicator):
                 direct_url=f"/#{visible[0]['camera']}" if len(visible) == 1 else "/",
                 notification_type="recording_outage",
                 ttl=RECORDING_OUTAGE_TTL_SECONDS,
+                tracker=tracker,
             )
 
     def stop(self) -> None:
