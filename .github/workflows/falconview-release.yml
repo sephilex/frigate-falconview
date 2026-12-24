@@ -343,6 +343,7 @@ jobs:
             frigate.test.test_sqlitevecq_embeddings \
             frigate.test.test_migrate_pg_to_sqlite \
             frigate.test.test_memory_and_lazy_embeddings \
+            frigate.test.test_detection_runners \
             frigate.test.test_query_perf_and_affinity \
             frigate.test.test_storage \
             frigate.test.test_record_retention \
