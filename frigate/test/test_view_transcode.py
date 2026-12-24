@@ -556,7 +556,8 @@ class TestCacheIsNotServed(unittest.TestCase):
         with open(NGINX_CONF) as file:
             conf = file.read()
 
-        block = conf.split("location /api/falconview/transcode/ {")[1].split("}")[0]
+        # with a trailing slash nginx redirects the discovery request
+        block = conf.split("location /api/falconview/transcode {")[1].split("}")[0]
         self.assertIn("include auth_request.conf;", block)
         self.assertIn("proxy_cache off;", block)
 
