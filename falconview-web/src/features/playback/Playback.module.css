@@ -209,6 +209,11 @@
   display: inline-flex;
 }
 
+.menuHint {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
 .menuPanel {
   position: absolute;
   inset-block-end: calc(100% + 6px);
@@ -237,6 +242,11 @@
 .menuDivider {
   border-block-start: 1px solid var(--border-hairline);
   margin-block: var(--space-1);
+}
+
+/* for triggers near the start edge of a narrow dock */
+.menuPanelStart {
+  inset-inline: 0 auto;
 }
 
 .menuItem {

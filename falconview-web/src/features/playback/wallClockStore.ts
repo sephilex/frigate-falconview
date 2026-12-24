@@ -107,7 +107,10 @@ export type WallClockState = {
     end: number | null;
   };
   motionSearchMarks: number[];
+  /** cameras still loading transcoded video; the clock waits for them */
+  holds: readonly string[];
 
+  setHold: (camera: string, held: boolean) => void;
   enterRecorded: (timestamp?: number, autoPlay?: boolean) => void;
   enterLive: () => void;
   seek: (timestamp: number, scrubbing?: boolean) => void;
@@ -143,6 +146,7 @@ export function createWallClockStore() {
     zoomLevel: DEFAULT_ZOOM_LEVEL,
     selection: { active: false, start: null, end: null },
     motionSearchMarks: [],
+    holds: [],
 
     enterRecorded: (timestamp, autoPlay = false) => {
       const now = Date.now() / 1000;
@@ -274,6 +278,16 @@ export function createWallClockStore() {
       });
     },
 
+    setHold: (camera, held) => {
+      const { holds } = get();
+      if (holds.includes(camera) === held) return;
+      set({
+        holds: held
+          ? [...holds, camera]
+          : holds.filter((item) => item !== camera),
+      });
+    },
+
     setMotionSearchMarks: (marks) => set({ motionSearchMarks: marks }),
   }));
 }
@@ -311,6 +325,7 @@ export function useWallClockTicker(
 
       const state = useWallClockStore.getState();
       if (state.mode !== "rec" || !state.playing || state.scrubbing) return;
+      if (state.holds.length > 0) return;
 
       const nowEpoch = Date.now() / 1000;
       const nextT = state.t + dtSec * state.rate;

@@ -31,10 +31,15 @@ import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "@/api/client";
 import { vodPlaylistUrl } from "@/api/media";
+import { transcodePlaylistUrl, useViewTranscode } from "@/api/transcode";
 import { useToast } from "@/components/toastContext";
 import { DynamicVideoController } from "@/kernel/players/DynamicVideoController";
 import { HlsPlayer } from "@/kernel/players/HlsPlayer";
 import type { Recording } from "@/kernel/types/recording";
+import {
+  calculateInpointOffset,
+  calculateSeekPosition,
+} from "@/kernel/players/videoUtil";
 import { MotionSearchOverlay } from "./MotionSearchOverlay";
 import { CameraPreviewController, PreviewScrubber } from "./PreviewScrubber";
 import {
@@ -43,9 +48,16 @@ import {
   fetchRecordings,
   hasRecordingAtTime,
 } from "./playbackApi";
+import { usePlaybackQualityStore } from "./playbackQuality";
+import { useWallClockStore } from "./wallClockStore";
 import type { PlaybackRate, PreviewClip, ReviewSegment } from "./types";
 import { formatTimeHms, type TimeFormatSetting } from "./timeFormat";
 import tileStyles from "../live/LiveTile.module.css";
+
+/** a transcoded segment may queue (15 s) and then run, do not call it stalled */
+export const TRANSCODE_STALL_TIMEOUT_MS = 45_000;
+/** longest time one slow camera may keep the shared clock waiting */
+export const TRANSCODE_HOLD_LIMIT_MS = 30_000;
 
 export type PlaybackTileProps = {
   camera: string;
@@ -136,6 +148,24 @@ export function PlaybackTile({
     null,
   );
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+
+  const { loaded: transcodeLoaded, recordingQualities } = useViewTranscode();
+  const savedQuality = usePlaybackQualityStore((s) => s.quality);
+  const selection = usePlaybackQualityStore((s) => s.selection);
+  const [failedSelection, setFailedSelection] = useState<number | null>(null);
+  const failed = failedSelection === selection;
+  const quality =
+    savedQuality !== "original" &&
+    !failed &&
+    recordingQualities.some((item) => item.id === savedQuality)
+      ? savedQuality
+      : "original";
+  const transcoded = quality !== "original";
+  // do not start loading the original while a saved quality is still unknown
+  const qualityPending = savedQuality !== "original" && !transcodeLoaded;
+  const [buffering, setBuffering] = useState(false);
+  const held = useWallClockStore((s) => s.holds.length > 0);
+  const setHold = useWallClockStore((s) => s.setHold);
 
   const previewController = useMemo(
     () => new CameraPreviewController(camera),
@@ -252,8 +282,12 @@ export function PlaybackTile({
   }, [hasRecAtClock, recordings.length]);
 
   const lastSeekMsRef = useRef(0);
+  const lastClockRef = useRef(clockTime);
 
   useEffect(() => {
+    // more than a tick of the shared clock: somebody moved the timeline
+    const jumped = Math.abs(clockTime - lastClockRef.current) > 2.5;
+    lastClockRef.current = clockTime;
     if (!controller) return;
     if (scrubbing) {
       controller.scrubToTimestamp(clockTime, true);
@@ -275,11 +309,23 @@ export function PlaybackTile({
       }
     }
 
+    if (playing && held && !buffering) {
+      if (videoEl && !videoEl.paused) controller.pause();
+      return;
+    }
+    // chasing the clock would abort the segment that is being transcoded
+    if (transcoded && playing && buffering && !jumped) return;
+
     const nowMs = Date.now();
     const minIntervalMs = solo ? 120 : 280;
+    // Player time 0 can be seconds into the first segment. Ignoring that looks
+    // like drift, and every correcting seek would interrupt a transcode.
+    const inpoint = transcoded
+      ? calculateInpointOffset(windowStart, recordings[0])
+      : 0;
     const progress =
       videoEl && recordings.length > 0
-        ? controller.getProgress(videoEl.currentTime)
+        ? controller.getProgress(videoEl.currentTime + inpoint)
         : 0;
     const drift = Math.abs(progress - clockTime);
 
@@ -297,15 +343,19 @@ export function PlaybackTile({
       controller.pause();
     }
   }, [
+    buffering,
     clockTime,
     controller,
     hasRecAtClock,
+    held,
     playing,
     rate,
-    recordings.length,
+    recordings,
     scrubbing,
     solo,
+    transcoded,
     videoEl,
+    windowStart,
   ]);
 
   // Close popover menu on outside click / Escape.
@@ -371,7 +421,13 @@ export function PlaybackTile({
   const handleSnapshot = useCallback(async () => {
     try {
       const video = videoRef.current;
-      if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      // a transcoded picture is scaled down, ask the server for the original
+      if (
+        !transcoded &&
+        video &&
+        video.videoWidth > 0 &&
+        video.videoHeight > 0
+      ) {
         const canvas = document.createElement("canvas");
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;
@@ -409,7 +465,7 @@ export function PlaybackTile({
     } catch {
       toast.error(t("tile.snapshotFailed"));
     }
-  }, [camera, clockTime, hasRecAtClock, t, toast]);
+  }, [camera, clockTime, hasRecAtClock, t, toast, transcoded]);
 
   const handlePip = useCallback(async () => {
     const video = videoRef.current;
@@ -448,10 +504,94 @@ export function PlaybackTile({
     .join(" ");
 
   const playlistUrl = useMemo(
-    () => vodPlaylistUrl(camera, windowStart, windowEnd),
-    [camera, windowEnd, windowStart],
+    () =>
+      quality === "original"
+        ? vodPlaylistUrl(camera, windowStart, windowEnd)
+        : transcodePlaylistUrl(camera, quality, windowStart, windowEnd),
+    [camera, quality, windowEnd, windowStart],
   );
-  const hlsSource = useMemo(() => ({ playlist: playlistUrl }), [playlistUrl]);
+  // A source created by a quality change starts at the current moment, which
+  // also holds while paused; both playlists share one timeline.
+  const positionRef = useRef({ clockTime, recordings, windowStart });
+  positionRef.current = { clockTime, recordings, windowStart };
+  const keepPosition = transcoded || selection > 0 || failed;
+  const hasRecordings = recordings.length > 0;
+  const hlsSource = useMemo(() => {
+    if (!keepPosition || !hasRecordings) return { playlist: playlistUrl };
+    const current = positionRef.current;
+    return {
+      playlist: playlistUrl,
+      transcoded,
+      startPosition: calculateSeekPosition(
+        current.clockTime,
+        current.recordings,
+        calculateInpointOffset(current.windowStart, current.recordings[0]),
+      ),
+    };
+  }, [hasRecordings, keepPosition, playlistUrl, transcoded]);
+
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+
+  useEffect(() => {
+    if (!videoEl || !transcoded) {
+      setBuffering(false);
+      return;
+    }
+    setBuffering(true);
+    const wait = () => setBuffering(true);
+    const ready = () => setBuffering(false);
+    const seeked = () => {
+      if (videoEl.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) ready();
+    };
+    // iOS ManagedMediaSource only loads while playing
+    const metadata = () => {
+      if (playingRef.current) videoEl.play()?.catch(() => {});
+    };
+    const listeners = {
+      waiting: wait,
+      seeking: wait,
+      canplay: ready,
+      playing: ready,
+      seeked,
+      loadedmetadata: metadata,
+    };
+    for (const [name, listener] of Object.entries(listeners)) {
+      videoEl.addEventListener(name, listener);
+    }
+    return () => {
+      for (const [name, listener] of Object.entries(listeners)) {
+        videoEl.removeEventListener(name, listener);
+      }
+    };
+  }, [playlistUrl, transcoded, videoEl]);
+
+  const wantsHold =
+    transcoded &&
+    buffering &&
+    playing &&
+    !scrubbing &&
+    inViewport &&
+    hasRecAtClock &&
+    !vodError;
+
+  useEffect(() => {
+    if (!wantsHold) return;
+    setHold(camera, true);
+    const limit = setTimeout(
+      () => setHold(camera, false),
+      TRANSCODE_HOLD_LIMIT_MS,
+    );
+    return () => {
+      clearTimeout(limit);
+      setHold(camera, false);
+    };
+  }, [camera, setHold, wantsHold]);
+
+  useEffect(() => {
+    setVodReady(false);
+    setVodError(false);
+  }, [quality]);
 
   const eventLabel =
     activeAlert?.data?.objects?.[0] ?? activeDetection?.data?.objects?.[0];
@@ -475,7 +615,7 @@ export function PlaybackTile({
         onPreviewStateChange={setPreviewActive}
       />
 
-      {inViewport && recordings.length > 0 && (
+      {inViewport && recordings.length > 0 && !qualityPending && (
         <div
           className={tileStyles.mediaLayer}
           style={{ zIndex: 1, opacity: showVodLayer ? 1 : 0 }}
@@ -484,6 +624,7 @@ export function PlaybackTile({
             source={hlsSource}
             videoRef={handleVideoRef}
             muted={muted}
+            stallTimeoutMs={transcoded ? TRANSCODE_STALL_TIMEOUT_MS : undefined}
             onPlayerLoaded={() => {
               setVodReady(true);
               setVodError(false);
@@ -494,7 +635,12 @@ export function PlaybackTile({
               setVodError(false);
               previewController.finishedSeeking();
             }}
-            onError={() => {
+            onError={(error) => {
+              if (transcoded && error === "startup") {
+                setFailedSelection(selection);
+                toast.error(t("transcode.playbackFailed", { name: label }));
+                return;
+              }
               setVodError(true);
             }}
           />
@@ -695,6 +841,11 @@ export function PlaybackTile({
       <div className={tileStyles.topBadges}>
         {(scrubbing || (previewActive && !showVodLayer)) && (
           <span className={tileStyles.badge}>{t("playback.previewBadge")}</span>
+        )}
+        {transcoded && buffering && hasRecAtClock && !scrubbing && (
+          <span className={tileStyles.badge} role="status">
+            {t("transcode.preparing")}
+          </span>
         )}
         {activeAlert && eventLabel && (
           <span className={`${tileStyles.badge} ${tileStyles.badgeAlert}`}>

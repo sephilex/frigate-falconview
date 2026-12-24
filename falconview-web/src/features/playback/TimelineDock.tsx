@@ -24,7 +24,10 @@ import {
   X,
   ZoomIn,
   ZoomOut,
+  SlidersHorizontal,
 } from "lucide-react";
+import { useViewTranscode } from "@/api/transcode";
+import { usePlaybackQualityStore } from "./playbackQuality";
 import {
   useCallback,
   useEffect,
@@ -83,7 +86,7 @@ type TimelineDockProps = {
   onRequestLatestEvents?: () => Promise<ReviewSegment[]>;
 };
 
-type DockMenuKind = "rate" | "anchor" | "layers" | null;
+type DockMenuKind = "rate" | "quality" | "anchor" | "layers" | null;
 
 export function TimelineDock({
   visibleCameras,
@@ -143,6 +146,13 @@ export function TimelineDock({
   }, [mode]);
 
   const [openMenu, setOpenMenu] = useState<DockMenuKind>(null);
+  const { recordingQualities } = useViewTranscode();
+  const savedQuality = usePlaybackQualityStore((s) => s.quality);
+  const setQuality = usePlaybackQualityStore((s) => s.setQuality);
+  // a saved quality that is no longer offered falls back to the original
+  const quality = recordingQualities.some((item) => item.id === savedQuality)
+    ? savedQuality
+    : "original";
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -731,6 +741,66 @@ export function TimelineDock({
             </div>
           )}
         </div>
+
+        {recordingQualities.length > 0 && (
+          <div className={styles.menuHost}>
+            <button
+              type="button"
+              className={`${styles.ghostBtn} ${styles.rateButton}`}
+              aria-haspopup="menu"
+              aria-expanded={openMenu === "quality"}
+              aria-label={`${t("transcode.menuTitle")}: ${quality === "original" ? t("transcode.original") : quality}`}
+              title={t("transcode.menuTitle")}
+              onClick={() =>
+                setOpenMenu((m) => (m === "quality" ? null : "quality"))
+              }
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+              <span>
+                {quality === "original" ? t("transcode.original") : quality}
+              </span>
+            </button>
+            {openMenu === "quality" && (
+              <div
+                className={`${styles.menuPanel} ${styles.menuPanelStart}`}
+                role="menu"
+              >
+                <div className={styles.menuHead}>
+                  {t("transcode.menuTitle")}
+                </div>
+                {[{ id: "original" as const }, ...recordingQualities].map(
+                  (item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={quality === item.id}
+                      className={styles.menuItem}
+                      onClick={() => {
+                        setQuality(item.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className={styles.menuLabel}>
+                        {item.id === "original"
+                          ? t("transcode.original")
+                          : item.id}
+                      </span>
+                      {"bitrate" in item && (
+                        <span className={`mono ${styles.menuHint}`}>
+                          {t("transcode.bitrate", { value: item.bitrate })}
+                        </span>
+                      )}
+                      {quality === item.id && (
+                        <Check size={14} aria-hidden="true" />
+                      )}
+                    </button>
+                  ),
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <span className={`mono ${styles.clockReadout}`}>
           {formatClock(clockTime)}

@@ -12,6 +12,7 @@
  * (startLoad for network errors, recoverMediaError for media errors, once
  * each before reporting "startup") and eager hls.js initialization when native
  * HLS is disabled so initial mount does not trigger a throwaway video.load().
+ * Changed: the stall watchdog delay is a prop, for transcoded playback.
  */
 import Hls from "hls.js";
 import {
@@ -47,6 +48,8 @@ export type HlsPlayerProps = {
   controls?: boolean;
   /** Seconds added to currentTime to map player time onto the timeline. */
   inpointOffset?: number;
+  /** How long waiting for data is tolerated before "stalled" is reported. */
+  stallTimeoutMs?: number;
   onPlayerLoaded?: () => void;
   onPlaying?: () => void;
   onTimeUpdate?: (time: number) => void;
@@ -62,6 +65,7 @@ export function HlsPlayer({
   muted = true,
   controls = false,
   inpointOffset = 0,
+  stallTimeoutMs = STALL_TIMEOUT_MS,
   onPlayerLoaded,
   onPlaying,
   onTimeUpdate,
@@ -232,10 +236,10 @@ export function HlsPlayer({
           if (document.visibilityState === "visible" && videoRef.current) {
             onErrorRef.current?.(
               "stalled",
-              "Recording playback stalled for 3 seconds.",
+              `Recording playback stalled for ${stallTimeoutMs / 1000} seconds.`,
             );
           }
-        }, STALL_TIMEOUT_MS);
+        }, stallTimeoutMs);
       }}
       onProgress={() => {
         if (onError == undefined || videoRef.current?.paused) {
