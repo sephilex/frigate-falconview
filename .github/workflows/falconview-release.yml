@@ -256,6 +256,8 @@ jobs:
                 frigate/api/falconview_discover.py \
                 frigate/api/falconview_notify.py \
                 frigate/api/falconview_search.py \
+                frigate/api/falconview_transcode.py \
+                frigate/view_transcode \
                 frigate/notifications \
                 frigate/util/secrets.py \
                 frigate/object_detection/base.py
@@ -291,6 +293,8 @@ jobs:
             frigate.test.test_webpush_outage_retry \
             frigate.test.test_webpush_delivery \
             frigate.test.http_api.test_http_media \
+            frigate.test.test_view_transcode \
+            frigate.test.http_api.test_http_view_transcode \
             frigate.test.test_timeline \
             frigate.test.test_config \
             frigate.test.test_detection_runners \
@@ -354,6 +358,8 @@ jobs:
             frigate.test.test_webpush_recording_outage \
             frigate.test.test_webpush_outage_retry \
             frigate.test.test_webpush_delivery \
+            frigate.test.test_view_transcode \
+            frigate.test.http_api.test_http_view_transcode \
             frigate.test.test_falconview_telemetry \
             frigate.test.test_falconview_discover \
             frigate.test.test_falconview_hot_reload \

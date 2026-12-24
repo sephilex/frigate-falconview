@@ -60,6 +60,7 @@ from frigate.api import (
     falconview_discover,
     falconview_notify,
     falconview_search,
+    falconview_transcode,
     media,
     motion_search,
     notification,
@@ -165,6 +166,7 @@ def build_app() -> FastAPI:
         falconview_discover.router,
         falconview_notify.router,
         falconview_search.router,
+        falconview_transcode.router,
     ]
     for router in routers:
         app.include_router(router)

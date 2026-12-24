@@ -20,7 +20,7 @@ from urllib.parse import unquote
 from peewee import DoesNotExist
 
 from frigate.config import FrigateConfig
-from frigate.const import EXPORT_DIR
+from frigate.const import CLIPS_DIR, EXPORT_DIR, TRANSCODE_CACHE_DIR
 from frigate.models import Export, User
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,8 @@ class MediaAuthResolution(str, Enum):
 
     CAMERA = "camera"
     ADMIN_ONLY = "admin_only"
+    # Never served over HTTP, to any role
+    BLOCKED = "blocked"
     LISTING_MULTI_CAMERA = "listing_multi_camera"
     LISTING_NEUTRAL = "listing_neutral"
     # Under a recognized media root (/clips, /recordings, /exports) but
@@ -148,6 +150,7 @@ def _resolve_clip(
     parts: list[str], frigate_config: FrigateConfig | None
 ) -> tuple[MediaAuthResolution, str | None]:
     # /clips                                          → multi-camera listing
+    # /clips/transcode_cache/...                      → blocked for every role
     # /clips/thumbs/{cam}/...                         → camera
     # /clips/previews/{cam}/...                       → camera
     # /clips/review/thumb-{cam}-{review_id}.webp      → camera (parsed)
@@ -161,6 +164,11 @@ def _resolve_clip(
         return MediaAuthResolution.LISTING_MULTI_CAMERA, None
 
     second = parts[1]
+
+    # only the transcode API serves these, after checking that the recording
+    # still exists
+    if second == os.path.relpath(TRANSCODE_CACHE_DIR, CLIPS_DIR):
+        return MediaAuthResolution.BLOCKED, None
 
     if second in ("thumbs", "previews"):
         if len(parts) == 2:
@@ -297,6 +305,9 @@ def deny_response_for_media_uri(
     resolution, camera = resolve_media_uri(path, frigate_config)
     if resolution == MediaAuthResolution.UNKNOWN:
         return None
+
+    if resolution == MediaAuthResolution.BLOCKED:
+        return 403
 
     if not role or role == "admin":
         return None

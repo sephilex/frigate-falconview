@@ -101,6 +101,7 @@ def require_admin_by_default():
         "/exports",
         "/jobs/export",
         "/falconview/search/trajectory",
+        "/falconview/transcode",
     }
 
     # Path prefixes that should be exempt (for paths with parameters)
@@ -118,6 +119,7 @@ def require_admin_by_default():
         "/jobs/export/",  # /jobs/export/{export_id}
         "/vod/",  # /vod/{camera_name}/...
         "/notifications/",  # /notifications/pubkey, /notifications/register
+        "/falconview/transcode/",  # .../{camera_name}/... (camera-scoped)
     )
 
     async def admin_checker(request: Request):
