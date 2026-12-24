@@ -25,17 +25,24 @@ def is_arm64_platform() -> bool:
     return machine in ("aarch64", "arm64", "armv8", "armv7l")
 
 
-def get_ort_session_options(model_type: str | None = None) -> ort.SessionOptions | None:
+def get_ort_session_options(
+    model_type: str | None = None, low_memory: bool = False
+) -> ort.SessionOptions | None:
     """Get ONNX Runtime session options with appropriate settings.
 
     Args:
         model_type: Model being loaded, used to pin its graph optimization level.
+        low_memory: Run nodes only when their output is needed. The results are
+            the same, but fewer intermediate tensors are held at once.
 
     Returns:
-        SessionOptions with a pinned optimization level, or None for default settings.
+        SessionOptions with the settings that differ from the defaults, or None
+        for default settings.
     """
     # Import here to avoid circular imports
     from frigate.embeddings.types import EnrichmentModelTypeEnum
+
+    level: ort.GraphOptimizationLevel | None = None
 
     if model_type == EnrichmentModelTypeEnum.jina_v2.value:
         # below EXTENDED the CUDA EP returns an identical vector for every image,
@@ -44,11 +51,17 @@ def get_ort_session_options(model_type: str | None = None) -> ort.SessionOptions
     elif model_type == EnrichmentModelTypeEnum.jina_v1.value:
         # aggressive optimizations create or expect nodes that don't exist
         level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
-    else:
+    elif not low_memory:
         return None
 
     sess_options = ort.SessionOptions()
-    sess_options.graph_optimization_level = level
+
+    if level is not None:
+        sess_options.graph_optimization_level = level
+
+    if low_memory:
+        sess_options.execution_order = ort.ExecutionOrder.PRIORITY_BASED
+
     return sess_options
 
 
@@ -589,9 +602,25 @@ class RKNNModelRunner(BaseModelRunner):
 
 
 def get_optimized_runner(
-    model_path: str, device: str | None, model_type: str, **kwargs
+    model_path: str,
+    device: str | None,
+    model_type: str,
+    *,
+    low_memory: bool = False,
+    **kwargs,
 ) -> BaseModelRunner:
-    """Get an optimized runner for the hardware."""
+    """Get an optimized runner for the hardware.
+
+    Args:
+        model_path: Path of the ONNX model
+        device: Device to run on, AUTO if None
+        model_type: Model being loaded
+        low_memory: Prefer less memory, only used by plain ONNX Runtime sessions
+        **kwargs: Passed on to the provider selection
+
+    Returns:
+        Runner for the model
+    """
     device = device or "AUTO"
 
     if device != "CPU" and is_rknn_compatible(model_path):
@@ -638,7 +667,7 @@ def get_optimized_runner(
     return ONNXModelRunner(
         ort.InferenceSession(
             model_path,
-            sess_options=get_ort_session_options(model_type),
+            sess_options=get_ort_session_options(model_type, low_memory),
             providers=providers,
             provider_options=options,
         ),
