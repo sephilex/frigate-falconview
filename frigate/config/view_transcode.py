@@ -51,6 +51,13 @@ class ViewTranscodeConfig(FrigateBaseModel):
         title="Maximum recording transcodes",
         description="Number of recording segments that may be transcoded at the same time.",
     )
+    max_live_streams: int = Field(
+        default=3,
+        ge=1,
+        le=16,
+        title="Maximum live transcodes",
+        description="Number of transcoded live streams that may be watched at the same time.",
+    )
     cache_size_mb: int = Field(
         default=2048,
         ge=256,

@@ -345,7 +345,7 @@
   },
   "view_transcode": {
     "label": "View transcoding",
-    "description": "Transcode recordings while they are viewed, for low bandwidth playback.",
+    "description": "Transcode recordings and live view while they are watched, for low bandwidth playback.",
     "enabled": {
       "label": "Enable view transcoding",
       "description": "Allow viewers to choose a lower bitrate, transcoded while they watch."
@@ -365,6 +365,10 @@
     "max_recording_jobs": {
       "label": "Maximum recording transcodes",
       "description": "Number of recording segments that may be transcoded at the same time."
+    },
+    "max_live_streams": {
+      "label": "Maximum live transcodes",
+      "description": "Number of transcoded live streams that may be watched at the same time."
     },
     "cache_size_mb": {
       "label": "Cache size",

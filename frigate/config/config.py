@@ -500,7 +500,7 @@ class FrigateConfig(FrigateBaseModel):
     view_transcode: ViewTranscodeConfig = Field(
         default_factory=ViewTranscodeConfig,
         title="View transcoding",
-        description="Transcode recordings while they are viewed, for low bandwidth playback.",
+        description="Transcode recordings and live view while they are watched, for low bandwidth playback.",
     )
 
     # Detector config
