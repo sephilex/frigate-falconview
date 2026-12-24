@@ -334,7 +334,8 @@ export function PlaybackTile({
         lastSeekMsRef.current = nowMs;
         controller.seekToTimestamp(clockTime, true);
       } else if (videoEl?.paused) {
-        controller.play();
+        // a hold may pause again before playback starts, which rejects play()
+        videoEl.play()?.catch(() => {});
       }
     } else if (drift > 0.9 && nowMs - lastSeekMsRef.current >= minIntervalMs) {
       lastSeekMsRef.current = nowMs;
@@ -678,6 +679,19 @@ export function PlaybackTile({
         </div>
       )}
 
+      {transcoded &&
+        buffering &&
+        hasRecAtClock &&
+        !scrubbing &&
+        !noRecording && (
+          <div
+            className={`${tileStyles.centerOverlay} ${tileStyles.delayed}`}
+            role="status"
+          >
+            <span>{t("transcode.preparing")}</span>
+          </div>
+        )}
+
       {/* Bottom row shared with LiveTile: pill gives way beside the controls */}
       <div className={tileStyles.bottomRow}>
         {/* Idle solid name + timestamp pill */}
@@ -841,11 +855,6 @@ export function PlaybackTile({
       <div className={tileStyles.topBadges}>
         {(scrubbing || (previewActive && !showVodLayer)) && (
           <span className={tileStyles.badge}>{t("playback.previewBadge")}</span>
-        )}
-        {transcoded && buffering && hasRecAtClock && !scrubbing && (
-          <span className={tileStyles.badge} role="status">
-            {t("transcode.preparing")}
-          </span>
         )}
         {activeAlert && eventLabel && (
           <span className={`${tileStyles.badge} ${tileStyles.badgeAlert}`}>

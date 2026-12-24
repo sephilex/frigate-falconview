@@ -23,7 +23,7 @@ const TRANSCODE_FRAG_LOAD_POLICY: HlsConfig["fragLoadPolicy"] = {
     maxLoadTimeMs: 120_000,
     timeoutRetry: { maxNumRetry: 1, retryDelayMs: 0, maxRetryDelayMs: 0 },
     errorRetry: {
-      maxNumRetry: 4,
+      maxNumRetry: 3,
       retryDelayMs: 2000,
       maxRetryDelayMs: 8000,
       backoff: "exponential",

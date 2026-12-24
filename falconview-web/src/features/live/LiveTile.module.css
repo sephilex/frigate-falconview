@@ -148,6 +148,20 @@
   color: var(--text-secondary);
 }
 
+/* short waits, such as a seek into buffered video, show nothing */
+.delayed {
+  animation: appear 0s linear 0.6s both;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+  to {
+    visibility: visible;
+  }
+}
+
 .centerOverlayAction {
   pointer-events: auto;
   margin-block-start: 6px;
@@ -392,6 +406,11 @@
   backdrop-filter: var(--glass-blur);
   box-shadow: var(--glass-edge), var(--shadow-2);
   color: var(--text-primary);
+}
+
+/* transcoded qualities make the menu taller than a narrow single view tile */
+.tileSolo .tileMenu {
+  max-block-size: min(320px, 70dvh, calc(56.25cqw - 72px));
 }
 
 .tileMenu[data-reduced-blur="true"] {
