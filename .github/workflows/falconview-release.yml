@@ -295,6 +295,7 @@ jobs:
             frigate.test.http_api.test_http_media \
             frigate.test.test_view_transcode \
             frigate.test.http_api.test_http_view_transcode \
+            frigate.test.test_view_transcode_live \
             frigate.test.test_timeline \
             frigate.test.test_config \
             frigate.test.test_detection_runners \
@@ -360,6 +361,7 @@ jobs:
             frigate.test.test_webpush_delivery \
             frigate.test.test_view_transcode \
             frigate.test.http_api.test_http_view_transcode \
+            frigate.test.test_view_transcode_live \
             frigate.test.test_falconview_telemetry \
             frigate.test.test_falconview_discover \
             frigate.test.test_falconview_hot_reload \
