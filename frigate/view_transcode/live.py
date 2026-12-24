@@ -89,10 +89,18 @@ def _watched(stream: dict[str, Any] | None) -> bool:
     return bool(stream and stream.get("consumers"))
 
 
-def _has_source(stream: dict[str, Any], source: str) -> bool:
-    """Return True if an idle stream was registered with this source."""
+def _replaceable(stream: dict[str, Any], source: str) -> bool:
+    """Return True if a stream is idle and was registered with another source.
+
+    An idle producer is listed with its source only. While its ffmpeg runs the
+    connection is listed instead, which happens before the first viewer appears.
+    """
     producers = stream.get("producers") or []
-    return [p.get("url") for p in producers] == [source]
+
+    if _watched(stream) or any(p.keys() - {"url"} for p in producers):
+        return False
+
+    return [p.get("url") for p in producers] != [source]
 
 
 class LiveTranscoder:
@@ -179,7 +187,7 @@ class LiveTranscoder:
         stream = streams.get(name)
 
         # a watched stream keeps its old parameters until its viewers leave
-        if stream is None or not (_watched(stream) or _has_source(stream, wanted)):
+        if stream is None or _replaceable(stream, wanted):
             self._request("put", {"name": name, "src": wanted})
 
         self._reservations[name] = self._clock() + RESERVATION_SECONDS

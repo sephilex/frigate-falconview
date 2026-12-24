@@ -176,6 +176,17 @@ class TestRegistration(LiveTest):
 
         self.assertEqual(len(self.go2rtc.changes("put")), 1)
 
+    def test_does_not_replace_a_stream_that_is_starting(self):
+        name = self.register()
+        # ffmpeg is connected, the viewer is not listed yet
+        self.go2rtc.streams[name]["producers"] = [
+            {"id": 7, "format_name": "rtsp", "url": "rtsp://127.0.0.1:8554/x"}
+        ]
+
+        self.register()
+
+        self.assertEqual(len(self.go2rtc.changes("put")), 1)
+
     def test_changed_parameters_wait_for_the_viewers_to_leave(self):
         name = self.register()
         self.go2rtc.watch(name)
