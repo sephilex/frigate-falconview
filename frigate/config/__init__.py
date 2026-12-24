@@ -13,3 +13,4 @@ from .proxy import *  # noqa: F403
 from .telemetry import *  # noqa: F403
 from .tls import *  # noqa: F403
 from .ui import *  # noqa: F403
+from .view_transcode import *  # noqa: F403

@@ -72,6 +72,7 @@ from .proxy import ProxyConfig
 from .telemetry import TelemetryConfig
 from .tls import TlsConfig
 from .ui import UIConfig
+from .view_transcode import ViewTranscodeConfig
 
 __all__ = ["FrigateConfig"]
 
@@ -495,6 +496,11 @@ class FrigateConfig(FrigateBaseModel):
         default_factory=UIConfig,
         title="UI",
         description="User interface preferences such as timezone, time/date formatting, and units.",
+    )
+    view_transcode: ViewTranscodeConfig = Field(
+        default_factory=ViewTranscodeConfig,
+        title="View transcoding",
+        description="Transcode recordings while they are viewed, for low bandwidth playback.",
     )
 
     # Detector config
