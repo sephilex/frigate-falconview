@@ -250,6 +250,24 @@ _VIEW_TRANSCODE_HWACCEL_FAMILIES = {
 }
 
 
+def _view_transcode_family(arg: Any) -> str | None:
+    return _VIEW_TRANSCODE_HWACCEL_FAMILIES.get(arg) if isinstance(arg, str) else None
+
+
+# values of the hardware parameter of go2rtc ffmpeg sources
+_VIEW_TRANSCODE_GO2RTC_HARDWARE = {
+    FFMPEG_HWACCEL_RKMPP: "rkmpp",
+    FFMPEG_HWACCEL_VAAPI: "vaapi",
+    FFMPEG_HWACCEL_NVIDIA: "cuda",
+}
+
+
+def parse_preset_view_transcode_go2rtc(arg: Any) -> str | None:
+    """Return the go2rtc hardware of a camera's hwaccel_args, None for the CPU."""
+    family = _view_transcode_family(arg)
+    return _VIEW_TRANSCODE_GO2RTC_HARDWARE[family] if family else None
+
+
 def parse_preset_view_transcode(
     arg: Any,
     gpu: int,
@@ -270,7 +288,7 @@ def parse_preset_view_transcode(
         Arguments to place before the input, and the video filter and encoder
         arguments to place after it
     """
-    family = _VIEW_TRANSCODE_HWACCEL_FAMILIES.get(arg) if isinstance(arg, str) else None
+    family = _view_transcode_family(arg)
     input_args: list[str] = []
 
     if family == FFMPEG_HWACCEL_RKMPP:

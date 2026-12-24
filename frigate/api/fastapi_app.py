@@ -58,6 +58,7 @@ from frigate.ptz.onvif import OnvifController
 from frigate.stats.emitter import StatsEmitter
 from frigate.storage import StorageMaintainer
 from frigate.util.restart_state import RestartStateTracker
+from frigate.view_transcode.live import live_transcoder
 from frigate.view_transcode.recording import recording_transcoder
 
 logger = logging.getLogger(__name__)
@@ -245,6 +246,8 @@ def create_fastapi_app(
         asyncio.create_task(
             asyncio.to_thread(recording_transcoder.cache.remove_temp_files)
         )
+        # asks go2rtc from its own thread, it may not be up yet
+        live_transcoder.start(lambda: app.frigate_config)
 
     # Rate limiter (used for login endpoint)
     if frigate_config.auth.failed_login_rate_limit is None:

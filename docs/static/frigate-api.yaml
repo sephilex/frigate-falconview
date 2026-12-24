@@ -7875,7 +7875,7 @@ paths:
       description: |-
         **Access:** Any authenticated user.
 
-        Returns whether recordings can be transcoded while they are viewed, and the qualities that are offered.
+        Returns whether recordings and live view can be transcoded while they are watched, and the qualities that are offered.
       operationId: view_transcode_info_falconview_transcode_get
       responses:
         '200':
@@ -7995,6 +7995,47 @@ paths:
               - type: string
               - type: 'null'
             title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateUserAuth: []
+      x-required-role: camera
+  /falconview/transcode/{camera_name}/live:
+    post:
+      tags:
+        - FalconView
+      summary: View Transcode Live
+      description: |-
+        **Access:** Authenticated user with access to the referenced camera.
+
+        Returns the go2rtc stream that shows a camera live at a quality. Call it before every connection, then play the stream like any other.
+      operationId: 
+        view_transcode_live_falconview_transcode__camera_name__live_post
+      parameters:
+        - name: camera_name
+          in: path
+          required: true
+          schema:
+            anyOf:
+              - type: string
+              - type: 'null'
+            title: Camera Name
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LiveTranscodeBody'
       responses:
         '200':
           description: Successful Response
@@ -9330,6 +9371,15 @@ components:
         - total_alert
         - total_detection
       title: Last24HoursReview
+    LiveTranscodeBody:
+      properties:
+        quality:
+          type: string
+          title: Quality
+      type: object
+      required:
+        - quality
+      title: LiveTranscodeBody
     MediaSyncBody:
       properties:
         dry_run:

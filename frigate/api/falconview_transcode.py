@@ -1,7 +1,8 @@
-"""FalconView viewing transcodes: recordings at a lower bitrate.
+"""FalconView viewing transcodes: recordings and live view at a lower bitrate.
 
-The routes that read the database or run ffmpeg are plain sync functions, so
-FastAPI runs them on worker threads and the event loop is never blocked.
+The routes that read the database, run ffmpeg or ask go2rtc are plain sync
+functions, so FastAPI runs them on worker threads and the event loop is never
+blocked.
 """
 
 import logging
@@ -13,6 +14,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 from playhouse.pool import PooledDatabase
+from pydantic import BaseModel
 
 from frigate.api.auth import allow_any_authenticated, require_camera_access
 from frigate.api.defs.tags import Tags
@@ -21,6 +23,13 @@ from frigate.config import FrigateConfig
 from frigate.config.view_transcode import ViewTranscodeQualityConfig
 from frigate.const import MAX_SEGMENT_DURATION
 from frigate.models import Recordings
+from frigate.view_transcode.live import (
+    Go2rtcUnavailable,
+    LiveBusy,
+    LiveNameConflict,
+    NoLiveSource,
+    live_transcoder,
+)
 from frigate.view_transcode.recording import (
     FfmpegOptions,
     SegmentSpec,
@@ -54,6 +63,10 @@ def _error(
     )
 
 
+class LiveTranscodeBody(BaseModel):
+    quality: str
+
+
 def _find_quality(
     config: FrigateConfig, camera_name: str, quality: str
 ) -> ViewTranscodeQualityConfig | JSONResponse:
@@ -81,13 +94,14 @@ def _milliseconds(value: str | None) -> int | None:
 @router.get(
     "/falconview/transcode",
     dependencies=[Depends(allow_any_authenticated())],
-    description="Returns whether recordings can be transcoded while they are viewed, and the qualities that are offered.",
+    description="Returns whether recordings and live view can be transcoded while they are watched, and the qualities that are offered.",
 )
 def view_transcode_info(request: Request):
     config = request.app.frigate_config.view_transcode
 
     return {
         "enabled": config.enabled,
+        "live": config.enabled,
         "qualities": [
             {"id": q.id, "height": q.height, "bitrate": q.bitrate}
             for q in config.qualities
@@ -245,3 +259,33 @@ def view_transcode_segment(
         media_type="video/mp2t",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.post(
+    "/falconview/transcode/{camera_name}/live",
+    dependencies=[Depends(require_camera_access)],
+    description="Returns the go2rtc stream that shows a camera live at a quality. Call it before every connection, then play the stream like any other.",
+)
+def view_transcode_live(request: Request, camera_name: str, body: LiveTranscodeBody):
+    config: FrigateConfig = request.app.frigate_config
+    found = _find_quality(config, camera_name, body.quality)
+
+    if isinstance(found, JSONResponse):
+        return found
+
+    try:
+        stream = live_transcoder.register(config, camera_name, found)
+    except NoLiveSource:
+        return _error(404, "The camera has no stream that can be transcoded.")
+    except LiveNameConflict:
+        return _error(409, "A configured stream already uses the name.")
+    except LiveBusy:
+        return _error(
+            503,
+            "Too many live transcodes, try again later.",
+            {"Retry-After": str(RETRY_AFTER_SECONDS)},
+        )
+    except Go2rtcUnavailable:
+        return _error(502, "The restream service is not available.")
+
+    return {"stream": stream}

@@ -1,4 +1,4 @@
-"""API tests of the viewing transcodes of recordings, and of /vod/ they mirror."""
+"""API tests of viewing transcodes, and of /vod/ that the recording ones mirror."""
 
 import inspect
 import json
@@ -7,6 +7,7 @@ import shutil
 import subprocess as sp
 import tempfile
 import unittest
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import PropertyMock, patch
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -18,8 +19,10 @@ from frigate.api.auth import require_admin_by_default
 from frigate.config.camera.ffmpeg import FfmpegConfig
 from frigate.models import Recordings
 from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
+from frigate.test.test_view_transcode_live import FakeGo2rtc
 from frigate.view_transcode import recording as recording_module
 from frigate.view_transcode.cache import SegmentCache
+from frigate.view_transcode.live import LiveTranscoder
 from frigate.view_transcode.recording import (
     RecordingTranscoder,
     SourceMissing,
@@ -82,6 +85,21 @@ class ViewTranscodeHttpTest(BaseTestHttp):
             falconview_transcode, "recording_transcoder", self.transcoder
         )
         patcher.start()
+        self.addCleanup(patcher.stop)
+
+        self.live = LiveTranscoder()
+
+        for target in [
+            "frigate.api.falconview_transcode.live_transcoder",
+            "frigate.api.fastapi_app.live_transcoder",
+        ]:
+            patcher = patch(target, self.live)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        # no cleanup thread, and no real go2rtc
+        patcher = patch.object(self.live, "start")
+        self.live_start = patcher.start()
         self.addCleanup(patcher.stop)
 
         self.app = self.create_app(enforce_default_admin=True)
@@ -261,6 +279,7 @@ class TestAccess(ViewTranscodeHttpTest):
             response.json(),
             {
                 "enabled": True,
+                "live": True,
                 "qualities": [
                     {"id": "720p", "height": 720, "bitrate": 800},
                     {"id": "144p", "height": 144, "bitrate": 100},
@@ -333,7 +352,8 @@ class TestAccess(ViewTranscodeHttpTest):
 
         with AuthTestClient(self.app) as client:
             self.assertEqual(
-                client.get(BASE).json(), {"enabled": False, "qualities": []}
+                client.get(BASE).json(),
+                {"enabled": False, "live": False, "qualities": []},
             )
             self.assertEqual(client.get(playlist_url(T0, T0 + 10)).status_code, 404)
             self.assertEqual(client.get(segment_url("a")).status_code, 404)
@@ -425,6 +445,114 @@ class TestSegment(ViewTranscodeHttpTest):
             client.get(BASE)
 
         remove.assert_called_once_with()
+
+
+def live_url(camera: str = "front_door") -> str:
+    return f"{BASE}/{camera}/live"
+
+
+class TestLive(ViewTranscodeHttpTest):
+    def setUp(self):
+        super().setUp()
+        self.go2rtc = FakeGo2rtc("front_door", "back_door")
+
+        for target, fake in [
+            ("frigate.view_transcode.live.requests.request", self.go2rtc.request),
+            ("frigate.api.camera.requests.get", self.get_streams),
+            ("frigate.api.auth.requests.get", self.get_streams),
+        ]:
+            patcher = patch(target, side_effect=fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def get_streams(self, url: str, params: Any = None, timeout: float = 0) -> Any:
+        streams = self.go2rtc.streams
+        data = streams[params["src"]] if params else streams
+        return SimpleNamespace(ok=True, json=lambda: json.loads(json.dumps(data)))
+
+    def post(self, client, camera: str = "front_door", role: str = "admin", **body):
+        return client.post(
+            live_url(camera),
+            json=body or {"quality": "144p"},
+            headers={"remote-user": role, "remote-role": role},
+        )
+
+    def test_returns_the_stream(self):
+        with AuthTestClient(self.app) as client:
+            response = self.post(client)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"stream": "fv_transcode_144p_front_door"})
+        self.assertIn("fv_transcode_144p_front_door", self.go2rtc.streams)
+        self.live_start.assert_called_once()
+
+    def test_camera_access(self):
+        with AuthTestClient(self.app) as client:
+            for camera, role, status in [
+                ("front_door", "viewer", 200),
+                ("front_door", "limited", 200),
+                ("back_door", "viewer", 200),
+                ("back_door", "limited", 403),
+            ]:
+                with self.subTest(camera=camera, role=role):
+                    response = self.post(client, camera, role)
+                    self.assertEqual(response.status_code, status)
+
+    def test_stream_list_and_details_follow_camera_access(self):
+        limited = {"remote-user": "limited", "remote-role": "limited"}
+
+        with AuthTestClient(self.app) as client:
+            self.post(client, "front_door")
+            self.post(client, "back_door")
+            listed = client.get("/go2rtc/streams", headers=limited).json()
+
+            self.assertEqual(
+                sorted(listed), ["front_door", "fv_transcode_144p_front_door"]
+            )
+
+            for name, status in [
+                ("fv_transcode_144p_front_door", 200),
+                ("fv_transcode_144p_back_door", 403),
+            ]:
+                response = client.get(f"/go2rtc/streams/{name}", headers=limited)
+                self.assertEqual(response.status_code, status)
+
+    def test_not_found(self):
+        with AuthTestClient(self.app) as client:
+            self.assertEqual(self.post(client, "nope").status_code, 404)
+            self.assertEqual(self.post(client, quality="480p").status_code, 404)
+            del self.go2rtc.streams["front_door"]
+            self.assertEqual(self.post(client).status_code, 404)
+            self.app.frigate_config.view_transcode.enabled = False
+            self.assertEqual(self.post(client, "back_door").status_code, 404)
+
+    def test_invalid_body(self):
+        with AuthTestClient(self.app) as client:
+            self.assertEqual(client.post(live_url(), json={}).status_code, 422)
+
+    def test_busy(self):
+        self.app.frigate_config.view_transcode.max_live_streams = 1
+
+        with AuthTestClient(self.app) as client:
+            self.post(client, "front_door")
+            response = self.post(client, "back_door")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.headers["retry-after"], "5")
+
+    def test_go2rtc_unavailable(self):
+        self.go2rtc.error = "connection"
+
+        with AuthTestClient(self.app) as client:
+            response = self.post(client)
+
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("1984", response.text)
+
+    def test_does_not_run_on_the_event_loop(self):
+        self.assertFalse(
+            inspect.iscoroutinefunction(falconview_transcode.view_transcode_live)
+        )
 
 
 def _find_binary(name: str) -> str | None:
