@@ -321,5 +321,14 @@
     "redraw": "重新框选",
     "failed": "运动搜索失败：{{reason}}",
     "polygonTooSmall": "请先框选区域或至少绘制 3 个多边形顶点。"
+  },
+  "transcode": {
+    "menuTitle": "画质",
+    "original": "原画",
+    "bitrate": "{{value}} kbps",
+    "preparing": "转码中",
+    "playbackFailed": "{{name}} 转码失败或服务器繁忙，已改为播放原画。",
+    "liveBusy": "直播转码名额已满，{{name}} 已切换到子码流。",
+    "liveFailed": "{{name}} 转码直播无法播放，已切换到子码流。"
   }
 }

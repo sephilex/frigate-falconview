@@ -321,5 +321,14 @@
     "redraw": "Draw again",
     "failed": "Motion search failed: {{reason}}",
     "polygonTooSmall": "Draw a box or at least 3 polygon vertices first."
+  },
+  "transcode": {
+    "menuTitle": "Quality",
+    "original": "Original",
+    "bitrate": "{{value}} kbps",
+    "preparing": "Transcoding",
+    "playbackFailed": "Could not transcode {{name}}: the server is busy or the conversion failed. Playing the original.",
+    "liveBusy": "All live transcoding slots are in use. {{name}} switched to the sub stream.",
+    "liveFailed": "Could not play the transcoded stream for {{name}}. Switched to the sub stream."
   }
 }
