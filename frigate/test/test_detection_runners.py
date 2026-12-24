@@ -8,9 +8,14 @@ import onnxruntime as ort
 
 from frigate.detectors.detection_runners import (
     CudaGraphRunner,
+    get_optimized_runner,
     get_ort_session_options,
 )
 from frigate.detectors.detector_config import ModelTypeEnum
+from frigate.embeddings.onnx.jina_v1_embedding import (
+    JinaV1ImageEmbedding,
+    JinaV1TextEmbedding,
+)
 from frigate.embeddings.types import EnrichmentModelTypeEnum
 
 
@@ -44,6 +49,101 @@ class TestGetOrtSessionOptions(unittest.TestCase):
         ]:
             with self.subTest(model_type=model_type):
                 self.assertIsNone(get_ort_session_options(model_type))
+
+    def test_execution_order_is_unchanged_by_default(self):
+        for model_type in [
+            EnrichmentModelTypeEnum.jina_v1.value,
+            EnrichmentModelTypeEnum.jina_v2.value,
+        ]:
+            with self.subTest(model_type=model_type):
+                self.assertEqual(
+                    get_ort_session_options(model_type).execution_order,
+                    ort.ExecutionOrder.DEFAULT,
+                )
+
+    def test_low_memory_only_changes_the_execution_order(self):
+        options = get_ort_session_options(
+            EnrichmentModelTypeEnum.jina_v1.value, low_memory=True
+        )
+
+        self.assertEqual(options.execution_order, ort.ExecutionOrder.PRIORITY_BASED)
+        self.assertEqual(
+            options.graph_optimization_level,
+            ort.GraphOptimizationLevel.ORT_ENABLE_BASIC,
+        )
+
+    def test_low_memory_keeps_the_default_optimization_level(self):
+        options = get_ort_session_options(None, low_memory=True)
+
+        self.assertEqual(options.execution_order, ort.ExecutionOrder.PRIORITY_BASED)
+        self.assertEqual(
+            options.graph_optimization_level,
+            ort.SessionOptions().graph_optimization_level,
+        )
+
+
+class TestJinaV1ExecutionOrder(unittest.TestCase):
+    """The fp16 text model is cast to fp32 while it runs. In the default order
+    all weights are cast before the first one is used, which more than doubles
+    the memory of a search and once got Frigate killed at its memory limit."""
+
+    def _loaded_with(self, embedding_class: type, loads: int = 1) -> ort.SessionOptions:
+        """Load a model with a mocked session and return its last session options.
+
+        With more than one load, the runner is dropped in between, as the idle
+        unloader does.
+        """
+        model = embedding_class.__new__(embedding_class)
+        model.downloader = None
+        model.tokenizer = MagicMock()
+        model.model_name = "jinaai/jina-clip-v1"
+        model.model_file = "model.onnx"
+        model.download_path = "/nonexistent"
+        model.device = "CPU"
+
+        with (
+            patch.object(ort, "InferenceSession") as session,
+            # the image model reads its preprocessor config from the model cache
+            patch("frigate.embeddings.onnx.jina_v1_embedding.AutoFeatureExtractor"),
+        ):
+            for _ in range(loads):
+                model.runner = None
+                model._load_model_and_utils()
+
+        self.assertEqual(session.call_count, loads)
+        return session.call_args.kwargs["sess_options"]
+
+    def test_text_model_saves_memory(self):
+        options = self._loaded_with(JinaV1TextEmbedding)
+
+        self.assertEqual(options.execution_order, ort.ExecutionOrder.PRIORITY_BASED)
+
+    def test_text_model_saves_memory_after_an_idle_unload(self):
+        options = self._loaded_with(JinaV1TextEmbedding, loads=2)
+
+        self.assertEqual(options.execution_order, ort.ExecutionOrder.PRIORITY_BASED)
+
+    def test_image_model_keeps_the_default_order(self):
+        options = self._loaded_with(JinaV1ImageEmbedding)
+
+        self.assertEqual(options.execution_order, ort.ExecutionOrder.DEFAULT)
+
+    def test_low_memory_is_not_passed_to_the_providers(self):
+        with (
+            patch.object(ort, "InferenceSession"),
+            patch(
+                "frigate.detectors.detection_runners.get_ort_providers",
+                return_value=(["CPUExecutionProvider"], [{}]),
+            ) as providers,
+        ):
+            get_optimized_runner(
+                "model.onnx",
+                "CPU",
+                EnrichmentModelTypeEnum.jina_v1.value,
+                low_memory=True,
+            )
+
+        providers.assert_called_once_with(True, "CPU")
 
 
 class TestCudaGraphRunner(unittest.TestCase):

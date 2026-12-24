@@ -178,6 +178,9 @@ class JinaV1TextEmbedding(BaseEmbedding):
                 os.path.join(self.download_path, self.model_file),
                 self.device,
                 model_type=EnrichmentModelTypeEnum.jina_v1.value,
+                # the fp16 weights are cast to fp32 while the model runs, by
+                # default all of them before the first one is used
+                low_memory=True,
             )
 
     def _preprocess_inputs(self, raw_inputs):
