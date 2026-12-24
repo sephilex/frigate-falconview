@@ -7,6 +7,7 @@ import math
 import os
 import subprocess as sp
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path as FilePath
 from typing import Any
@@ -571,26 +572,28 @@ async def recording_clip(
     )
 
 
-@router.get(
-    "/vod/{camera_name}/start/{start_ts}/end/{end_ts}",
-    dependencies=[Depends(require_camera_access)],
-    description="Returns an HLS playlist for the specified timestamp-range on the specified camera. Append /master.m3u8 or /index.m3u8 for HLS playback.",
-)
-async def vod_ts(
-    camera_name: str,
-    start_ts: float,
-    end_ts: float,
-    force_discontinuity: bool = False,
-):
-    logger.debug(
-        "VOD: Generating VOD for %s from %s to %s with force_discontinuity=%s",
-        camera_name,
-        start_ts,
-        end_ts,
-        force_discontinuity,
-    )
+@dataclass(frozen=True)
+class VodClip:
+    """One recording of a VOD playlist."""
+
+    recording_id: str
+    path: str
+    # position in the recording file to start at, None starts at its beginning
+    clip_from_ms: int | None
+    duration_ms: int
+
+
+def get_vod_clips(camera_name: str, start_ts: float, end_ts: float) -> list[VodClip]:
+    """Return the clips that play a camera's recordings between two times.
+
+    Recordings are trimmed to the range and a trimmed start is moved back to a
+    keyframe. Every playlist of recordings must be built from this list so that
+    a playback position means the same moment in all of them. Blocks on the
+    database and on ffprobe.
+    """
     recordings = (
         Recordings.select(
+            Recordings.id,
             Recordings.path,
             Recordings.duration,
             Recordings.end_time,
@@ -607,8 +610,7 @@ async def vod_ts(
         .iterator()
     )
 
-    clips = []
-    durations = []
+    clips: list[VodClip] = []
     min_duration_ms = 100  # Minimum 100ms to ensure at least one video frame
     max_duration_ms = MAX_SEGMENT_DURATION * 1000
 
@@ -677,9 +679,14 @@ async def vod_ts(
             continue
 
         if min_duration_ms <= duration < max_duration_ms:
-            clip["keyFrameDurations"] = [duration]
-            clips.append(clip)
-            durations.append(duration)
+            clips.append(
+                VodClip(
+                    recording_id=recording.id,
+                    path=recording.path,
+                    clip_from_ms=clip.get("clipFrom"),
+                    duration_ms=duration,
+                )
+            )
             logger.debug(
                 "VOD: added clip %s duration_ms=%s clipFrom=%s",
                 recording.path,
@@ -688,6 +695,40 @@ async def vod_ts(
             )
         else:
             logger.warning(f"Recording clip is missing or empty: {recording.path}")
+
+    return clips
+
+
+@router.get(
+    "/vod/{camera_name}/start/{start_ts}/end/{end_ts}",
+    dependencies=[Depends(require_camera_access)],
+    description="Returns an HLS playlist for the specified timestamp-range on the specified camera. Append /master.m3u8 or /index.m3u8 for HLS playback.",
+)
+async def vod_ts(
+    camera_name: str,
+    start_ts: float,
+    end_ts: float,
+    force_discontinuity: bool = False,
+):
+    logger.debug(
+        "VOD: Generating VOD for %s from %s to %s with force_discontinuity=%s",
+        camera_name,
+        start_ts,
+        end_ts,
+        force_discontinuity,
+    )
+    clips = []
+    durations = []
+
+    for vod_clip in get_vod_clips(camera_name, start_ts, end_ts):
+        clip: dict[str, Any] = {"type": "source", "path": vod_clip.path}
+
+        if vod_clip.clip_from_ms is not None:
+            clip["clipFrom"] = vod_clip.clip_from_ms
+
+        clip["keyFrameDurations"] = [vod_clip.duration_ms]
+        clips.append(clip)
+        durations.append(vod_clip.duration_ms)
 
     if not clips:
         logger.error(

@@ -32,6 +32,7 @@ from frigate.api import (
     falconview_discover,
     falconview_notify,
     falconview_search,
+    falconview_transcode,
     media,
     motion_search,
     notification,
@@ -57,6 +58,8 @@ from frigate.ptz.onvif import OnvifController
 from frigate.stats.emitter import StatsEmitter
 from frigate.storage import StorageMaintainer
 from frigate.util.restart_state import RestartStateTracker
+from frigate.view_transcode.live import live_transcoder
+from frigate.view_transcode.recording import recording_transcoder
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +242,12 @@ def create_fastapi_app(
                 replay_manager, frigate_config, config_publisher
             )
         )
+        # off the event loop, the clips disk may be slow or unavailable
+        asyncio.create_task(
+            asyncio.to_thread(recording_transcoder.cache.remove_temp_files)
+        )
+        # asks go2rtc from its own thread, it may not be up yet
+        live_transcoder.start(lambda: app.frigate_config)
 
     # Rate limiter (used for login endpoint)
     if frigate_config.auth.failed_login_rate_limit is None:
@@ -270,6 +279,7 @@ def create_fastapi_app(
     app.include_router(falconview_discover.router)
     app.include_router(falconview_notify.router)
     app.include_router(falconview_search.router)
+    app.include_router(falconview_transcode.router)
 
     if isinstance(database, PooledDatabase):
         install_connection_release(app, database)

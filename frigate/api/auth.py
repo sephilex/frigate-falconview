@@ -37,6 +37,7 @@ from frigate.api.media_auth import (
 from frigate.config import AuthConfig, ProxyConfig
 from frigate.const import CONFIG_DIR, JWT_SECRET_ENV_VAR, PASSWORD_HASH_ALGORITHM
 from frigate.models import User
+from frigate.view_transcode.streams import transcode_stream_camera
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,7 @@ def require_admin_by_default():
         "/exports",
         "/jobs/export",
         "/falconview/search/trajectory",
+        "/falconview/transcode",
     }
 
     # Path prefixes that should be exempt (for paths with parameters)
@@ -118,6 +120,7 @@ def require_admin_by_default():
         "/jobs/export/",  # /jobs/export/{export_id}
         "/vod/",  # /vod/{camera_name}/...
         "/notifications/",  # /notifications/pubkey, /notifications/register
+        "/falconview/transcode/",  # .../{camera_name}/... (camera-scoped)
     )
 
     async def admin_checker(request: Request):
@@ -1129,6 +1132,18 @@ async def require_camera_access(
 
 
 def _get_stream_owner_cameras(request: Request, stream_name: str) -> set[str]:
+    """Return the cameras whose picture a stream shows."""
+    owner_cameras = _get_camera_stream_owners(request, stream_name)
+    transcoded = transcode_stream_camera(request.app.frigate_config, stream_name)
+
+    if transcoded:
+        owner_cameras.add(transcoded)
+
+    return owner_cameras
+
+
+def _get_camera_stream_owners(request: Request, stream_name: str) -> set[str]:
+    """Return the cameras that list a stream as their own."""
     owner_cameras: set[str] = set()
 
     for camera_name, camera in request.app.frigate_config.cameras.items():
@@ -1151,7 +1166,9 @@ def _is_existing_go2rtc_stream(request: Request, stream_name: str) -> bool:
     """
     frigate_config = request.app.frigate_config
 
-    if _get_stream_owner_cameras(request, stream_name):
+    # a name that only looks like a transcoding stream does not count, go2rtc
+    # has to have it
+    if _get_camera_stream_owners(request, stream_name):
         return True
 
     config_streams = getattr(frigate_config.go2rtc, "streams", None) or {}

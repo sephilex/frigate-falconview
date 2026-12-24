@@ -213,6 +213,109 @@ PRESETS_HW_ACCEL_ENCODE_PREVIEW = {
 }
 
 
+# Presets for transcoding recordings while they are viewed. Each entry is the
+# scale filter and the H.264 encoder of one hardware family. Hardware that is not
+# listed here is transcoded on the CPU.
+
+PRESETS_VIEW_TRANSCODE = {
+    "default": (
+        "scale=w={0}:h={1},format=yuv420p",
+        "-c:v libx264 -preset:v veryfast -profile:v high -bf 0 -force_key_frames expr:gte(t,n_forced*2)",
+    ),
+    FFMPEG_HWACCEL_RKMPP: (
+        "scale_rkrga=w={0}:h={1}:format=nv12:force_original_aspect_ratio=0",
+        "-c:v h264_rkmpp -profile:v high -bf 0 -g 50",
+    ),
+    FFMPEG_HWACCEL_VAAPI: (
+        "scale_vaapi=w={0}:h={1}:format=nv12",
+        "-c:v h264_vaapi -profile:v high -bf 0 -g 50",
+    ),
+    FFMPEG_HWACCEL_NVIDIA: (
+        "scale_cuda=w={0}:h={1}:format=nv12",
+        "-c:v h264_nvenc -profile:v high -bf 0 -g 50",
+    ),
+}
+
+# hardware decode preset names, mapped to the families above
+_VIEW_TRANSCODE_HWACCEL_FAMILIES = {
+    FFMPEG_HWACCEL_RKMPP: FFMPEG_HWACCEL_RKMPP,
+    f"{FFMPEG_HWACCEL_RKMPP}-no-dump_extra": FFMPEG_HWACCEL_RKMPP,
+    "preset-rk-h264": FFMPEG_HWACCEL_RKMPP,
+    "preset-rk-h265": FFMPEG_HWACCEL_RKMPP,
+    FFMPEG_HWACCEL_VAAPI: FFMPEG_HWACCEL_VAAPI,
+    FFMPEG_HWACCEL_NVIDIA: FFMPEG_HWACCEL_NVIDIA,
+    "preset-nvidia-h264": FFMPEG_HWACCEL_NVIDIA,
+    "preset-nvidia-h265": FFMPEG_HWACCEL_NVIDIA,
+    "preset-nvidia-mjpeg": FFMPEG_HWACCEL_NVIDIA,
+}
+
+
+def _view_transcode_family(arg: Any) -> str | None:
+    return _VIEW_TRANSCODE_HWACCEL_FAMILIES.get(arg) if isinstance(arg, str) else None
+
+
+# values of the hardware parameter of go2rtc ffmpeg sources
+_VIEW_TRANSCODE_GO2RTC_HARDWARE = {
+    FFMPEG_HWACCEL_RKMPP: "rkmpp",
+    FFMPEG_HWACCEL_VAAPI: "vaapi",
+    FFMPEG_HWACCEL_NVIDIA: "cuda",
+}
+
+
+def parse_preset_view_transcode_go2rtc(arg: Any) -> str | None:
+    """Return the go2rtc hardware of a camera's hwaccel_args, None for the CPU."""
+    family = _view_transcode_family(arg)
+    return _VIEW_TRANSCODE_GO2RTC_HARDWARE[family] if family else None
+
+
+def parse_preset_view_transcode(
+    arg: Any,
+    gpu: int,
+    width: int,
+    height: int,
+    bitrate: int,
+) -> tuple[list[str], list[str]]:
+    """Return the decode and encode arguments for a viewing transcode.
+
+    Args:
+        arg: The camera's ffmpeg.hwaccel_args
+        gpu: The camera's ffmpeg.gpu index
+        width: Output width
+        height: Output height
+        bitrate: Video bitrate in kbps
+
+    Returns:
+        Arguments to place before the input, and the video filter and encoder
+        arguments to place after it
+    """
+    family = _view_transcode_family(arg)
+    input_args: list[str] = []
+
+    if family == FFMPEG_HWACCEL_RKMPP:
+        # the input is a file, so the RTSP oriented dump_extra filter of the
+        # decode preset is not needed
+        input_args = PRESETS_HW_ACCEL_DECODE[
+            f"{FFMPEG_HWACCEL_RKMPP}-no-dump_extra"
+        ].split(" ")
+    elif family is not None:
+        decode = parse_preset_hardware_acceleration_decode(arg, 0, width, height, gpu)
+        input_args = decode or []
+
+    scale, encode = PRESETS_VIEW_TRANSCODE[family or "default"]
+    output_args = ["-vf", scale.format(width, height), *encode.split(" ")]
+    output_args.extend(
+        [
+            "-b:v",
+            f"{bitrate}k",
+            "-maxrate",
+            f"{bitrate}k",
+            "-bufsize",
+            f"{bitrate * 2}k",
+        ]
+    )
+    return input_args, output_args
+
+
 def parse_preset_hardware_acceleration_decode(
     arg: Any,
     fps: int,

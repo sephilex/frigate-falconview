@@ -83,6 +83,7 @@ const sidebars: SidebarsConfig = {
           "configuration/cameras",
           "configuration/review",
           "configuration/record",
+          "configuration/view_transcode",
           "configuration/snapshots",
           "configuration/motion_detection",
           "configuration/birdseye",

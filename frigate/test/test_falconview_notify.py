@@ -41,7 +41,7 @@ RULES_URL = "/falconview/notifications/rules"
 HISTORY_URL = "/falconview/notifications/history"
 TOPIC = "config/fv_notify"
 
-# type: (submitted config, expected masked config, expected stored secrets)
+# channel type: (submitted config, expected masked config, expected stored secrets)
 CHANNEL_CASES: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, str]]] = {
     "webhook": (
         {

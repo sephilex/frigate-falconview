@@ -1,0 +1,331 @@
+"""Transcoding of live view through go2rtc streams.
+
+A viewer asks for a stream of a camera at a quality and plays it like any other
+go2rtc stream. go2rtc runs one ffmpeg per stream while somebody watches it.
+This module registers the streams, limits how many are watched at once and
+removes the ones that nobody watches.
+
+go2rtc replaces a stream that is registered again and leaves the ffmpeg of the
+old one without an owner, so every change happens under one lock and only
+after asking go2rtc what it has. A restart of go2rtc forgets all of them, which
+is why nothing about them is assumed.
+
+Everything here blocks, so it must only run on worker threads.
+"""
+
+import logging
+import re
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+import requests
+
+from frigate.config import FrigateConfig
+from frigate.config.view_transcode import ViewTranscodeQualityConfig
+from frigate.ffmpeg_presets import parse_preset_view_transcode_go2rtc
+
+from .sizes import scaled_size
+from .streams import STREAM_PREFIX, stream_name, user_streams
+
+logger = logging.getLogger(__name__)
+
+GO2RTC_STREAMS_URL = "http://127.0.0.1:1984/api/streams"
+REQUEST_TIMEOUT = 5.0
+LOCK_TIMEOUT = 10.0
+# a slot is held this long for a viewer that asked but has not connected yet
+RESERVATION_SECONDS = 30.0
+IDLE_SECONDS = 60.0
+SWEEP_SECONDS = 10.0
+MAX_RETRY_SECONDS = 300.0
+# characters that would change the meaning of a go2rtc source string or of the
+# RTSP URL that go2rtc builds from the name of the source stream
+_UNSAFE_NAME = re.compile(r"[\s\x00-\x1f\x7f#$'\"`?&/\\:%{}]")
+
+Streams = dict[str, dict[str, Any]]
+
+
+class NoLiveSource(Exception):
+    """The camera has no go2rtc stream that can be transcoded."""
+
+
+class LiveNameConflict(Exception):
+    """The config defines a stream with the name of the transcoding stream."""
+
+
+class LiveBusy(Exception):
+    """As many streams as allowed are being watched."""
+
+
+class Go2rtcUnavailable(Exception):
+    """go2rtc could not be asked or did not accept a change."""
+
+
+def build_source(
+    source: str,
+    hwaccel_args: str | list[str],
+    width: int,
+    height: int,
+    bitrate: int,
+) -> str:
+    """Return the go2rtc source that transcodes another stream."""
+    hardware = parse_preset_view_transcode_go2rtc(hwaccel_args)
+    params = ["video=h264"]
+
+    if hardware:
+        params.append(f"hardware={hardware}")
+
+    params += [
+        f"width={width}",
+        f"height={height}",
+        f"bitrate={bitrate}k",
+        "audio=copy",
+    ]
+    return "#".join([f"ffmpeg:{source}", *params])
+
+
+def _watched(stream: dict[str, Any] | None) -> bool:
+    return bool(stream and stream.get("consumers"))
+
+
+def _replaceable(stream: dict[str, Any], source: str) -> bool:
+    """Return True if a stream is idle and was registered with another source.
+
+    An idle producer is listed with its source only. While its ffmpeg runs the
+    connection is listed instead, which happens before the first viewer appears.
+    """
+    producers = stream.get("producers") or []
+
+    if _watched(stream) or any(p.keys() - {"url"} for p in producers):
+        return False
+
+    return [p.get("url") for p in producers] != [source]
+
+
+class LiveTranscoder:
+    """The transcoding streams of this process."""
+
+    def __init__(
+        self,
+        url: str = GO2RTC_STREAMS_URL,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.url = url
+        self._clock = clock
+        self._lock = threading.Lock()
+        # when the slot held for a viewer expires, per stream
+        self._reservations: dict[str, float] = {}
+        # since when nobody watches, per stream
+        self._idle_since: dict[str, float] = {}
+        self._get_config: Callable[[], FrigateConfig] | None = None
+        self._thread: threading.Thread | None = None
+        self._wake = threading.Event()
+        # streams left by an earlier run are removed without waiting
+        self._leftovers = True
+
+    def register(
+        self,
+        config: FrigateConfig,
+        camera_name: str,
+        quality: ViewTranscodeQualityConfig,
+    ) -> str:
+        """Return the go2rtc stream that shows a camera at a quality.
+
+        Safe to call before every connection of a player.
+
+        Raises NoLiveSource, LiveNameConflict, LiveBusy or Go2rtcUnavailable.
+        """
+        name = stream_name(camera_name, quality.id)
+
+        if name in user_streams(config):
+            raise LiveNameConflict
+
+        if not self._lock.acquire(timeout=LOCK_TIMEOUT):
+            raise LiveBusy
+
+        try:
+            self._register(config, camera_name, quality, name)
+            self._start_watching()
+        finally:
+            self._lock.release()
+
+        return name
+
+    def _register(
+        self,
+        config: FrigateConfig,
+        camera_name: str,
+        quality: ViewTranscodeQualityConfig,
+        name: str,
+    ) -> None:
+        streams = self._list()
+        camera = config.cameras[camera_name]
+        source = next(
+            (
+                s
+                for s in camera.live.streams.values()
+                if s in streams and not s.startswith(STREAM_PREFIX)
+            ),
+            None,
+        )
+
+        if source is None or _UNSAFE_NAME.search(source + camera_name):
+            raise NoLiveSource
+
+        width, height = scaled_size(
+            camera.detect.width or 16, camera.detect.height or 9, quality.height
+        )
+        wanted = build_source(
+            source, camera.ffmpeg.hwaccel_args, width, height, quality.bitrate
+        )
+        active = self._active(streams)
+
+        if name not in active and len(active) >= config.view_transcode.max_live_streams:
+            raise LiveBusy
+
+        stream = streams.get(name)
+
+        # a watched stream keeps its old parameters until its viewers leave
+        if stream is None or _replaceable(stream, wanted):
+            self._request("put", {"name": name, "src": wanted})
+
+        self._reservations[name] = self._clock() + RESERVATION_SECONDS
+        self._idle_since.pop(name, None)
+
+    def _active(self, streams: Streams) -> set[str]:
+        """Return the streams that take a slot."""
+        now = self._clock()
+        watched = {
+            name
+            for name, stream in streams.items()
+            if name.startswith(STREAM_PREFIX) and _watched(stream)
+        }
+        # a viewer that has connected is counted as such from now on
+        self._reservations = {
+            name: expires
+            for name, expires in self._reservations.items()
+            if expires > now and name not in watched
+        }
+        return watched | self._reservations.keys()
+
+    def start(self, get_config: Callable[[], FrigateConfig]) -> None:
+        """Remove leftover streams and keep watching the ones that are used."""
+        with self._lock:
+            self._get_config = get_config
+            self._leftovers = True
+            self._start_watching()
+
+    def _start_watching(self) -> None:
+        """Start the cleanup thread unless it runs, the lock must be held."""
+        if self._get_config is None:
+            return
+
+        self._wake.set()
+
+        if self._thread is None:
+            self._thread = threading.Thread(
+                target=self._watch, name="view_transcode_cleanup", daemon=True
+            )
+            self._thread.start()
+
+    def _watch(self) -> None:
+        delay = SWEEP_SECONDS
+
+        while True:
+            self._wake.clear()
+
+            try:
+                with self._lock:
+                    assert self._get_config is not None
+
+                    # ends once there is nothing left to remove
+                    if not self._sweep(self._get_config()):
+                        self._thread = None
+                        return
+
+                delay = SWEEP_SECONDS
+            except Go2rtcUnavailable:
+                delay = min(delay * 2, MAX_RETRY_SECONDS)
+            except Exception:
+                logger.exception("Unable to clean up transcoding streams")
+                delay = MAX_RETRY_SECONDS
+
+            if self._wake.wait(delay):
+                # a viewer asked for a stream, so go2rtc answers again
+                time.sleep(SWEEP_SECONDS)
+
+    def sweep(self, config: FrigateConfig) -> bool:
+        """Remove unwatched streams. Returns False once none are left.
+
+        Raises Go2rtcUnavailable.
+        """
+        with self._lock:
+            return self._sweep(config)
+
+    def _sweep(self, config: FrigateConfig) -> bool:
+        streams = self._list()
+        now = self._clock()
+        active = self._active(streams)
+        idle_limit = 0.0 if self._leftovers else IDLE_SECONDS
+        protected = user_streams(config)
+        remaining = set(self._reservations)
+
+        for name in streams:
+            if not name.startswith(STREAM_PREFIX) or name in protected:
+                continue
+
+            if name in active:
+                self._idle_since.pop(name, None)
+            elif now - self._idle_since.setdefault(name, now) >= idle_limit:
+                try:
+                    self._request("delete", {"src": name})
+                except Go2rtcUnavailable:
+                    # tried again by the next sweep
+                    remaining.add(name)
+                    continue
+
+                del self._idle_since[name]
+                continue
+
+            remaining.add(name)
+
+        self._leftovers = False
+        self._idle_since = {
+            name: since for name, since in self._idle_since.items() if name in streams
+        }
+        return bool(remaining)
+
+    def _request(self, method: str, params: dict[str, str]) -> requests.Response:
+        try:
+            response = requests.request(
+                method, self.url, params=params, timeout=REQUEST_TIMEOUT
+            )
+        except requests.RequestException as err:
+            logger.warning("Unable to reach go2rtc: %s", err)
+            raise Go2rtcUnavailable from err
+
+        if not response.ok:
+            logger.warning(
+                "go2rtc answered %s to a %s of a stream", response.status_code, method
+            )
+            raise Go2rtcUnavailable
+
+        return response
+
+    def _list(self) -> Streams:
+        response = self._request("get", {})
+
+        try:
+            streams = response.json()
+        except ValueError as err:
+            logger.warning("go2rtc returned an unreadable stream list")
+            raise Go2rtcUnavailable from err
+
+        if not isinstance(streams, dict):
+            raise Go2rtcUnavailable
+
+        return {name: stream or {} for name, stream in streams.items()}
+
+
+live_transcoder = LiveTranscoder()
