@@ -35,6 +35,7 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "@/api/client";
+import { isTranscodeQualityId, useViewTranscode } from "@/api/transcode";
 import type { ShellCameraConfig, ShellConfig } from "@/auth/types";
 import controls from "@/components/controls.module.css";
 import { useToast } from "@/components/toastContext";
@@ -42,9 +43,14 @@ import { useObjectLabel } from "@/i18n/objectLabel";
 import type { PlayerStatus } from "@/kernel/players/types";
 import { useWsConnectionStatus } from "@/kernel/ws/hooks";
 import { formatTimeHms, type TimeFormatSetting } from "../playback/timeFormat";
-import { LIVE_PROTOCOLS } from "./liveProtocol";
+import {
+  getTranscodeProtocols,
+  isStreamRestreamed,
+  LIVE_PROTOCOLS,
+} from "./liveProtocol";
 import { LiveStreamPlayer } from "./LiveStreamPlayer";
 import { pickAutoStreamQuality } from "./packing";
+import type { TranscodeFailure } from "./TranscodedLivePlayer";
 import type {
   LiveProtocol,
   LiveProtocolSetting,
@@ -250,6 +256,53 @@ export function LiveTile({
     };
   }, []);
 
+  // Transcoded qualities are offered in the single camera view only, so that a
+  // wall never starts more transcodes than the server allows. There a camera
+  // saved with one plays its sub stream.
+  const { loaded: transcodeLoaded, liveQualities } = useViewTranscode();
+  const restreamed = [
+    camera,
+    ...Object.values(cameraConfig?.live?.streams ?? {}),
+  ].some((name) => isStreamRestreamed(name, config));
+  const transcodeOptions =
+    solo && restreamed && getTranscodeProtocols("auto").length > 0
+      ? liveQualities
+      : [];
+  const [transcodeFailed, setTranscodeFailed] = useState(false);
+  const savedTranscode = isTranscodeQualityId(qualitySetting)
+    ? qualitySetting
+    : null;
+  const transcodeQuality =
+    !transcodeFailed &&
+    !micEnabled &&
+    transcodeOptions.some((item) => item.id === savedTranscode)
+      ? savedTranscode
+      : null;
+  // do not start another stream while a saved quality is still unknown
+  const transcodePending = solo && savedTranscode !== null && !transcodeLoaded;
+  // what the player and the menu use when no transcode is playing
+  const streamQuality: "auto" | "main" | "sub" = !isTranscodeQualityId(
+    qualitySetting,
+  )
+    ? qualitySetting
+    : !solo || (transcodeLoaded && (transcodeFailed || micEnabled))
+      ? "sub"
+      : "auto";
+  // a wall tile never plays a transcode: its saved one shows as the sub stream
+  const selectedQuality = transcodeQuality ?? streamQuality;
+
+  const handleTranscodeFailed = useCallback(
+    (reason: TranscodeFailure) => {
+      setTranscodeFailed(true);
+      toast.error(
+        t(reason === "busy" ? "transcode.liveBusy" : "transcode.liveFailed", {
+          name: label,
+        }),
+      );
+    },
+    [label, t, toast],
+  );
+
   const autoQuality = useMemo(
     () =>
       pickAutoStreamQuality(
@@ -415,7 +468,8 @@ export function LiveTile({
         : "JSMpeg";
 
   const qualityDisplay =
-    resolvedQuality === "main" ? t("tile.qualityMain") : t("tile.qualitySub");
+    transcodeQuality ??
+    (resolvedQuality === "main" ? t("tile.qualityMain") : t("tile.qualitySub"));
 
   const recordingBadgeVisible =
     solo &&
@@ -466,9 +520,11 @@ export function LiveTile({
           cameraConfig={cameraConfig}
           config={config}
           visible={inViewport}
-          enabled={cameraEnabled}
+          enabled={cameraEnabled && !transcodePending}
           protocolSetting={protocolSetting}
-          qualitySetting={qualitySetting}
+          qualitySetting={streamQuality}
+          transcodeQuality={transcodeQuality}
+          onTranscodeFailed={handleTranscodeFailed}
           autoQuality={autoQuality}
           audioEnabled={audioEnabled}
           micEnabled={micEnabled}
@@ -738,6 +794,7 @@ export function LiveTile({
                       type="button"
                       role="menuitemradio"
                       aria-checked={protocolSetting === proto}
+                      disabled={transcodeQuality !== null && proto === "jsmpeg"}
                       className={styles.tileMenuItem}
                       onClick={() => {
                         onProtocolSettingChange(proto);
@@ -763,7 +820,8 @@ export function LiveTile({
               ) : null}
             </div>
 
-            {visualState === "live" ? (
+            {/* a slow transcode must stay cancellable while it connects */}
+            {visualState === "live" || savedTranscode !== null ? (
               <div className={styles.menuHost}>
                 <button
                   type="button"
@@ -777,7 +835,7 @@ export function LiveTile({
                     )
                   }
                 >
-                  {qualitySetting !== "auto" ? (
+                  {selectedQuality !== "auto" ? (
                     <Lock size={12} strokeWidth={1.75} aria-hidden />
                   ) : null}
                   <span>{qualityDisplay}</span>
@@ -797,10 +855,11 @@ export function LiveTile({
                         key={q}
                         type="button"
                         role="menuitemradio"
-                        aria-checked={qualitySetting === q}
+                        aria-checked={selectedQuality === q}
                         disabled={q !== "auto" && !hasMultipleStreams}
                         className={styles.tileMenuItem}
                         onClick={() => {
+                          setTranscodeFailed(false);
                           onQualitySettingChange(q);
                           setOpenMenu(null);
                         }}
@@ -812,7 +871,29 @@ export function LiveTile({
                               ? t("tile.qualityMain")
                               : t("tile.qualitySub")}
                         </span>
-                        {qualitySetting === q ? (
+                        {selectedQuality === q ? (
+                          <Check size={14} strokeWidth={1.75} aria-hidden />
+                        ) : null}
+                      </button>
+                    ))}
+                    {transcodeOptions.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selectedQuality === item.id}
+                        className={styles.tileMenuItem}
+                        onClick={() => {
+                          setTranscodeFailed(false);
+                          onQualitySettingChange(item.id);
+                          setOpenMenu(null);
+                        }}
+                      >
+                        <span className={styles.grow}>{item.id}</span>
+                        <span className={styles.tileMenuHint}>
+                          {t("transcode.bitrate", { value: item.bitrate })}
+                        </span>
+                        {selectedQuality === item.id ? (
                           <Check size={14} strokeWidth={1.75} aria-hidden />
                         ) : null}
                       </button>

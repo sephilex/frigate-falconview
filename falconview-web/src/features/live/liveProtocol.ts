@@ -6,11 +6,7 @@
  * and is never offered in the live protocol selector or fallback chain.
  */
 import type { ShellCameraConfig, ShellConfig } from "@/auth/types";
-import type {
-  LiveProtocol,
-  LiveProtocolSetting,
-  StreamQualitySetting,
-} from "./types";
+import type { LiveProtocol, LiveProtocolSetting } from "./types";
 
 export const LIVE_PROTOCOLS: readonly LiveProtocol[] = [
   "webrtc",
@@ -53,7 +49,7 @@ export type ResolvedCameraStream = {
 export function resolveCameraStream(
   cameraName: string,
   cameraConfig: ShellCameraConfig | undefined,
-  qualitySetting: StreamQualitySetting,
+  qualitySetting: "auto" | "main" | "sub",
   autoQuality: "main" | "sub",
 ): ResolvedCameraStream {
   const entries = Object.entries(cameraConfig?.live?.streams ?? {});
@@ -135,4 +131,18 @@ export function nextFallbackProtocol(
   const idx = candidates.indexOf(current);
   if (idx < 0 || idx + 1 >= candidates.length) return null;
   return candidates[idx + 1];
+}
+
+/** Protocols for a transcoded stream; JSMpeg cannot play one. */
+export function getTranscodeProtocols(
+  setting: LiveProtocolSetting,
+  capabilities: BrowserMediaCapabilities = detectBrowserMediaCapabilities(),
+): LiveProtocol[] {
+  const chain: LiveProtocol[] = getProtocolCandidates(
+    true,
+    capabilities,
+  ).filter((protocol) => protocol !== "jsmpeg");
+  return chain.includes(setting as LiveProtocol)
+    ? [setting as LiveProtocol]
+    : chain;
 }

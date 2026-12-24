@@ -26,11 +26,12 @@ import {
   resolveCameraStream,
   resolveInitialProtocol,
 } from "./liveProtocol";
-import type {
-  LiveProtocol,
-  LiveProtocolSetting,
-  StreamQualitySetting,
-} from "./types";
+import {
+  TranscodedLivePlayer,
+  type TranscodeFailure,
+} from "./TranscodedLivePlayer";
+import type { TranscodeQualityId } from "@/api/transcode";
+import type { LiveProtocol, LiveProtocolSetting } from "./types";
 import styles from "./LiveTile.module.css";
 
 export type LiveStreamPlayerProps = {
@@ -40,7 +41,10 @@ export type LiveStreamPlayerProps = {
   visible: boolean;
   enabled: boolean;
   protocolSetting: LiveProtocolSetting;
-  qualitySetting: StreamQualitySetting;
+  qualitySetting: "auto" | "main" | "sub";
+  /** play a transcoded stream of this quality instead of a camera stream */
+  transcodeQuality?: TranscodeQualityId | null;
+  onTranscodeFailed?: (reason: TranscodeFailure) => void;
   autoQuality: "main" | "sub";
   audioEnabled: boolean;
   micEnabled?: boolean;
@@ -66,6 +70,8 @@ export function LiveStreamPlayer({
   enabled,
   protocolSetting,
   qualitySetting,
+  transcodeQuality = null,
+  onTranscodeFailed,
   autoQuality,
   audioEnabled,
   micEnabled = false,
@@ -102,7 +108,7 @@ export function LiveStreamPlayer({
   const [retryCount, setRetryCount] = useState(0);
 
   const prevResetKey = useRef("");
-  const resetKey = `${camera}|${streamName}|${protocolSetting}|${restreamed}`;
+  const resetKey = `${camera}|${streamName}|${protocolSetting}|${restreamed}|${transcodeQuality}`;
   useEffect(() => {
     if (prevResetKey.current === resetKey) return;
     prevResetKey.current = resetKey;
@@ -116,6 +122,7 @@ export function LiveStreamPlayer({
   // Bounded automatic retry when a locked single protocol encounters an error
   useEffect(() => {
     if (
+      transcodeQuality ||
       protocolSetting === "auto" ||
       playerStatus !== "error" ||
       !visible ||
@@ -129,7 +136,14 @@ export function LiveStreamPlayer({
       setRetryCount((c) => c + 1);
     }, 3000);
     return () => clearTimeout(timer);
-  }, [enabled, playerStatus, protocolSetting, retryCount, visible]);
+  }, [
+    enabled,
+    playerStatus,
+    protocolSetting,
+    retryCount,
+    transcodeQuality,
+    visible,
+  ]);
 
   useEffect(() => {
     if (playerStatus === "playing" && retryCount > 0) {
@@ -142,8 +156,15 @@ export function LiveStreamPlayer({
   }, [resolvedQuality, hasMultipleStreams, onStreamInfo]);
 
   useEffect(() => {
+    if (transcodeQuality) return;
     onProtocolState?.(activeProtocol, fallbackInfo, !restreamed);
-  }, [activeProtocol, fallbackInfo, restreamed, onProtocolState]);
+  }, [
+    activeProtocol,
+    fallbackInfo,
+    restreamed,
+    onProtocolState,
+    transcodeQuality,
+  ]);
 
   useEffect(() => {
     onStatusChange?.(playerStatus);
@@ -171,7 +192,20 @@ export function LiveStreamPlayer({
   return (
     <div className={styles.mediaLayer}>
       {enabled && visible ? (
-        activeProtocol === "webrtc" ? (
+        transcodeQuality ? (
+          <TranscodedLivePlayer
+            key={`${camera}-${transcodeQuality}-${protocolSetting}`}
+            camera={camera}
+            quality={transcodeQuality}
+            protocolSetting={protocolSetting}
+            audioEnabled={audioEnabled}
+            pip={pip}
+            videoRef={videoRef}
+            onProtocol={(active) => onProtocolState?.(active, null, false)}
+            onStatusChange={handlePlayerStatus}
+            onFailed={(reason) => onTranscodeFailed?.(reason)}
+          />
+        ) : activeProtocol === "webrtc" ? (
           <WebRtcPlayer
             key={`webrtc-${streamName}-${retryCount}`}
             camera={streamName}

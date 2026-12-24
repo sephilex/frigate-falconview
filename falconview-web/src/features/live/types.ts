@@ -1,4 +1,5 @@
 /** Types for the unified live wall, layout packing, and camera controls. */
+import type { TranscodeQualityId } from "@/api/transcode";
 
 export type WallLayout =
   "auto" | "1" | "2x2" | "1+5" | "3x3" | "4x4" | "birdseye";
@@ -10,7 +11,7 @@ export type LiveProtocol = "webrtc" | "mse" | "jsmpeg";
 
 export type LiveProtocolSetting = "auto" | LiveProtocol;
 
-export type StreamQualitySetting = "auto" | "main" | "sub";
+export type StreamQualitySetting = "auto" | "main" | "sub" | TranscodeQualityId;
 
 export type CameraGroupOption = {
   id: string;

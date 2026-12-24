@@ -2,6 +2,7 @@
  * Local storage persistence for camera order, saved wall presets, stream prefs,
  * and shareable URL query encoding/decoding.
  */
+import { isTranscodeQualityId } from "@/api/transcode";
 import { isWallLayout } from "./packing";
 import { isLiveProtocolSetting } from "./liveProtocol";
 import type {
@@ -94,7 +95,10 @@ export function readStreamPrefs(
       const p = pref as Record<string, unknown>;
       const protocol = isLiveProtocolSetting(p.protocol) ? p.protocol : "auto";
       const quality =
-        p.quality === "main" || p.quality === "sub" || p.quality === "auto"
+        p.quality === "main" ||
+        p.quality === "sub" ||
+        p.quality === "auto" ||
+        isTranscodeQualityId(p.quality)
           ? p.quality
           : "auto";
       out[cam] = { protocol, quality };

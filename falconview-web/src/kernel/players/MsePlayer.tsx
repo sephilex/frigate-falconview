@@ -6,7 +6,8 @@
  * ManagedMediaSource path for iOS and Safari, the 2 MiB append buffer with
  * live seekable trimming, adaptive playback rate (jump to live on WebKit),
  * stall and buffer overrun detection, intentional-disconnect handling, and
- * non-Safari MEDIA_ERR_DECODE reconnect recovery. Removed: Tailwind classes, user
+ * non-Safari MEDIA_ERR_DECODE reconnect recovery. Changed: onConnectionLost
+ * lets the caller take over reconnecting. Removed: Tailwind classes, user
  * persistence (now the fallbackTimeout prop), react-device-detect (see browser.ts)
  * and console logging (errors are passed to onError with a description instead).
  */
@@ -51,6 +52,8 @@ export type MsePlayerProps = {
   setStats?: (stats: PlayerStatsType) => void;
   onPlaying?: () => void;
   onStatusChange?: (status: PlayerStatus) => void;
+  /** Replaces the built-in reconnect, for streams that must be requested again. */
+  onConnectionLost?: () => void;
   setFullResolution?: (resolution: VideoResolutionType) => void;
   onError?: PlayerErrorHandler;
 };
@@ -69,6 +72,7 @@ export function MsePlayer({
   setStats,
   onPlaying,
   onStatusChange,
+  onConnectionLost,
   setFullResolution,
   onError,
 }: MsePlayerProps) {
@@ -101,6 +105,9 @@ export function MsePlayer({
   const mseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mseResponseReceivedRef = useRef<boolean>(false);
   const statusRef = useRef(onStatusChange);
+  // sockets keep the listeners of the render that opened them
+  const connectionLostRef = useRef(onConnectionLost);
+  connectionLostRef.current = onConnectionLost;
 
   useEffect(() => {
     statusRef.current = onStatusChange;
@@ -287,6 +294,11 @@ export function MsePlayer({
     statusRef.current?.("connecting");
     wsRef.current = null;
 
+    if (connectionLostRef.current) {
+      connectionLostRef.current();
+      return;
+    }
+
     const delay =
       timeout ?? Math.max(RECONNECT_TIMEOUT - (Date.now() - connectTS), 0);
 
@@ -301,6 +313,12 @@ export function MsePlayer({
     if (intentionalDisconnectRef.current) {
       // Reset the flag so future connects are allowed
       intentionalDisconnectRef.current = false;
+      return;
+    }
+
+    if (connectionLostRef.current) {
+      wsRef.current = null;
+      connectionLostRef.current();
       return;
     }
 

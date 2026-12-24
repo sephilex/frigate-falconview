@@ -9,7 +9,8 @@
  * (errors are passed to onError with a description instead).
  * Changed: a peer connection that resolves after unmount is closed instead
  * of leaking (StrictMode double mount), rejected signaling promises are
- * reported, and stats polling restarts per peer connection.
+ * reported, and stats polling restarts per peer connection. The first-frame
+ * timeout is a prop, for transcoded streams that take longer to start.
  */
 import {
   useCallback,
@@ -43,6 +44,8 @@ export type WebRtcPlayerProps = {
   iOSCompatFullScreen?: boolean;
   pip?: boolean;
   getStats?: boolean;
+  /** How long to wait for the first frame before reporting "stalled". */
+  firstFrameTimeoutMs?: number;
   /** Receives the underlying <video> element. */
   videoRef?: Ref<HTMLVideoElement>;
   setStats?: (stats: PlayerStatsType) => void;
@@ -76,6 +79,7 @@ export function WebRtcPlayer({
   iOSCompatFullScreen = false,
   pip = false,
   getStats = false,
+  firstFrameTimeoutMs = FIRST_FRAME_TIMEOUT_MS,
   videoRef: externalVideoRef,
   setStats,
   onPlaying,
@@ -288,7 +292,7 @@ export function WebRtcPlayer({
   useEffect(() => {
     videoLoadTimeoutRef.current = setTimeout(() => {
       handleError("stalled", "WebRTC connection timed out.");
-    }, FIRST_FRAME_TIMEOUT_MS);
+    }, firstFrameTimeoutMs);
 
     return () => {
       if (videoLoadTimeoutRef.current) {
