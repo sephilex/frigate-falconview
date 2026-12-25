@@ -92,7 +92,7 @@ The camera's `ffmpeg.hwaccel_args` preset decides how its video is transcoded:
 | `preset-nvidia`, `preset-nvidia-h264`, `-h265`| NVIDIA (not tested)      |
 | Anything else, including custom arguments     | CPU                      |
 
-Intel QSV, AMD AMF, Vulkan, Jetson and Raspberry Pi presets are transcoded on the CPU, which can be too slow for high resolution cameras. When the hardware of a preset fails, the request fails. Frigate does not fall back to the CPU.
+Intel QSV, AMD AMF, Vulkan, Jetson and Raspberry Pi presets are transcoded on the CPU, which can be too slow for high resolution cameras. When the hardware of a preset fails, the request fails. Frigate does not fall back to encoding on the CPU. On Rockchip, a damaged recording that the hardware cannot decode is decoded on the CPU and still encoded by the hardware.
 
 For recordings, with hardware encoders a keyframe is placed every 50 frames, so the spacing depends on the frame rate of the camera. Each segment always starts with a keyframe.
 
