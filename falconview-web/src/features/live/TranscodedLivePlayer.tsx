@@ -25,9 +25,9 @@ export const MAX_TRANSCODE_ATTEMPTS = 3;
 export const TRANSCODE_RETRY_DELAY_MS = 2000;
 /** playback this long clears the failed attempts */
 export const TRANSCODE_STABLE_MS = 30_000;
-/** the server starts an encoder before the first frame arrives */
-export const TRANSCODE_FIRST_FRAME_TIMEOUT_MS = 15_000;
-const TRANSCODE_MSE_TIMEOUT_SECONDS = 10;
+/** the encoder starts at the next keyframe, 15 s away on some cameras */
+export const TRANSCODE_FIRST_FRAME_TIMEOUT_MS = 25_000;
+const TRANSCODE_MSE_TIMEOUT_SECONDS = 25;
 
 type Props = {
   camera: string;
