@@ -332,6 +332,9 @@ class OutputProcess(FrigateProcess):
                     self.config, birdseye, preview_recorders, preview_write_times
                 )
 
+                for jsmpeg in jsmpeg_cameras.values():
+                    jsmpeg.stop_if_idle()
+
             if not topic or data is None:
                 continue
 

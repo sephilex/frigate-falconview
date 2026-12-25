@@ -4,6 +4,7 @@ import logging
 import queue
 import subprocess as sp
 import threading
+import time
 from multiprocessing.synchronize import Event as MpEvent
 from typing import Any
 
@@ -11,6 +12,9 @@ from frigate.config import CameraConfig, FfmpegConfig, FrigateConfig
 from frigate.output.ws_auth import ws_has_camera_access
 
 logger = logging.getLogger(__name__)
+
+# keeps the encoder through a page reload or a short network interruption
+IDLE_STOP_SECONDS = 30.0
 
 
 class FFMpegConverter(threading.Thread):
@@ -151,6 +155,8 @@ class BroadcastThread(threading.Thread):
 
 
 class JsmpegCamera:
+    """The jsmpeg stream of a camera, encoded only while somebody watches."""
+
     def __init__(
         self,
         config: CameraConfig,
@@ -159,15 +165,30 @@ class JsmpegCamera:
         websocket_server: Any,
     ) -> None:
         self.config = config
+        self.frigate_config = frigate_config
+        self.stop_event = stop_event
+        self.websocket_server = websocket_server
         self.input: queue.Queue[bytes] = queue.Queue(maxsize=config.detect.fps)
+        self.converter: FFMpegConverter | None = None
+        self.broadcaster: BroadcastThread | None = None
+        # ends one run of the encoder, the camera can start another one later
+        self._run_stop_event = threading.Event()
+        self._last_write = 0.0
+
+    def _start(self) -> None:
+        config = self.config
         width = int(
             config.live.height * (config.frame_shape[1] / config.frame_shape[0])
         )
+        # threads of an earlier run may still be exiting, so nothing is shared
+        # with them
+        self._run_stop_event = threading.Event()
+        self.input = queue.Queue(maxsize=config.detect.fps)
         self.converter = FFMpegConverter(
             config.name or "",
             config.ffmpeg,
             self.input,
-            stop_event,
+            self._run_stop_event,
             config.frame_shape[1],
             config.frame_shape[0],
             width,
@@ -177,22 +198,51 @@ class JsmpegCamera:
         self.broadcaster = BroadcastThread(
             config.name or "",
             self.converter,
-            websocket_server,
-            stop_event,
-            frigate_config,
+            self.websocket_server,
+            self._run_stop_event,
+            self.frigate_config,
         )
 
         self.converter.start()
         self.broadcaster.start()
 
     def write_frame(self, frame_bytes: bytes) -> None:
+        """Encode a frame for the viewers, starting the encoder if needed."""
+        if self.stop_event.is_set():
+            return
+
+        self._last_write = time.monotonic()
+
+        if self.converter is None:
+            self._start()
+
         try:
             self.input.put_nowait(frame_bytes)
         except queue.Full:
             # drop frames if queue is full
             pass
 
+    def stop_if_idle(self) -> None:
+        """Stop the encoder once nobody has watched for a while.
+
+        Does not wait for it, the threads of the run end the process.
+        """
+        if (
+            self.converter is None
+            or time.monotonic() - self._last_write < IDLE_STOP_SECONDS
+        ):
+            return
+
+        self._run_stop_event.set()
+        self.converter = None
+        self.broadcaster = None
+
     def stop(self) -> None:
+        self._run_stop_event.set()
+
+        if self.converter is None or self.broadcaster is None:
+            return
+
         self.converter.terminate()
         self.converter.join(timeout=5)
         self.broadcaster.join(timeout=5)

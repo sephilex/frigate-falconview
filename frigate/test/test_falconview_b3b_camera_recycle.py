@@ -666,9 +666,11 @@ class TestDownstreamConsumers(unittest.TestCase):
         broadcaster = MagicMock()
         cam.converter = converter
         cam.broadcaster = broadcaster
+        cam._run_stop_event = threading.Event()
 
         cam.stop()
 
+        self.assertTrue(cam._run_stop_event.is_set())
         converter.terminate.assert_called_once()
         self.assertEqual(converter.join.call_count, 2)
         broadcaster.join.assert_called_once_with(timeout=5)
