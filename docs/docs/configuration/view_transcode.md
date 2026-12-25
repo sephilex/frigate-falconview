@@ -77,7 +77,7 @@ Stream names that start with `fv_transcode_` are reserved: do not use them for o
 
 ### Size and quality of live streams
 
-The height is the one of the quality and the width follows the aspect ratio of the camera's `detect` size. Set `detect.width` and `detect.height` to the aspect ratio of the live stream, otherwise the picture is stretched. The size of the source stream is not known in advance, so a source that is smaller than a quality is scaled up. Video is encoded with the `ffmpeg:` source templates of go2rtc, and audio is copied from the source stream.
+The height is the one of the quality and the width follows the aspect ratio of the camera's `detect` size. Set `detect.width` and `detect.height` to the aspect ratio of the live stream, otherwise the picture is stretched. The size of the source stream is not known in advance, so a source that is smaller than a quality is scaled up. Video is encoded with the `ffmpeg:` source templates of go2rtc, at no more than 30 frames per second. Audio is converted to AAC and Opus at 32 kbps, on top of the bitrate of the quality.
 
 The hardware used is the one in the table below. It is chosen by the camera's `ffmpeg.hwaccel_args`, not by the input arguments.
 
