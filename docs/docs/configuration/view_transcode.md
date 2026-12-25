@@ -18,8 +18,9 @@ view_transcode:
       bitrate: 200
   # 1 to 8, segments transcoded at the same time
   max_recording_jobs: 2
-  # 1 to 16, live streams watched at the same time
-  max_live_streams: 3
+  # optional, 1 to 16, live streams watched at the same time. Without it the free
+  # memory decides, see "How many live streams"
+  # max_live_streams: 3
   # at least 256, disk space for transcoded segments
   cache_size_mb: 2048
 ```
@@ -36,8 +37,10 @@ Any signed in user may ask which qualities are offered:
 
 ```
 GET /api/falconview/transcode
-{"enabled": true, "live": true, "qualities": [{"id": "480p", "height": 480, "bitrate": 400}]}
+{"enabled": true, "live": true, "qualities": [{"id": "480p", "height": 480, "bitrate": 400}], "max_live_streams": 12, "live_available": 9}
 ```
+
+`max_live_streams` is how many live streams can be transcoded at the same time and `live_available` how many more can start now. Both are hints that change with the free memory and other viewers, so a player still has to handle `503`. They are `null` when unknown, for example while go2rtc restarts.
 
 A user with access to a camera can play its recordings with an HLS playlist:
 
@@ -71,9 +74,15 @@ All viewers of a camera at the same quality share one ffmpeg process. It runs on
 | `404`  | View transcoding is disabled, the camera or quality does not exist, or the camera has no stream that can be transcoded |
 | `409`  | A stream with the same name is defined in the `go2rtc` section of the config, which is left untouched |
 | `502`  | go2rtc cannot be reached or refused the change |
-| `503`  | `max_live_streams` different streams are being watched, or were just asked for. Try again after `Retry-After` seconds |
+| `503`  | No more streams can be watched at the moment, see [how many live streams](#how-many-live-streams). Try again after `Retry-After` seconds |
 
 Stream names that start with `fv_transcode_` are reserved: do not use them for other streams, as unwatched ones are removed. They are listed by `/api/go2rtc/streams` while they exist, and only for users with access to their camera.
+
+### How many live streams
+
+Without `max_live_streams`, a new stream is allowed while enough memory is free for it: 100 MiB for each stream, after 512 MiB are set aside for everything else. The smaller one of the free memory of the host and the memory left below the limit of the container counts. At most 16 streams run at the same time, and one is always allowed. Streams that are being watched are never stopped when memory gets short.
+
+Only memory is checked. Set `max_live_streams` when something else is the limit, for example an NVIDIA consumer card whose driver allows few encoding sessions, or a GPU that other services use too.
 
 ### Size and quality of live streams
 

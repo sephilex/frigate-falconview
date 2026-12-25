@@ -23,8 +23,12 @@ from typing import Any
 import requests
 
 from frigate.config import FrigateConfig
-from frigate.config.view_transcode import ViewTranscodeQualityConfig
+from frigate.config.view_transcode import (
+    MAX_LIVE_STREAMS,
+    ViewTranscodeQualityConfig,
+)
 from frigate.ffmpeg_presets import parse_preset_view_transcode_go2rtc
+from frigate.util.memory import available_memory
 
 from .sizes import scaled_size
 from .streams import STREAM_PREFIX, stream_name, user_streams
@@ -36,9 +40,18 @@ REQUEST_TIMEOUT = 3.0
 LOCK_TIMEOUT = 10.0
 # a slot is held this long for a viewer that asked but has not connected yet
 RESERVATION_SECONDS = 30.0
+# a viewer connects before ffmpeg has allocated its buffers
+START_SECONDS = 10.0
 IDLE_SECONDS = 60.0
 SWEEP_SECONDS = 10.0
 MAX_RETRY_SECONDS = 300.0
+# the recording qualities of a player wait for this too
+LIMITS_TIMEOUT = 1.0
+# Memory of one stream with its hardware buffers. Measured about 80 MiB on a
+# RK3588 with a 1440p source.
+STREAM_MEMORY = 100 * 1024 * 1024
+# left for everything else, such as a search that loads its model
+MEMORY_RESERVE = 512 * 1024 * 1024
 # characters that would change the meaning of a go2rtc source string or of the
 # RTSP URL that go2rtc builds from the name of the source stream
 _UNSAFE_NAME = re.compile(r"[\s\x00-\x1f\x7f#$'\"`?&/\\:%{}]")
@@ -125,6 +138,8 @@ class LiveTranscoder:
         self._lock = threading.Lock()
         # when the slot held for a viewer expires, per stream
         self._reservations: dict[str, float] = {}
+        # until when a new stream may still have to allocate its memory
+        self._starting: dict[str, float] = {}
         # since when nobody watches, per stream
         self._idle_since: dict[str, float] = {}
         self._get_config: Callable[[], FrigateConfig] | None = None
@@ -190,9 +205,16 @@ class LiveTranscoder:
         wanted = build_source(
             source, camera.ffmpeg.hwaccel_args, width, height, quality.bitrate
         )
-        active = self._active(streams)
+        active, self._reservations = self._active(streams)
+        now = self._clock()
+        self._starting = {
+            n: until for n, until in self._starting.items() if until > now
+        }
 
-        if name not in active and len(active) >= config.view_transcode.max_live_streams:
+        if (
+            name not in active
+            and self._free_slots(config, active, self._reservations) < 1
+        ):
             raise LiveBusy
 
         stream = streams.get(name)
@@ -201,11 +223,54 @@ class LiveTranscoder:
         if stream is None or _replaceable(stream, wanted):
             self._request("put", {"name": name, "src": wanted})
 
-        self._reservations[name] = self._clock() + RESERVATION_SECONDS
+        now = self._clock()
+
+        if not _watched(stream):
+            self._starting[name] = now + START_SECONDS
+
+        self._reservations[name] = now + RESERVATION_SECONDS
         self._idle_since.pop(name, None)
 
-    def _active(self, streams: Streams) -> set[str]:
-        """Return the streams that take a slot."""
+    def limits(self, config: FrigateConfig) -> tuple[int | None, int | None]:
+        """Return how many streams can be watched, in total and in addition.
+
+        Only a hint, another viewer can take a slot at any time. What cannot be
+        told because go2rtc does not answer is None. Changes nothing and takes no
+        lock: the list may be older than the reservations.
+        """
+        try:
+            streams = self._list(timeout=LIMITS_TIMEOUT)
+        except Go2rtcUnavailable:
+            return config.view_transcode.max_live_streams, None
+
+        active, reserved = self._active(streams)
+        free = self._free_slots(config, active, reserved)
+        return config.view_transcode.max_live_streams or len(active) + free, free
+
+    def _free_slots(
+        self, config: FrigateConfig, active: set[str], reserved: dict[str, float]
+    ) -> int:
+        """Return how many more streams may be watched."""
+        limit = config.view_transcode.max_live_streams
+
+        if limit is not None:
+            return max(limit - len(active), 0)
+
+        # streams that do not use their memory yet
+        now = self._clock()
+        starting = {n for n, until in self._starting.copy().items() if until > now}
+        pending = len(starting | reserved.keys())
+        memory = available_memory() - MEMORY_RESERVE - pending * STREAM_MEMORY
+        free = max(memory // STREAM_MEMORY, 0)
+
+        # a server that is always short of memory can still show one
+        if not active:
+            free = max(free, 1)
+
+        return max(min(free, MAX_LIVE_STREAMS - len(active)), 0)
+
+    def _active(self, streams: Streams) -> tuple[set[str], dict[str, float]]:
+        """Return the streams that take a slot, and the reservations among them."""
         now = self._clock()
         watched = {
             name
@@ -213,12 +278,12 @@ class LiveTranscoder:
             if name.startswith(STREAM_PREFIX) and _watched(stream)
         }
         # a viewer that has connected is counted as such from now on
-        self._reservations = {
+        reserved = {
             name: expires
-            for name, expires in self._reservations.items()
+            for name, expires in self._reservations.copy().items()
             if expires > now and name not in watched
         }
-        return watched | self._reservations.keys()
+        return watched | reserved.keys(), reserved
 
     def start(self, get_config: Callable[[], FrigateConfig]) -> None:
         """Remove leftover streams and keep watching the ones that are used."""
@@ -277,7 +342,7 @@ class LiveTranscoder:
     def _sweep(self, config: FrigateConfig) -> bool:
         streams = self._list()
         now = self._clock()
-        active = self._active(streams)
+        active, self._reservations = self._active(streams)
         idle_limit = 0.0 if self._leftovers else IDLE_SECONDS
         protected = user_streams(config)
         remaining = set(self._reservations)
@@ -307,10 +372,12 @@ class LiveTranscoder:
         }
         return bool(remaining)
 
-    def _request(self, method: str, params: dict[str, str]) -> requests.Response:
+    def _request(
+        self, method: str, params: dict[str, str], timeout: float = REQUEST_TIMEOUT
+    ) -> requests.Response:
         try:
             response = requests.request(
-                method, self.url, params=params, timeout=REQUEST_TIMEOUT
+                method, self.url, params=params, timeout=timeout
             )
         except requests.RequestException as err:
             logger.warning("Unable to reach go2rtc: %s", err)
@@ -324,8 +391,8 @@ class LiveTranscoder:
 
         return response
 
-    def _list(self) -> Streams:
-        response = self._request("get", {})
+    def _list(self, timeout: float = REQUEST_TIMEOUT) -> Streams:
+        response = self._request("get", {}, timeout)
 
         try:
             streams = response.json()

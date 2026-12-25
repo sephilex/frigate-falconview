@@ -368,7 +368,7 @@
     },
     "max_live_streams": {
       "label": "Maximum live transcodes",
-      "description": "Number of transcoded live streams that may be watched at the same time."
+      "description": "Number of transcoded live streams that may be watched at the same time. Leave empty to allow as many as the free memory permits, up to 16."
     },
     "cache_size_mb": {
       "label": "Cache size",

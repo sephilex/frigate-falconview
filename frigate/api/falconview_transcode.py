@@ -94,10 +94,14 @@ def _milliseconds(value: str | None) -> int | None:
 @router.get(
     "/falconview/transcode",
     dependencies=[Depends(allow_any_authenticated())],
-    description="Returns whether recordings and live view can be transcoded while they are watched, and the qualities that are offered.",
+    description="Returns whether recordings and live view can be transcoded while they are watched, the qualities that are offered, and how many live streams can be transcoded in total and in addition to the current ones. The counts are hints and null when unknown.",
 )
 def view_transcode_info(request: Request):
-    config = request.app.frigate_config.view_transcode
+    frigate_config = request.app.frigate_config
+    config = frigate_config.view_transcode
+    max_live_streams, live_available = (
+        live_transcoder.limits(frigate_config) if config.enabled else (0, 0)
+    )
 
     return {
         "enabled": config.enabled,
@@ -108,6 +112,8 @@ def view_transcode_info(request: Request):
         ]
         if config.enabled
         else [],
+        "max_live_streams": max_live_streams,
+        "live_available": live_available,
     }
 
 

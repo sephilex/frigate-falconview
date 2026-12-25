@@ -4,7 +4,9 @@ from pydantic import Field, field_validator
 
 from .base import FrigateBaseModel
 
-__all__ = ["ViewTranscodeConfig", "ViewTranscodeQualityConfig"]
+MAX_LIVE_STREAMS = 16
+
+__all__ = ["MAX_LIVE_STREAMS", "ViewTranscodeConfig", "ViewTranscodeQualityConfig"]
 
 
 class ViewTranscodeQualityConfig(FrigateBaseModel):
@@ -51,12 +53,12 @@ class ViewTranscodeConfig(FrigateBaseModel):
         title="Maximum recording transcodes",
         description="Number of recording segments that may be transcoded at the same time.",
     )
-    max_live_streams: int = Field(
-        default=3,
+    max_live_streams: int | None = Field(
+        default=None,
         ge=1,
-        le=16,
+        le=MAX_LIVE_STREAMS,
         title="Maximum live transcodes",
-        description="Number of transcoded live streams that may be watched at the same time.",
+        description="Number of transcoded live streams that may be watched at the same time. Leave empty to allow as many as the free memory permits, up to 16.",
     )
     cache_size_mb: int = Field(
         default=2048,

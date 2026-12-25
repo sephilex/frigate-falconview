@@ -236,6 +236,9 @@ ENV NVIDIA_DRIVER_CAPABILITIES="compute,video,utility"
 ENV TOKENIZERS_PARALLELISM=true
 # https://github.com/huggingface/transformers/issues/27214
 ENV TRANSFORMERS_NO_ADVISORY_WARNINGS=1
+# Only the preprocessors and tokenizers of transformers are used. Without this it
+# imports TensorFlow because it is installed, which takes about 200 MB.
+ENV USE_TF=0
 
 # Set OpenCV ffmpeg loglevel to fatal: https://ffmpeg.org/doxygen/trunk/log_8h.html
 ENV OPENCV_FFMPEG_LOGLEVEL=8
