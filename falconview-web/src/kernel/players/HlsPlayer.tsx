@@ -14,7 +14,8 @@
  * HLS is disabled so initial mount does not trigger a throwaway video.load().
  * Changed: the stall watchdog delay is a prop, for transcoded playback, a
  * new source stops the watchdog of the old one, and native playback also
- * starts at startPosition and keeps the playback rate.
+ * starts at startPosition and keeps the playback rate. The watchdog also
+ * stops when playback resumes or ends.
  */
 import Hls from "hls.js";
 import {
@@ -148,6 +149,8 @@ export function HlsPlayer({
       const { startPosition } = source;
       const seekToStart = () => {
         if (startPosition !== undefined) video.currentTime = startPosition;
+        // some WebKit versions reset the rate again at this point
+        video.playbackRate = currentPlaybackRate;
       };
       video.addEventListener("loadedmetadata", seekToStart, { once: true });
       video.src = source.playlist;
@@ -231,7 +234,11 @@ export function HlsPlayer({
       preload="auto"
       muted={muted}
       controls={controls}
-      onPlaying={onPlaying}
+      onPlaying={() => {
+        // the buffer can cover the rest, without another progress event
+        clearBufferTimeout();
+        onPlaying?.();
+      }}
       onPause={clearBufferTimeout}
       onSeeking={() => {
         // iOS ManagedMediaSource gates hls.js fragment loading off while
@@ -273,6 +280,7 @@ export function HlsPlayer({
         handleLoadedMetadata();
       }}
       onEnded={() => {
+        clearBufferTimeout();
         onClipEnded?.(getVideoTime() ?? 0);
       }}
       onError={handleNativeError}
