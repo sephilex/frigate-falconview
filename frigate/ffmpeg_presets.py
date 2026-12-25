@@ -236,6 +236,12 @@ PRESETS_VIEW_TRANSCODE = {
     ),
 }
 
+# The scale filter for frames decoded on the CPU, for hardware whose encoder
+# takes them from memory. Used for recordings that the hardware cannot decode.
+_VIEW_TRANSCODE_SOFTWARE_DECODE = {
+    FFMPEG_HWACCEL_RKMPP: "scale=w={0}:h={1},format=nv12",
+}
+
 # hardware decode preset names, mapped to the families above
 _VIEW_TRANSCODE_HWACCEL_FAMILIES = {
     FFMPEG_HWACCEL_RKMPP: FFMPEG_HWACCEL_RKMPP,
@@ -268,12 +274,18 @@ def parse_preset_view_transcode_go2rtc(arg: Any) -> str | None:
     return _VIEW_TRANSCODE_GO2RTC_HARDWARE[family] if family else None
 
 
+def has_view_transcode_software_decode(arg: Any) -> bool:
+    """Return True if frames decoded on the CPU can go to the hardware encoder."""
+    return _view_transcode_family(arg) in _VIEW_TRANSCODE_SOFTWARE_DECODE
+
+
 def parse_preset_view_transcode(
     arg: Any,
     gpu: int,
     width: int,
     height: int,
     bitrate: int,
+    software_decode: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Return the decode and encode arguments for a viewing transcode.
 
@@ -283,6 +295,8 @@ def parse_preset_view_transcode(
         width: Output width
         height: Output height
         bitrate: Video bitrate in kbps
+        software_decode: Decode on the CPU and keep the hardware encoder, only
+            where has_view_transcode_software_decode() is True
 
     Returns:
         Arguments to place before the input, and the video filter and encoder
@@ -291,7 +305,9 @@ def parse_preset_view_transcode(
     family = _view_transcode_family(arg)
     input_args: list[str] = []
 
-    if family == FFMPEG_HWACCEL_RKMPP:
+    if software_decode:
+        pass
+    elif family == FFMPEG_HWACCEL_RKMPP:
         # the input is a file, so the RTSP oriented dump_extra filter of the
         # decode preset is not needed
         input_args = PRESETS_HW_ACCEL_DECODE[
@@ -302,6 +318,10 @@ def parse_preset_view_transcode(
         input_args = decode or []
 
     scale, encode = PRESETS_VIEW_TRANSCODE[family or "default"]
+
+    if software_decode and family is not None:
+        scale = _VIEW_TRANSCODE_SOFTWARE_DECODE[family]
+
     output_args = ["-vf", scale.format(width, height), *encode.split(" ")]
     output_args.extend(
         [

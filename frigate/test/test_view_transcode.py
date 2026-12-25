@@ -27,6 +27,7 @@ from frigate.view_transcode.recording import (
     SourceMissing,
     TranscodeBusy,
     TranscodeFailed,
+    TranscodeTimeout,
     encode_command,
     remux_command,
 )
@@ -168,6 +169,16 @@ class TestCommands(unittest.TestCase):
         self.assertIn("scale_cuda=w=854:h=480:format=nv12", nvidia[1])
         self.assertIn("h264_nvenc", nvidia[1])
 
+    def test_rkmpp_software_decode_keeps_the_hardware_encoder(self):
+        cmd = " ".join(
+            encode_command(self.spec, options("preset-rkmpp"), self.info, "/c/x", True)
+        )
+
+        self.assertNotIn("-hwaccel", cmd)
+        self.assertIn("-vf scale=w=854:h=480,format=nv12 ", cmd)
+        self.assertIn("-c:v h264_rkmpp ", cmd)
+        self.assertIn("-b:v 400k ", cmd)
+
     def test_audio_other_than_aac_is_encoded(self):
         cmd = encode_command(
             self.spec, options(), SourceInfo(640, 360, "pcm_alaw"), "/c/x"
@@ -288,6 +299,9 @@ class TestRecordingTranscoder(unittest.TestCase):
         self.running = 0
         self.peak = 0
         self.fail = False
+        self.decode_error: Exception | None = None
+        self.commands: list[list[str]] = []
+        self.hwaccel_args = ""
 
         probe = patch.object(
             recording, "probe_source", return_value=SourceInfo(1280, 720, "aac")
@@ -303,6 +317,7 @@ class TestRecordingTranscoder(unittest.TestCase):
 
         with self.lock:
             self.encodes += 1
+            self.commands.append(cmd)
             self.running += 1
             self.peak = max(self.peak, self.running)
 
@@ -311,6 +326,9 @@ class TestRecordingTranscoder(unittest.TestCase):
 
             if self.fail:
                 raise TranscodeFailed
+
+            if self.decode_error is not None and "-hwaccel" in cmd:
+                raise self.decode_error
 
             with open(cmd[-1], "wb") as file:
                 file.write(b"segment")
@@ -322,7 +340,9 @@ class TestRecordingTranscoder(unittest.TestCase):
 
     def segment(self, name: str = "a", max_jobs: int = 2) -> bytes:
         spec = SegmentSpec(name, self.source, 0, 1000, 480, 400)
-        return self.transcoder.segment(spec, options(), 0, max_jobs, MIB)
+        return self.transcoder.segment(
+            spec, options(self.hwaccel_args), 0, max_jobs, MIB
+        )
 
     def start(
         self, name: str = "a", max_jobs: int = 2
@@ -427,6 +447,41 @@ class TestRecordingTranscoder(unittest.TestCase):
 
         self.fail = False
         self.assertEqual(self.segment(), b"remuxed")
+
+    def test_undecodable_recording_is_decoded_on_the_cpu(self):
+        self.hwaccel_args = "preset-rkmpp"
+        self.decode_error = TranscodeFailed()
+
+        self.assertEqual(self.segment(), b"remuxed")
+        self.assertEqual(self.encodes, 2)
+        self.assertIn("h264_rkmpp", self.commands[1])
+        self.assert_idle()
+
+    def test_broken_encoder_is_tried_only_twice(self):
+        self.hwaccel_args = "preset-rkmpp"
+        self.fail = True
+
+        with self.assertRaises(TranscodeFailed):
+            self.segment()
+
+        self.assertEqual(self.encodes, 2)
+        self.assertEqual(os.listdir(self.transcoder.cache.directory), [])
+        self.assert_idle()
+
+    def test_cpu_decoding_is_not_tried_after_a_timeout_or_elsewhere(self):
+        for args, error in [
+            ("preset-rkmpp", TranscodeTimeout()),
+            ("preset-nvidia", TranscodeFailed()),
+        ]:
+            with self.subTest(args=args):
+                self.hwaccel_args = args
+                self.decode_error = error
+                self.encodes = 0
+
+                with self.assertRaises(TranscodeFailed):
+                    self.segment()
+
+                self.assertEqual(self.encodes, 1)
 
     def test_missing_source(self):
         self.segment()

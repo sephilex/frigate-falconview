@@ -15,6 +15,7 @@ import logging
 import os
 import subprocess as sp
 import threading
+import time
 from collections.abc import Iterator
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -23,7 +24,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from frigate.const import PROCESS_PRIORITY_LOW, TRANSCODE_CACHE_DIR
-from frigate.ffmpeg_presets import parse_preset_view_transcode
+from frigate.ffmpeg_presets import (
+    has_view_transcode_software_decode,
+    parse_preset_view_transcode,
+)
 
 from .cache import SegmentCache
 from .sizes import output_size
@@ -50,6 +54,10 @@ class TranscodeBusy(Exception):
 
 class TranscodeFailed(Exception):
     """The segment could not be transcoded."""
+
+
+class TranscodeTimeout(TranscodeFailed):
+    """A command took too long."""
 
 
 class SourceMissing(Exception):
@@ -117,11 +125,20 @@ def probe_command(ffprobe_path: str, source: str) -> list[str]:
 
 
 def encode_command(
-    spec: SegmentSpec, options: FfmpegOptions, info: SourceInfo, output: str
+    spec: SegmentSpec,
+    options: FfmpegOptions,
+    info: SourceInfo,
+    output: str,
+    software_decode: bool = False,
 ) -> list[str]:
     width, height = output_size(info.width, info.height, spec.height)
     input_args, video_args = parse_preset_view_transcode(
-        options.hwaccel_args, options.gpu, width, height, spec.bitrate
+        options.hwaccel_args,
+        options.gpu,
+        width,
+        height,
+        spec.bitrate,
+        software_decode,
     )
 
     if info.audio_codec == "aac":
@@ -204,8 +221,8 @@ def _run(cmd: list[str], timeout: float) -> bytes:
         # run() kills and reaps the process when the timeout expires
         result = sp.run(cmd, capture_output=True, stdin=sp.DEVNULL, timeout=timeout)
     except sp.TimeoutExpired as err:
-        logger.error("Transcode command timed out after %s seconds", timeout)
-        raise TranscodeFailed from err
+        logger.error("Transcode command timed out after %.0f seconds", timeout)
+        raise TranscodeTimeout from err
     except OSError as err:
         logger.error("Unable to run a transcode command: %s", err)
         raise TranscodeFailed from err
@@ -360,11 +377,30 @@ class RecordingTranscoder:
         try:
             info = probe_source(options.ffprobe_path, spec.source)
             temp = self.cache.temp_path(path)
-            _run(encode_command(spec, options, info, temp), ENCODE_TIMEOUT)
+            deadline = time.monotonic() + ENCODE_TIMEOUT
 
-            if os.path.getsize(temp) == 0:
-                logger.error("Transcoding a recording produced no output")
-                raise TranscodeFailed
+            try:
+                self._encode_to(temp, spec, options, info, ENCODE_TIMEOUT)
+            except TranscodeTimeout:
+                raise
+            except TranscodeFailed:
+                # A recording that lost packets can leave a hardware decoder
+                # without a single frame, while the CPU decodes the rest of it.
+                # A broken encoder fails again, encoding never moves to the CPU.
+                if not has_view_transcode_software_decode(
+                    options.hwaccel_args
+                ) or not os.path.isfile(spec.source):
+                    raise
+
+                logger.warning("Decoding a recording on the CPU to transcode it")
+                self._encode_to(
+                    temp,
+                    spec,
+                    options,
+                    info,
+                    max(deadline - time.monotonic(), 1.0),
+                    software_decode=True,
+                )
 
             os.replace(temp, path)
         except TranscodeFailed:
@@ -382,6 +418,21 @@ class RecordingTranscoder:
                     os.remove(temp)
                 except OSError:
                     pass
+
+    def _encode_to(
+        self,
+        output: str,
+        spec: SegmentSpec,
+        options: FfmpegOptions,
+        info: SourceInfo,
+        timeout: float,
+        software_decode: bool = False,
+    ) -> None:
+        _run(encode_command(spec, options, info, output, software_decode), timeout)
+
+        if os.path.getsize(output) == 0:
+            logger.error("Transcoding a recording produced no output")
+            raise TranscodeFailed
 
     def _remux(self, ffmpeg_path: str, path: str, offset_ms: int) -> bytes:
         if not self._remux_slots.acquire(timeout=self.queue_timeout):

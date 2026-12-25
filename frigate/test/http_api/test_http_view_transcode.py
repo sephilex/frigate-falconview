@@ -807,7 +807,7 @@ class TestEndToEnd(ViewTranscodeHttpTest):
             Recordings.delete().where(Recordings.id == "a").execute()
             self.assertEqual(client.get(segment_url("a")).status_code, 404)
 
-    def test_failing_hardware_does_not_fall_back_to_the_cpu(self):
+    def test_failing_hardware_does_not_encode_on_the_cpu(self):
         self.add("a", T0, path=self.make_source("a"))
         camera = self.app.frigate_config.cameras["front_door"]
         camera.ffmpeg.hwaccel_args = "preset-rkmpp"
@@ -819,7 +819,9 @@ class TestEndToEnd(ViewTranscodeHttpTest):
             response = client.get(segment_url("a"))
 
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(len(self.encodes), 1)
+        # the second try decodes on the CPU, neither encodes there
+        self.assertEqual(len(self.encodes), 2)
+        self.assertTrue(all("h264_rkmpp" in cmd for cmd in self.encodes))
         self.assertEqual(os.listdir(self.transcoder.cache.directory), [])
 
 
