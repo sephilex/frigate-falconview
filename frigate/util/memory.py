@@ -15,6 +15,15 @@ logger = logging.getLogger(__name__)
 
 TRIM_INTERVAL_SECONDS = 300
 CGROUP_PATH = Path("/sys/fs/cgroup")
+# limit, usage and statistics of cgroup v2 and v1
+_CGROUP_FILES = [
+    ("memory.max", "memory.current", "memory.stat"),
+    (
+        "memory/memory.limit_in_bytes",
+        "memory/memory.usage_in_bytes",
+        "memory/memory.stat",
+    ),
+]
 
 
 @lru_cache(maxsize=1)
@@ -74,23 +83,24 @@ def _container_available_memory() -> int | None:
     """Return the bytes left below the memory limit of the container.
 
     File cache counts as available, the kernel drops it before the limit is hit.
-    Returns None without a limit or without cgroup v2.
+    Returns None without a limit.
     """
-    try:
-        limit = (CGROUP_PATH / "memory.max").read_text().strip()
+    for limit_file, used_file, stat_file in _CGROUP_FILES:
+        try:
+            # cgroup v2 without a limit says "max", v1 a number above any host
+            limit = int((CGROUP_PATH / limit_file).read_text())
+            used = int((CGROUP_PATH / used_file).read_text())
+            stat = dict(
+                line.split()
+                for line in (CGROUP_PATH / stat_file).read_text().splitlines()
+            )
+            cache = int(stat["active_file"]) + int(stat["inactive_file"])
+        except (OSError, ValueError, KeyError):
+            continue
 
-        if limit == "max":
-            return None
+        return max(limit - used + cache, 0)
 
-        used = int((CGROUP_PATH / "memory.current").read_text())
-        stat = dict(
-            line.split()
-            for line in (CGROUP_PATH / "memory.stat").read_text().splitlines()
-        )
-        cache = int(stat["active_file"]) + int(stat["inactive_file"])
-        return max(int(limit) - used + cache, 0)
-    except (OSError, ValueError, KeyError):
-        return None
+    return None
 
 
 def available_memory() -> int:

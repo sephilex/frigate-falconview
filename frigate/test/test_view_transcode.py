@@ -74,6 +74,13 @@ class TestViewTranscodeConfig(unittest.TestCase):
         )
         self.assertEqual(config.max_recording_jobs, 2)
         self.assertEqual(config.cache_size_mb, 2048)
+        self.assertIsNone(config.max_live_streams)
+
+    def test_live_limit_can_be_set(self):
+        for limit in (None, 1, 3, 16):
+            with self.subTest(limit=limit):
+                config = ViewTranscodeConfig(max_live_streams=limit)
+                self.assertEqual(config.max_live_streams, limit)
 
     def test_rejects_values_out_of_range(self):
         for invalid in [
@@ -88,6 +95,8 @@ class TestViewTranscodeConfig(unittest.TestCase):
             },
             {"max_recording_jobs": 0},
             {"max_recording_jobs": 9},
+            {"max_live_streams": 0},
+            {"max_live_streams": 17},
             {"cache_size_mb": 255},
             {"unknown": True},
         ]:

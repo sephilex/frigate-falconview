@@ -726,6 +726,25 @@ class TestAvailableMemory(unittest.TestCase):
         self._cgroup("max", current=3000)
         self.assertEqual(memory.available_memory(), 5000)
 
+    def test_cgroup_v1(self) -> None:
+        (self.root / "memory").mkdir()
+        for name, text in (
+            ("limit_in_bytes", "4000"),
+            ("usage_in_bytes", "3000"),
+            ("stat", "cache 9\ninactive_file 100\nactive_file 20"),
+        ):
+            (self.root / "memory" / f"memory.{name}").write_text(f"{text}\n")
+
+        self.assertEqual(memory.available_memory(), 1120)
+
+    def test_unreadable_statistics(self) -> None:
+        self._cgroup("4000", current=3000)
+
+        for text in ("anon 1\n", "inactive_file 1 2\n", "inactive_file x\n"):
+            with self.subTest(text=text):
+                (self.root / "memory.stat").write_text(text)
+                self.assertEqual(memory.available_memory(), 5000)
+
     def test_no_cgroup(self) -> None:
         self.assertEqual(memory.available_memory(), 5000)
 

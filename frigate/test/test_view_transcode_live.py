@@ -384,9 +384,60 @@ class TestAutomaticLimit(LiveTest):
         self._memory_for(2)
         name = self.register(quality="720p")
         self.go2rtc.watch(name)
-        self._memory_for(1)
-
+        # ffmpeg has only just started
         self.assertEqual(self.transcoder.limits(self.config), (2, 1))
+
+        self.clock.now += live.START_SECONDS
+        self._memory_for(1)
+        self.assertEqual(self.transcoder.limits(self.config), (2, 1))
+
+    def test_a_burst_of_viewers_cannot_outrun_the_memory(self):
+        self._memory_for(2)
+
+        for quality in ("720p", "480p"):
+            self.go2rtc.watch(self.register(quality=quality))
+
+        with self.assertRaises(LiveBusy):
+            self.register(quality="360p")
+
+    def test_concurrent_requests_cannot_outrun_the_memory(self):
+        self._memory_for(2)
+        results: list[object] = []
+        barrier = threading.Barrier(6)
+
+        def ask(camera_name: str, quality: str) -> None:
+            barrier.wait()
+
+            try:
+                results.append(self.register(camera_name, quality))
+            except LiveBusy:
+                results.append(None)
+
+        threads = [
+            threading.Thread(target=ask, args=(c, q))
+            for c in ["front_door", "back_door"]
+            for q in ["720p", "480p", "360p"]
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(len([r for r in results if r]), 2)
+        self.assertEqual(results.count(None), 4)
+
+    def test_after_a_restart_of_go2rtc(self):
+        self._memory_for(3)
+        name = self.register()
+        self.go2rtc.watch(name)
+        self.clock.now += 100
+        del self.go2rtc.streams[name]
+
+        self.assertEqual(self.transcoder.limits(self.config), (3, 3))
+        self.register()
+        self.assertEqual(self.transcoder.limits(self.config), (3, 2))
 
     def test_running_streams_can_be_joined_when_memory_is_short(self):
         name = self.register()
@@ -427,9 +478,28 @@ class TestAutomaticLimit(LiveTest):
         self.config.view_transcode.max_live_streams = 2
         self.assertEqual(self.transcoder.limits(self.config), (2, None))
 
-    def test_limits_do_not_change_go2rtc(self):
+    def test_limits_change_nothing(self):
+        name = self.register()
+        # a list from before the viewer that the reservation replaces has left
+        self.go2rtc.watch(name)
+        reservations = dict(self.transcoder._reservations)
+        self.go2rtc.calls.clear()
+
         self.transcoder.limits(self.config)
+
         self.assertEqual({method for method, _ in self.go2rtc.calls}, {"get"})
+        self.assertEqual(self.transcoder._reservations, reservations)
+
+    def test_limits_do_not_wait_for_a_registration(self):
+        with self.transcoder._lock:
+            self.assertEqual(self.transcoder.limits(self.config), (16, 16))
+
+    def test_more_viewers_than_the_maximum(self):
+        for i in range(live.MAX_LIVE_STREAMS + 1):
+            self.go2rtc.add(f"fv_transcode_480p_other_{i}", "rtsp://10.0.0.9/x")
+            self.go2rtc.watch(f"fv_transcode_480p_other_{i}")
+
+        self.assertEqual(self.transcoder.limits(self.config), (17, 0))
 
 
 class TestCleanup(LiveTest):
