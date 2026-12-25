@@ -45,7 +45,8 @@ _UNSAFE_NAME = re.compile(r"[\s\x00-\x1f\x7f#$'\"`?&/\\:%{}]")
 
 # Some cameras announce no usable frame rate. The encoder then spreads the
 # bitrate over far too many frames and exceeds it many times over.
-_OUTPUT_ARGS = "-fpsmax 30 -b:a 32k"
+# go2rtc refuses a source with spaces but joins raw parameters with them.
+_OUTPUT_ARGS = ["-fpsmax", "30", "-b:a", "32k"]
 
 Streams = dict[str, dict[str, Any]]
 
@@ -84,7 +85,7 @@ def build_source(
         f"width={width}",
         f"height={height}",
         f"bitrate={bitrate}k",
-        f"raw={_OUTPUT_ARGS}",
+        *(f"raw={arg}" for arg in _OUTPUT_ARGS),
         # MSE plays the first, WebRTC the second. Copied audio could take more
         # than the picture, go2rtc turns PCM into FLAC for MSE.
         "audio=aac/16000",
