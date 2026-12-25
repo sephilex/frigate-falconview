@@ -665,5 +665,34 @@ class TestEmbeddingsJinaV2Definitions(unittest.TestCase):
         idle.stop.assert_called_once()
 
 
+class TestHeapTrimmer(unittest.TestCase):
+    def test_trims_until_stopped(self) -> None:
+        stop_event = threading.Event()
+        calls: list[int] = []
+
+        def trim() -> bool:
+            calls.append(1)
+            if len(calls) == 3:
+                stop_event.set()
+            return True
+
+        with patch.object(memory, "trim_heap", side_effect=trim):
+            trimmer = memory.HeapTrimmer(stop_event, interval=0.001)
+            trimmer.start()
+            trimmer.join(timeout=5)
+
+        self.assertFalse(trimmer.is_alive())
+        self.assertEqual(len(calls), 3)
+
+    def test_does_not_trim_after_stop(self) -> None:
+        stop_event = threading.Event()
+        stop_event.set()
+
+        with patch.object(memory, "trim_heap") as trim:
+            memory.HeapTrimmer(stop_event, interval=60).run()
+
+        trim.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

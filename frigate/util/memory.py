@@ -3,10 +3,14 @@
 import ctypes
 import logging
 import sys
+import threading
 from functools import lru_cache
+from multiprocessing.synchronize import Event as MpEvent
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+TRIM_INTERVAL_SECONDS = 300
 
 
 @lru_cache(maxsize=1)
@@ -60,3 +64,24 @@ def trim_heap() -> bool:
         return False
 
     return bool(released)
+
+
+class HeapTrimmer(threading.Thread):
+    """Regularly return the freed heap of this process to the operating system.
+
+    Database connections and API responses free a lot of small blocks, which
+    glibc keeps for the process long after the requests are done.
+    """
+
+    def __init__(
+        self,
+        stop_event: MpEvent | threading.Event,
+        interval: float = TRIM_INTERVAL_SECONDS,
+    ) -> None:
+        super().__init__(name="heap_trimmer", daemon=True)
+        self.stop_event = stop_event
+        self.interval = interval
+
+    def run(self) -> None:
+        while not self.stop_event.wait(self.interval):
+            trim_heap()
