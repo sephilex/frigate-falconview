@@ -95,7 +95,7 @@ function install(discovery: FakeRoute, recordingStart = HOUR) {
   });
 }
 
-async function mount(playing = false) {
+async function mount(playing = false, clock = HOUR + 600) {
   const view = await render(
     <SWRConfig value={{ provider: () => new Map(), dedupingInterval: 0 }}>
       <MemoryRouter>
@@ -103,7 +103,7 @@ async function mount(playing = false) {
           <PlaybackTile
             camera="front_door"
             label="Front door"
-            t={HOUR + 600}
+            t={clock}
             playing={playing}
             rate={1}
             scrubbing={false}
@@ -266,7 +266,7 @@ describe("recording playback quality", () => {
     expect(seeks).not.toHaveBeenCalled();
   });
 
-  it("does not report a slow transcode as stalled after 3 seconds", async () => {
+  it("falls back to the original only after a long stall", async () => {
     vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
     vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(
       false,
@@ -275,7 +275,6 @@ describe("recording playback quality", () => {
     usePlaybackQualityStore.setState({ quality: "480p" });
     const { container } = await mount(true);
     const video = container.querySelector("video")!;
-    const layer = video.parentElement!;
     await act(async () => {
       video.dispatchEvent(new Event("playing"));
     });
@@ -284,11 +283,60 @@ describe("recording playback quality", () => {
       video.dispatchEvent(new Event("waiting"));
       vi.advanceTimersByTime(20_000);
     });
-    expect(layer.style.opacity).toBe("1");
+    expect(latest().url).toContain("/480p/");
     await act(async () => {
       vi.advanceTimersByTime(30_000);
     });
-    expect(layer.style.opacity).toBe("0");
+    expect(latest().url).toContain("/vod/front_door/");
+    expect(latest().config.startPosition).toBe(600);
+    expect(document.body.textContent).toContain("Playing the original");
+    expect(video.parentElement!.style.opacity).toBe("1");
+  });
+
+  it("does not blame a transcode for a stall of the original", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(
+      false,
+    );
+    install(DISCOVERY);
+    const { container } = await mount(true);
+    const video = container.querySelector("video")!;
+    vi.useFakeTimers();
+    await act(async () => {
+      video.dispatchEvent(new Event("waiting"));
+      vi.advanceTimersByTime(1000);
+      usePlaybackQualityStore.getState().setQuality("480p");
+    });
+    expect(latest().url).toContain("/480p/");
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(latest().url).toContain("/480p/");
+  });
+
+  it.each([
+    ["keeps its playlist while the current hour grows", HOUR + 600, 1],
+    ["gets a longer playlist close to the end", HOUR + 1790, 2],
+  ])("a transcode %s", async (_name, clock, playlists) => {
+    vi.useFakeTimers({
+      now: (HOUR + 1795) * 1000,
+      toFake: ["Date", "setInterval", "clearInterval"],
+    });
+    install(DISCOVERY);
+    usePlaybackQualityStore.setState({ quality: "480p" });
+    const { container } = await mount(false, clock);
+    expect(latest().url).toContain(`/end/${HOUR + 1800}/`);
+    await act(async () => {
+      container.querySelector("video")!.dispatchEvent(new Event("loadeddata"));
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(60_000);
+    });
+    await flush(10);
+    expect(instances).toHaveLength(playlists);
+    expect(latest().url).toContain(
+      `/end/${HOUR + 1800 + (playlists - 1) * 60}/`,
+    );
   });
 
   it("keeps the original hls.js config untouched", () => {

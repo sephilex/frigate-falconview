@@ -12,7 +12,9 @@
  * (startLoad for network errors, recoverMediaError for media errors, once
  * each before reporting "startup") and eager hls.js initialization when native
  * HLS is disabled so initial mount does not trigger a throwaway video.load().
- * Changed: the stall watchdog delay is a prop, for transcoded playback.
+ * Changed: the stall watchdog delay is a prop, for transcoded playback, a
+ * new source stops the watchdog of the old one, and native playback also
+ * starts at startPosition and keeps the playback rate.
  */
 import Hls from "hls.js";
 import {
@@ -143,9 +145,18 @@ export function HlsPlayer({
     const currentPlaybackRate = video.playbackRate;
 
     if (!useHlsCompat) {
+      const { startPosition } = source;
+      const seekToStart = () => {
+        if (startPosition !== undefined) video.currentTime = startPosition;
+      };
+      video.addEventListener("loadedmetadata", seekToStart, { once: true });
       video.src = source.playlist;
       video.load();
-      return;
+      // load() resets the rate
+      video.playbackRate = currentPlaybackRate;
+      return () => {
+        video.removeEventListener("loadedmetadata", seekToStart);
+      };
     }
 
     const hls = new Hls(buildHlsConfig(source));
@@ -184,7 +195,8 @@ export function HlsPlayer({
     };
   }, [useHlsCompat, source]);
 
-  useEffect(() => clearBufferTimeout, []);
+  // a stall of the previous source says nothing about the next one
+  useEffect(() => clearBufferTimeout, [source]);
 
   const getVideoTime = () => {
     const currentTime = videoRef.current?.currentTime;
