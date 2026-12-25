@@ -86,6 +86,7 @@ from frigate.timeline import TimelineProcessor
 from frigate.track.object_processing import TrackedObjectProcessor
 from frigate.util.builtin import empty_and_close_queue
 from frigate.util.image import UntrackedSharedMemory
+from frigate.util.memory import HeapTrimmer
 from frigate.util.process import FrigateProcess
 from frigate.util.services import set_file_limit
 from frigate.version import VERSION
@@ -432,6 +433,10 @@ class FrigateApp:
         )
         self.recording_outage_monitor.start()
 
+    def start_heap_trimmer(self) -> None:
+        self.heap_trimmer = HeapTrimmer(self.stop_event)
+        self.heap_trimmer.start()
+
     def start_storage_maintainer(self) -> None:
         self.storage_maintainer = StorageMaintainer(self.config, self.stop_event)
         self.storage_maintainer.start()
@@ -593,6 +598,7 @@ class FrigateApp:
         self.start_event_processor()
         self.start_event_cleanup()
         self.start_record_cleanup()
+        self.start_heap_trimmer()
         self.start_watchdog()
 
         # publish for the recording/review/embeddings processes, which start
@@ -685,6 +691,7 @@ class FrigateApp:
 
         self.event_cleanup.join()
         self.record_cleanup.join()
+        self.heap_trimmer.join()
         self.recording_outage_monitor.join()
         self.stats_emitter.join()
         self.frigate_watchdog.join()
