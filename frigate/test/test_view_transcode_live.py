@@ -84,6 +84,9 @@ class FakeGo2rtc:
             if self.error == "status" or self.error == method:
                 return types.SimpleNamespace(ok=False, status_code=500)
 
+            if method == "put" and " " in params["src"]:
+                return types.SimpleNamespace(ok=False, status_code=400)
+
             if method == "put":
                 self.add(params["name"], params["src"])
             elif method == "delete":
@@ -137,7 +140,7 @@ class TestRegistration(LiveTest):
                     "name": name,
                     "src": "ffmpeg:front_main#video=h264#hardware=rkmpp"
                     "#width=854#height=480#bitrate=400k"
-                    "#raw=-fpsmax 30 -b:a 32k#audio=aac/16000#audio=opus",
+                    "#raw=-fpsmax#raw=30#raw=-b:a#raw=32k#audio=aac/16000#audio=opus",
                 }
             ],
         )
@@ -158,7 +161,7 @@ class TestRegistration(LiveTest):
                     build_source("cam", args, 640, 360, 200),
                     f"ffmpeg:cam#video=h264{hardware}"
                     "#width=640#height=360#bitrate=200k"
-                    "#raw=-fpsmax 30 -b:a 32k#audio=aac/16000#audio=opus",
+                    "#raw=-fpsmax#raw=30#raw=-b:a#raw=32k#audio=aac/16000#audio=opus",
                 )
 
     def test_size_follows_the_aspect_of_detect(self):
