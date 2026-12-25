@@ -32,7 +32,7 @@ from .streams import STREAM_PREFIX, stream_name, user_streams
 logger = logging.getLogger(__name__)
 
 GO2RTC_STREAMS_URL = "http://127.0.0.1:1984/api/streams"
-REQUEST_TIMEOUT = 5.0
+REQUEST_TIMEOUT = 3.0
 LOCK_TIMEOUT = 10.0
 # a slot is held this long for a viewer that asked but has not connected yet
 RESERVATION_SECONDS = 30.0
@@ -150,8 +150,10 @@ class LiveTranscoder:
         if name in user_streams(config):
             raise LiveNameConflict
 
+        # held this long only while go2rtc does not answer, which is worth
+        # another try, unlike a full server
         if not self._lock.acquire(timeout=LOCK_TIMEOUT):
-            raise LiveBusy
+            raise Go2rtcUnavailable
 
         try:
             self._register(config, camera_name, quality, name)

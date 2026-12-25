@@ -271,7 +271,7 @@ class TestRegistration(LiveTest):
         with (
             patch.object(live, "LOCK_TIMEOUT", 0.05),
             self.transcoder._lock,
-            self.assertRaises(LiveBusy),
+            self.assertRaises(Go2rtcUnavailable),
         ):
             self.register()
 
