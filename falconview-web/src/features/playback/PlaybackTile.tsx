@@ -58,6 +58,12 @@ import tileStyles from "../live/LiveTile.module.css";
 export const TRANSCODE_STALL_TIMEOUT_MS = 45_000;
 /** longest time one slow camera may keep the shared clock waiting */
 export const TRANSCODE_HOLD_LIMIT_MS = 30_000;
+/**
+ * A transcode of the current hour gets a longer playlist only this close to
+ * the end of the one it has. It has to cover the minute that the end is
+ * rounded up by and the time until a segment is stored.
+ */
+export const TRANSCODE_EXTEND_SECONDS = 120;
 
 export type PlaybackTileProps = {
   camera: string;
@@ -216,8 +222,6 @@ export function PlaybackTile({
   useEffect(() => {
     if (!inViewport) return;
     let cancelled = false;
-    setVodReady(false);
-    setVodError(false);
 
     Promise.all([
       fetchRecordings(camera, { after: windowStart, before: windowEnd }).catch(
@@ -504,12 +508,24 @@ export function PlaybackTile({
     .filter(Boolean)
     .join(" ");
 
+  // A new playlist drops the buffer, which a slow connection cannot afford
+  // every minute. A transcode therefore keeps its playlist for as long as it
+  // reaches far enough.
+  const transcodeEndRef = useRef({ key: "", end: 0 });
+  const transcodeKey = `${camera}/${quality}/${windowStart}`;
+  if (
+    transcodeEndRef.current.key !== transcodeKey ||
+    clockTime > transcodeEndRef.current.end - TRANSCODE_EXTEND_SECONDS
+  ) {
+    transcodeEndRef.current = { key: transcodeKey, end: windowEnd };
+  }
+  const playlistEnd = transcoded ? transcodeEndRef.current.end : windowEnd;
   const playlistUrl = useMemo(
     () =>
       quality === "original"
-        ? vodPlaylistUrl(camera, windowStart, windowEnd)
-        : transcodePlaylistUrl(camera, quality, windowStart, windowEnd),
-    [camera, quality, windowEnd, windowStart],
+        ? vodPlaylistUrl(camera, windowStart, playlistEnd)
+        : transcodePlaylistUrl(camera, quality, windowStart, playlistEnd),
+    [camera, playlistEnd, quality, windowStart],
   );
   // A source created by a quality change starts at the current moment, which
   // also holds while paused; both playlists share one timeline.
@@ -592,7 +608,7 @@ export function PlaybackTile({
   useEffect(() => {
     setVodReady(false);
     setVodError(false);
-  }, [quality]);
+  }, [inViewport, playlistUrl]);
 
   const eventLabel =
     activeAlert?.data?.objects?.[0] ?? activeDetection?.data?.objects?.[0];
@@ -636,8 +652,8 @@ export function PlaybackTile({
               setVodError(false);
               previewController.finishedSeeking();
             }}
-            onError={(error) => {
-              if (transcoded && error === "startup") {
+            onError={() => {
+              if (transcoded) {
                 setFailedSelection(selection);
                 toast.error(t("transcode.playbackFailed", { name: label }));
                 return;
