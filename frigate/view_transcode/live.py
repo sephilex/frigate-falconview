@@ -23,8 +23,12 @@ from typing import Any
 import requests
 
 from frigate.config import FrigateConfig
-from frigate.config.view_transcode import ViewTranscodeQualityConfig
+from frigate.config.view_transcode import (
+    MAX_LIVE_STREAMS,
+    ViewTranscodeQualityConfig,
+)
 from frigate.ffmpeg_presets import parse_preset_view_transcode_go2rtc
+from frigate.util.memory import available_memory
 
 from .sizes import scaled_size
 from .streams import STREAM_PREFIX, stream_name, user_streams
@@ -39,6 +43,11 @@ RESERVATION_SECONDS = 30.0
 IDLE_SECONDS = 60.0
 SWEEP_SECONDS = 10.0
 MAX_RETRY_SECONDS = 300.0
+# Memory of one stream with its hardware buffers. Measured about 80 MiB on a
+# RK3588 with a 1440p source.
+STREAM_MEMORY = 100 * 1024 * 1024
+# left for everything else, such as a search that loads its model
+MEMORY_RESERVE = 512 * 1024 * 1024
 # characters that would change the meaning of a go2rtc source string or of the
 # RTSP URL that go2rtc builds from the name of the source stream
 _UNSAFE_NAME = re.compile(r"[\s\x00-\x1f\x7f#$'\"`?&/\\:%{}]")
@@ -192,7 +201,7 @@ class LiveTranscoder:
         )
         active = self._active(streams)
 
-        if name not in active and len(active) >= config.view_transcode.max_live_streams:
+        if name not in active and self._free_slots(config, active) < 1:
             raise LiveBusy
 
         stream = streams.get(name)
@@ -204,8 +213,49 @@ class LiveTranscoder:
         self._reservations[name] = self._clock() + RESERVATION_SECONDS
         self._idle_since.pop(name, None)
 
+    def limits(self, config: FrigateConfig) -> tuple[int | None, int | None]:
+        """Return how many streams can be watched, in total and in addition.
+
+        Only a hint, another viewer can take a slot at any time. What cannot be
+        told because go2rtc does not answer is None.
+        """
+        try:
+            streams = self._list()
+        except Go2rtcUnavailable:
+            return config.view_transcode.max_live_streams, None
+
+        # held for long only while go2rtc has just stopped answering
+        if not self._lock.acquire(timeout=1.0):
+            return config.view_transcode.max_live_streams, None
+
+        try:
+            active = self._active(streams)
+            free = self._free_slots(config, active)
+        finally:
+            self._lock.release()
+
+        return config.view_transcode.max_live_streams or len(active) + free, free
+
+    def _free_slots(self, config: FrigateConfig, active: set[str]) -> int:
+        """Return how many more streams may be watched, the lock must be held."""
+        limit = config.view_transcode.max_live_streams
+
+        if limit is not None:
+            return max(limit - len(active), 0)
+
+        # a stream that nobody has connected to yet uses no memory so far
+        pending = len(self._reservations)
+        memory = available_memory() - MEMORY_RESERVE - pending * STREAM_MEMORY
+        free = max(memory // STREAM_MEMORY, 0)
+
+        # a server that is always short of memory can still show one
+        if not active:
+            free = max(free, 1)
+
+        return min(free, MAX_LIVE_STREAMS - len(active))
+
     def _active(self, streams: Streams) -> set[str]:
-        """Return the streams that take a slot."""
+        """Return the streams that take a slot, the lock must be held."""
         now = self._clock()
         watched = {
             name

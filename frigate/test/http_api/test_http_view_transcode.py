@@ -268,7 +268,8 @@ class TestAccess(ViewTranscodeHttpTest):
                 url, headers={"remote-user": role, "remote-role": role}
             ).status_code
 
-    def test_discovery(self):
+    @patch.object(LiveTranscoder, "limits", return_value=(12, None))
+    def test_discovery(self, _limits):
         with AuthTestClient(self.app) as client:
             response = client.get(
                 BASE, headers={"remote-user": "bob", "remote-role": "viewer"}
@@ -284,6 +285,8 @@ class TestAccess(ViewTranscodeHttpTest):
                     {"id": "720p", "height": 720, "bitrate": 800},
                     {"id": "144p", "height": 144, "bitrate": 100},
                 ],
+                "max_live_streams": 12,
+                "live_available": None,
             },
         )
 
@@ -353,7 +356,13 @@ class TestAccess(ViewTranscodeHttpTest):
         with AuthTestClient(self.app) as client:
             self.assertEqual(
                 client.get(BASE).json(),
-                {"enabled": False, "live": False, "qualities": []},
+                {
+                    "enabled": False,
+                    "live": False,
+                    "qualities": [],
+                    "max_live_streams": 0,
+                    "live_available": 0,
+                },
             )
             self.assertEqual(client.get(playlist_url(T0, T0 + 10)).status_code, 404)
             self.assertEqual(client.get(segment_url("a")).status_code, 404)

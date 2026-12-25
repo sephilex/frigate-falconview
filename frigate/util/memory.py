@@ -6,11 +6,15 @@ import sys
 import threading
 from functools import lru_cache
 from multiprocessing.synchronize import Event as MpEvent
+from pathlib import Path
 from typing import Any
+
+import psutil
 
 logger = logging.getLogger(__name__)
 
 TRIM_INTERVAL_SECONDS = 300
+CGROUP_PATH = Path("/sys/fs/cgroup")
 
 
 @lru_cache(maxsize=1)
@@ -64,6 +68,36 @@ def trim_heap() -> bool:
         return False
 
     return bool(released)
+
+
+def _container_available_memory() -> int | None:
+    """Return the bytes left below the memory limit of the container.
+
+    File cache counts as available, the kernel drops it before the limit is hit.
+    Returns None without a limit or without cgroup v2.
+    """
+    try:
+        limit = (CGROUP_PATH / "memory.max").read_text().strip()
+
+        if limit == "max":
+            return None
+
+        used = int((CGROUP_PATH / "memory.current").read_text())
+        stat = dict(
+            line.split()
+            for line in (CGROUP_PATH / "memory.stat").read_text().splitlines()
+        )
+        cache = int(stat["active_file"]) + int(stat["inactive_file"])
+        return max(int(limit) - used + cache, 0)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def available_memory() -> int:
+    """Return the bytes that can be used before the host or container runs out."""
+    host = int(psutil.virtual_memory().available)
+    container = _container_available_memory()
+    return host if container is None else min(host, container)
 
 
 class HeapTrimmer(threading.Thread):

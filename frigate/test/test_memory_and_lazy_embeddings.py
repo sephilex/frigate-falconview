@@ -1,10 +1,13 @@
 """Tests for heap trimming and idle unloading of embedding models."""
 
 import os
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -663,6 +666,68 @@ class TestEmbeddingsJinaV2Definitions(unittest.TestCase):
         emb.stop()
 
         idle.stop.assert_called_once()
+
+
+class TestManagerFork(unittest.TestCase):
+    def test_entry_point_is_light_before_the_manager_is_forked(self) -> None:
+        # the manager is a fork of the process that has only run the imports at
+        # the top of __main__, whatever they load is kept twice
+        code = (
+            "import sys, importlib.util;"
+            "spec = importlib.util.find_spec('frigate.__main__');"
+            "module = importlib.util.module_from_spec(spec);"
+            "spec.loader.exec_module(module);"
+            "print([m for m in ('numpy', 'cv2', 'pydantic', 'frigate.app')"
+            " if m in sys.modules])"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(result.stdout.strip(), "[]")
+
+
+class TestAvailableMemory(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+        for target in (
+            patch.object(memory, "CGROUP_PATH", self.root),
+            patch.object(
+                memory.psutil,
+                "virtual_memory",
+                return_value=SimpleNamespace(available=5000),
+            ),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def _cgroup(self, limit: str, current: int = 0, cache: int = 0) -> None:
+        (self.root / "memory.max").write_text(f"{limit}\n")
+        (self.root / "memory.current").write_text(f"{current}\n")
+        (self.root / "memory.stat").write_text(
+            f"anon 1\ninactive_file {cache}\nactive_file 10\n"
+        )
+
+    def test_container_with_less_than_the_host(self) -> None:
+        self._cgroup("4000", current=3000, cache=490)
+        self.assertEqual(memory.available_memory(), 1500)
+
+    def test_host_with_less_than_the_container(self) -> None:
+        self._cgroup("9000", current=1000)
+        self.assertEqual(memory.available_memory(), 5000)
+
+    def test_container_over_its_limit(self) -> None:
+        self._cgroup("1000", current=3000)
+        self.assertEqual(memory.available_memory(), 0)
+
+    def test_no_container_limit(self) -> None:
+        self._cgroup("max", current=3000)
+        self.assertEqual(memory.available_memory(), 5000)
+
+    def test_no_cgroup(self) -> None:
+        self.assertEqual(memory.available_memory(), 5000)
 
 
 class TestHeapTrimmer(unittest.TestCase):

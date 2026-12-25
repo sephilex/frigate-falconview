@@ -118,6 +118,10 @@ class LiveTest(unittest.TestCase):
         patcher = patch.object(live.requests, "request", self.go2rtc.request)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # room for any number of streams
+        memory = patch.object(live, "available_memory", return_value=1 << 40)
+        self.available_memory = memory.start()
+        self.addCleanup(memory.stop)
         self.clock = Clock()
         self.transcoder = LiveTranscoder(clock=self.clock)
         self.config = make_config()
@@ -351,6 +355,81 @@ class TestLimit(LiveTest):
 
         self.assertEqual(len({r for r in results if r}), 2)
         self.assertEqual(len(self.go2rtc.changes("put")), 2)
+
+
+class TestAutomaticLimit(LiveTest):
+    """Without max_live_streams the free memory decides."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertIsNone(self.config.view_transcode.max_live_streams)
+
+    def _memory_for(self, streams: float) -> None:
+        self.available_memory.return_value = int(
+            live.MEMORY_RESERVE + streams * live.STREAM_MEMORY
+        )
+
+    def test_memory_limits_new_streams(self):
+        self._memory_for(2.5)
+        self.assertEqual(self.transcoder.limits(self.config), (2, 2))
+        self.register(quality="720p")
+        self.assertEqual(self.transcoder.limits(self.config), (2, 1))
+        self.register(quality="480p")
+        self.assertEqual(self.transcoder.limits(self.config), (2, 0))
+
+        with self.assertRaises(LiveBusy):
+            self.register(quality="360p")
+
+    def test_connected_viewers_are_part_of_the_used_memory(self):
+        self._memory_for(2)
+        name = self.register(quality="720p")
+        self.go2rtc.watch(name)
+        self._memory_for(1)
+
+        self.assertEqual(self.transcoder.limits(self.config), (2, 1))
+
+    def test_running_streams_can_be_joined_when_memory_is_short(self):
+        name = self.register()
+        self.go2rtc.watch(name)
+        self.available_memory.return_value = 0
+
+        self.assertEqual(self.register(), name)
+        self.assertEqual(self.transcoder.limits(self.config), (1, 0))
+
+        with self.assertRaises(LiveBusy):
+            self.register(quality="360p")
+
+    def test_one_stream_is_always_allowed(self):
+        self.available_memory.return_value = 0
+        self.assertEqual(self.transcoder.limits(self.config), (1, 1))
+        self.register()
+
+        with self.assertRaises(LiveBusy):
+            self.register(quality="360p")
+
+    def test_never_more_than_the_maximum(self):
+        self.assertEqual(self.transcoder.limits(self.config), (16, 16))
+        self.register()
+        self.assertEqual(self.transcoder.limits(self.config), (16, 15))
+
+    def test_a_configured_limit_ignores_the_memory(self):
+        self.config.view_transcode.max_live_streams = 2
+        self.available_memory.return_value = 0
+        self.register(quality="720p")
+
+        self.assertEqual(self.transcoder.limits(self.config), (2, 1))
+        self.register(quality="480p")
+        self.assertEqual(self.transcoder.limits(self.config), (2, 0))
+
+    def test_unknown_while_go2rtc_does_not_answer(self):
+        self.go2rtc.error = "connection"
+        self.assertEqual(self.transcoder.limits(self.config), (None, None))
+        self.config.view_transcode.max_live_streams = 2
+        self.assertEqual(self.transcoder.limits(self.config), (2, None))
+
+    def test_limits_do_not_change_go2rtc(self):
+        self.transcoder.limits(self.config)
+        self.assertEqual({method for method, _ in self.go2rtc.calls}, {"get"})
 
 
 class TestCleanup(LiveTest):
