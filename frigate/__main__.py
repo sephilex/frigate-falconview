@@ -5,20 +5,22 @@ import signal
 import sys
 import threading
 
-import ruamel.yaml
-from pydantic import ValidationError
-
-from frigate.app import FrigateApp
-from frigate.config import FrigateConfig
-from frigate.db.url import redact_secrets_in_text
-from frigate.log import setup_logging
-from frigate.util.config import find_config_file
-
 
 def main() -> None:
     # Fork this manager so the forkserver does not start until the first
     # worker process, after the config has applied environment_vars.
     manager = mp.get_context("fork").Manager()
+
+    # Imported after the fork, the manager would keep a copy of all of it.
+    import ruamel.yaml
+    from pydantic import ValidationError
+
+    from frigate.app import FrigateApp
+    from frigate.config import FrigateConfig
+    from frigate.db.url import redact_secrets_in_text
+    from frigate.log import setup_logging
+    from frigate.util.config import find_config_file
+
     faulthandler.enable()
 
     # Setup the logging thread
