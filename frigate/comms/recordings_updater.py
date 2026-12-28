@@ -15,6 +15,7 @@ class RecordingsDataTypeEnum(str, Enum):
     latest = "latest"  # segment is in cache
     valid = "valid"  # segment is valid
     invalid = "invalid"  # segment is invalid
+    audio = "audio"  # whether a valid segment has an audio track
 
 
 class RecordingsDataPublisher(Publisher[Any]):
