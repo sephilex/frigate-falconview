@@ -1017,7 +1017,11 @@ class TestRegisterDeduplication(_UserDbTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             json.loads(response.body),
-            {"success": True, "message": "Successfully saved token."},
+            {
+                "success": True,
+                "message": "Successfully saved token.",
+                "restart_required": False,
+            },
         )
         tokens = self.tokens("admin")
         self.assertEqual([t["endpoint"] for t in tokens], [other, endpoint])
@@ -1045,6 +1049,17 @@ class TestRegisterDeduplication(_UserDbTestCase):
             _request(), {"sub": _subscription("https://fcm.googleapis.com/fcm/send/a")}
         )
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(self.tokens("admin")), 1)
+
+    def test_restart_required_without_push_client(self):
+        """No push client runs when notifications were off at startup."""
+        self.add_user("admin", [])
+        response = register_notifications(
+            _request(SimpleNamespace(web_push_client=None)),
+            {"sub": _subscription("https://fcm.googleapis.com/fcm/send/a")},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIs(json.loads(response.body)["restart_required"], True)
         self.assertEqual(len(self.tokens("admin")), 1)
 
     def test_invalid_subscription_still_rejected(self):

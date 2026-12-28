@@ -404,6 +404,17 @@ export default function NotificationsSettingsExtras({
             .post("notifications/register", {
               sub: pushSubscription,
             })
+            .then((response) => {
+              // servers that do not report restart_required need a restart
+              toast.success(
+                response.data?.restart_required === false
+                  ? t("notification.toast.success.registeredNoRestart")
+                  : t("notification.toast.success.registered"),
+                {
+                  position: "top-center",
+                },
+              );
+            })
             .catch(() => {
               toast.error(t("notification.toast.error.registerFailed"), {
                 position: "top-center",
@@ -412,9 +423,6 @@ export default function NotificationsSettingsExtras({
               workerRegistration.unregister();
               setRegistration(null);
             });
-          toast.success(t("notification.toast.success.registered"), {
-            position: "top-center",
-          });
         });
     },
     [addMessage, publicKey, t],

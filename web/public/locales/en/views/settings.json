@@ -1197,6 +1197,7 @@
     "toast": {
       "success": {
         "registered": "Successfully registered for notifications. Restarting Frigate is required before any notifications (including a test notification) can be sent.",
+        "registeredNoRestart": "Successfully registered for notifications.",
         "settingSaved": "Notification settings have been saved."
       },
       "error": {

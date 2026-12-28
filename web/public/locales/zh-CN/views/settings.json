@@ -759,6 +759,7 @@
     "toast": {
       "success": {
         "registered": "已成功注册通知。需要重启 Frigate 才能发送任何通知（包括测试通知）。",
+        "registeredNoRestart": "已成功注册通知。",
         "settingSaved": "通知设置已保存。"
       },
       "error": {
