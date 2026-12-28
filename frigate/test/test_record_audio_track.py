@@ -68,6 +68,23 @@ class TestHasAudioTrack(unittest.TestCase):
         self.assertIsNone(self.probe(struct.pack(">I4s", 1, b"mdat")))
         self.assertIsNone(has_audio_track("/nonexistent/segment.mp4"))
 
+    def test_truncated_index_is_unknown(self) -> None:
+        moov = box(b"moov", VIDEO + AUDIO)
+        self.assertIsNone(self.probe(moov[: len(moov) - len(AUDIO)]))
+
+    def test_impossible_sizes_are_unknown(self) -> None:
+        for size in (2**31, 2**63 - 1, 2**63, 2**64 - 1):
+            for kind in (b"mdat", b"moov"):
+                with self.subTest(size=size, kind=kind):
+                    header = struct.pack(">I4sQ", 1, kind, size)
+                    self.assertIsNone(self.probe(header + bytes(100)))
+
+    def test_huge_index_is_not_read(self) -> None:
+        moov = box(b"moov", VIDEO + AUDIO)
+
+        with patch("frigate.record.audio_track.MAX_INDEX_SIZE", len(moov) - 1):
+            self.assertIsNone(self.probe(moov))
+
 
 class TestCopiesAudio(unittest.TestCase):
     def test_codec_options(self) -> None:
@@ -78,11 +95,15 @@ class TestCopiesAudio(unittest.TestCase):
             ("-acodec copy", True),
             ("-c copy -c:a aac", False),
             ("-c:v copy -c:a aac", False),
+            ("-c:1 copy", True),
+            ("-c:a:0 copy", True),
+            ("-c copy -an", False),
             ("-c:v copy", False),
+            ("-c:v:0 copy", False),
             ("-f segment", False),
         ):
             with self.subTest(args):
-                self.assertIs(copies_audio(["ffmpeg", *args.split()]), expected)
+                self.assertIs(copies_audio(args.split()), expected)
 
 
 class TestAudioTrackMonitor(unittest.TestCase):
@@ -96,7 +117,7 @@ class TestAudioTrackMonitor(unittest.TestCase):
     def test_lost_after_several_segments(self) -> None:
         self.feed(True, *[False] * (MISSING_SEGMENTS - 1))
         self.assertFalse(self.monitor.lost)
-        self.feed(False)
+        self.feed(False, start=NOW + 100)
         self.assertTrue(self.monitor.lost)
 
     def test_audio_in_between_starts_over(self) -> None:
@@ -120,6 +141,18 @@ class TestAudioTrackMonitor(unittest.TestCase):
         self.feed(True, start=NOW + 95)
         self.feed(False, False, False, start=NOW + 100)
         self.assertFalse(self.monitor.lost)
+
+    def test_segments_out_of_order(self) -> None:
+        self.monitor.update(NOW + 30, True)
+        self.feed(False, False, False)
+        self.assertFalse(self.monitor.lost)
+
+        self.monitor.update(NOW + 40, False)
+        self.monitor.update(NOW + 60, False)
+        self.monitor.update(NOW + 50, True)
+        self.assertFalse(self.monitor.lost)
+        self.monitor.update(NOW + 70, False)
+        self.assertTrue(self.monitor.lost)
 
 
 class TestMaintainerPublishesAudio(unittest.IsolatedAsyncioTestCase):
@@ -168,8 +201,11 @@ class TestWatchdogRestartsForAudio(unittest.TestCase):
         patcher = patch("frigate.video.ffmpeg.start_or_restart_ffmpeg")
         self.restart = patcher.start()
         self.addCleanup(patcher.stop)
+        self.segment_time = 9e9
 
-    def watchdog(self, preset: str, shared: bool = False) -> CameraWatchdog:
+    def watchdog(
+        self, preset: str, shared: bool = False, detect_args: str | None = None
+    ) -> CameraWatchdog:
         inputs = (
             [{"path": "rtsp://camera/a", "roles": ["detect", "record"]}]
             if shared
@@ -178,11 +214,16 @@ class TestWatchdogRestartsForAudio(unittest.TestCase):
                 {"path": "rtsp://camera/b", "roles": ["detect"]},
             ]
         )
+        output_args = {"record": preset}
+
+        if detect_args:
+            output_args["detect"] = detect_args
+
         config = FrigateConfig(
             mqtt={"enabled": False},
             cameras={
                 "cam": {
-                    "ffmpeg": {"inputs": inputs, "output_args": {"record": preset}},
+                    "ffmpeg": {"inputs": inputs, "output_args": output_args},
                     "detect": {"width": 320, "height": 240, "fps": 5},
                     "record": {"enabled": True},
                 }
@@ -212,7 +253,8 @@ class TestWatchdogRestartsForAudio(unittest.TestCase):
     def lose_audio(self, watchdog: CameraWatchdog) -> None:
         for has_audio in (True, *[False] * MISSING_SEGMENTS):
             # later than any reset of the watchdog
-            watchdog.audio_monitor.update(9e9, has_audio)
+            self.segment_time += 10
+            watchdog.audio_monitor.update(self.segment_time, has_audio)
 
     def test_restarts_only_the_recorder(self) -> None:
         watchdog = self.watchdog("preset-record-generic-audio-aac")
@@ -246,6 +288,16 @@ class TestWatchdogRestartsForAudio(unittest.TestCase):
                 watchdog.reset_capture_thread.assert_not_called()
                 self.restart.assert_not_called()
 
+    def test_detect_args_do_not_hide_copied_audio(self) -> None:
+        watchdog = self.watchdog(
+            "preset-record-generic-audio-copy",
+            shared=True,
+            detect_args="-c rawvideo -f rawvideo -pix_fmt yuv420p",
+        )
+
+        self.assertFalse(watchdog._handle_lost_audio(NOW, 0))
+        watchdog.reset_capture_thread.assert_not_called()
+
     def test_waits_after_another_restart(self) -> None:
         watchdog = self.watchdog("preset-record-generic-audio-aac")
 
@@ -255,15 +307,55 @@ class TestWatchdogRestartsForAudio(unittest.TestCase):
     def test_unreliable_audio_does_not_restart_all_the_time(self) -> None:
         watchdog = self.watchdog("preset-record-generic-audio-aac")
         self.assertTrue(watchdog._handle_lost_audio(NOW, 0))
+        restarted = watchdog.last_audio_restart
         self.lose_audio(watchdog)
 
-        self.assertFalse(watchdog._handle_lost_audio(NOW + RESTART_INTERVAL - 1, NOW))
-        self.assertTrue(watchdog._handle_lost_audio(NOW + RESTART_INTERVAL, NOW))
+        self.assertFalse(
+            watchdog._handle_lost_audio(restarted + RESTART_INTERVAL - 1, restarted)
+        )
+        self.assertTrue(
+            watchdog._handle_lost_audio(restarted + RESTART_INTERVAL, restarted)
+        )
 
     def test_recording_turned_off(self) -> None:
         watchdog = self.watchdog("preset-record-generic-audio-aac")
         watchdog.config.record.enabled = False
         self.assertFalse(watchdog._handle_lost_audio(NOW, 0))
+
+        # nothing is left over when it is turned on again
+        watchdog.config.record.enabled = True
+        self.assertFalse(watchdog._handle_lost_audio(NOW + 1, 0))
+        self.restart.assert_not_called()
+
+    def test_any_restart_of_the_recorder_starts_over(self) -> None:
+        watchdog = self.watchdog("preset-record-generic-audio-aac")
+        watchdog._restart_process(watchdog.ffmpeg_other_processes[0])
+        self.assertFalse(watchdog.audio_monitor.lost)
+
+    def test_restart_of_detect_only_matters_if_it_records(self) -> None:
+        for shared in (True, False):
+            with (
+                self.subTest(shared=shared),
+                patch("frigate.video.ffmpeg.CameraCaptureRunner"),
+            ):
+                watchdog = self.watchdog("preset-record-generic-audio-aac", shared)
+
+                for name in (
+                    "logpipe",
+                    "ffmpeg_pid",
+                    "shm_frame_count",
+                    "frame_index",
+                    "frame_shape",
+                    "frame_size",
+                    "frame_queue",
+                    "camera_fps",
+                    "skipped_fps",
+                    "stop_event",
+                ):
+                    setattr(watchdog, name, MagicMock())
+
+                watchdog.start_ffmpeg_detect()
+                self.assertIs(watchdog.audio_monitor.lost, not shared)
 
 
 if __name__ == "__main__":

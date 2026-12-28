@@ -395,7 +395,7 @@ class RecordingMaintainer(threading.Thread):
                 RecordingsDataTypeEnum.valid.value,
             )
 
-            has_audio = has_audio_track(cache_path)
+            has_audio = await asyncio.to_thread(has_audio_track, cache_path)
 
             if has_audio is not None:
                 self.recordings_publisher.publish(

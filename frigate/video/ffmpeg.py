@@ -25,13 +25,18 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateSubscriber,
 )
 from frigate.const import PROCESS_PRIORITY_HIGH
+from frigate.ffmpeg_presets import parse_preset_output_record
 from frigate.log import LogPipe
 from frigate.record.audio_track import (
     RESTART_INTERVAL,
     AudioTrackMonitor,
     copies_audio,
 )
-from frigate.util.builtin import EventsPerSecond, get_record_segment_time
+from frigate.util.builtin import (
+    EventsPerSecond,
+    get_ffmpeg_arg_list,
+    get_record_segment_time,
+)
 from frigate.util.ffmpeg import start_or_restart_ffmpeg, stop_ffmpeg
 from frigate.util.image import (
     FrameManager,
@@ -308,7 +313,6 @@ class CameraWatchdog(threading.Thread):
                     self.latest_invalid_segment_time = 0
                     self.latest_cache_segment_time = 0
                     self.record_grace_until = None
-                    self.audio_monitor.reset(datetime.now().timestamp())
                     self.record_enable_time = datetime.now().astimezone(UTC)
                     last_restart_time = datetime.now().timestamp()
                     continue
@@ -324,7 +328,6 @@ class CameraWatchdog(threading.Thread):
                         self.latest_invalid_segment_time = 0
                         self.latest_cache_segment_time = 0
                         self.record_grace_until = None
-                        self.audio_monitor.reset(datetime.now().timestamp())
                         self.record_enable_time = datetime.now().astimezone(UTC)
                     else:
                         self.logger.debug(f"Disabling camera {self.config.name}")
@@ -350,7 +353,6 @@ class CameraWatchdog(threading.Thread):
                         self.latest_invalid_segment_time = 0
                         self.latest_cache_segment_time = 0
                         self.record_grace_until = None
-                        self.audio_monitor.reset(datetime.now().timestamp())
                         self.record_enable_time = datetime.now().astimezone(UTC)
                         last_restart_time = datetime.now().timestamp()
                     self.was_record_enabled_in_config = record_enabled_in_config
@@ -434,7 +436,8 @@ class CameraWatchdog(threading.Thread):
                     self.fps_overflow_count = 0
 
                 if self._handle_lost_audio(now, last_restart_time):
-                    last_restart_time = now
+                    # stopping ffmpeg can take longer than the backoff
+                    last_restart_time = self.last_audio_restart
 
                 for p in self.ffmpeg_other_processes:
                     poll = p["process"].poll()
@@ -507,12 +510,7 @@ class CameraWatchdog(threading.Thread):
                             self.logger.error(
                                 f"{reason} for {self.config.name} in the last {self.record_stale_threshold}s. Restarting the ffmpeg record process..."
                             )
-                            p["process"] = start_or_restart_ffmpeg(
-                                p["cmd"],
-                                self.logger,
-                                p["logpipe"],
-                                ffmpeg_process=p["process"],
-                            )
+                            self._restart_process(p)
 
                             self._send_roles_offline(p["roles"], now)
 
@@ -533,9 +531,7 @@ class CameraWatchdog(threading.Thread):
                     self._send_roles_offline(p["roles"], now)
 
                     p["logpipe"].dump()
-                    p["process"] = start_or_restart_ffmpeg(
-                        p["cmd"], self.logger, p["logpipe"], ffmpeg_process=p["process"]
-                    )
+                    self._restart_process(p)
 
                 # Prune expired reconnect timestamps
                 now = datetime.now().timestamp()
@@ -585,19 +581,25 @@ class CameraWatchdog(threading.Thread):
 
     def _handle_lost_audio(self, now: float, last_restart_time: float) -> bool:
         """Restart the recording if it lost its audio, return True if it did."""
-        if not self.audio_monitor.lost or not self.config.record.enabled:
+        # what happened before recording is turned on again does not count
+        if not self.config.record.enabled:
+            self.audio_monitor.reset(now)
             return False
 
-        cmd = next(
-            (c["cmd"] for c in self.config.ffmpeg_cmds if "record" in c["roles"]), None
+        if not self.audio_monitor.lost:
+            return False
+
+        ffmpeg = self.config.ffmpeg
+        record_args = get_ffmpeg_arg_list(
+            parse_preset_output_record(
+                ffmpeg.output_args.record, ffmpeg.apple_compatibility
+            )
+            or ffmpeg.output_args.record
         )
-
-        if cmd is None:
-            return False
 
         # A codec that MP4 cannot hold would end the recording altogether, which
         # is worse than no audio
-        if copies_audio(cmd):
+        if copies_audio(record_args):
             self.logger.warning(
                 "Recordings of %s no longer have audio. Not restarting ffmpeg because "
                 "the audio is copied, and recording would fail if the camera now uses "
@@ -624,12 +626,7 @@ class CameraWatchdog(threading.Thread):
         )
 
         if recorder is not None:
-            recorder["process"] = start_or_restart_ffmpeg(
-                recorder["cmd"],
-                self.logger,
-                recorder["logpipe"],
-                ffmpeg_process=recorder["process"],
-            )
+            self._restart_process(recorder)
         else:
             # one ffmpeg does both detect and record
             self.reset_capture_thread()
@@ -637,17 +634,30 @@ class CameraWatchdog(threading.Thread):
         self.record_grace_until = datetime.now().astimezone(UTC) + timedelta(
             seconds=RECORD_GRACE_SECONDS
         )
-        self.last_audio_restart = now
-        self.audio_monitor.reset(datetime.now().timestamp())
+        self.last_audio_restart = datetime.now().timestamp()
         return True
 
-    def start_ffmpeg_detect(self):
-        ffmpeg_cmd = [
-            c["cmd"] for c in self.config.ffmpeg_cmds if "detect" in c["roles"]
-        ][0]
-        self.ffmpeg_detect_process = start_or_restart_ffmpeg(
-            ffmpeg_cmd, self.logger, self.logpipe, self.frame_size
+    def _restart_process(self, process: dict[str, Any]) -> None:
+        """Restart an ffmpeg process other than the one that detects."""
+        process["process"] = start_or_restart_ffmpeg(
+            process["cmd"],
+            self.logger,
+            process["logpipe"],
+            ffmpeg_process=process["process"],
         )
+        self._reset_audio_monitor(process["roles"])
+
+    def _reset_audio_monitor(self, roles: list[CameraRoleEnum]) -> None:
+        """Start over with the segments of an ffmpeg that was just started."""
+        if "record" in roles:
+            self.audio_monitor.reset(datetime.now().timestamp())
+
+    def start_ffmpeg_detect(self):
+        detect = [c for c in self.config.ffmpeg_cmds if "detect" in c["roles"]][0]
+        self.ffmpeg_detect_process = start_or_restart_ffmpeg(
+            detect["cmd"], self.logger, self.logpipe, self.frame_size
+        )
+        self._reset_audio_monitor(detect["roles"])
         self.ffmpeg_pid.value = self.ffmpeg_detect_process.pid
         self.capture_thread = CameraCaptureRunner(
             self.config,
@@ -680,6 +690,7 @@ class CameraWatchdog(threading.Thread):
                     "process": start_or_restart_ffmpeg(c["cmd"], self.logger, logpipe),
                 }
             )
+            self._reset_audio_monitor(c["roles"])
 
     def stop_all_ffmpeg(self):
         """Stop all ffmpeg processes (detection and others)."""

@@ -6,6 +6,7 @@ on, so nothing else notices that the recordings are silent.
 """
 
 import itertools
+import os
 import re
 import struct
 
@@ -18,7 +19,9 @@ RESTART_INTERVAL = 600.0
 MAX_INDEX_SIZE = 32 * 1024 * 1024
 
 _AUDIO_HANDLER = re.compile(rb"hdlr.{8}soun", re.DOTALL)
-_AUDIO_CODEC_FLAG = re.compile(r"-(acodec|(c|codec)(:a(:\d+)?)?)")
+# A stream specifier other than video, subtitles, data or attachments may mean
+# the audio, such as the index in "-c:1"
+_AUDIO_CODEC_FLAG = re.compile(r"-(acodec|(c|codec)(:(?![vVsdt]).+)?)")
 
 
 def has_audio_track(path: str) -> bool | None:
@@ -28,6 +31,7 @@ def has_audio_track(path: str) -> bool | None:
     """
     try:
         with open(path, "rb") as file:
+            file_size = os.fstat(file.fileno()).st_size
             position = 0
 
             while len(header := file.read(8)) == 8:
@@ -38,7 +42,8 @@ def has_audio_track(path: str) -> bool | None:
                     size = struct.unpack(">Q", file.read(8))[0]
                     header_size = 16
 
-                if size < header_size:
+                # truncated or corrupt
+                if size < header_size or position + size > file_size:
                     return None
 
                 if kind == b"moov":
@@ -56,12 +61,15 @@ def has_audio_track(path: str) -> bool | None:
     return None
 
 
-def copies_audio(cmd: list[str]) -> bool:
-    """Return whether an ffmpeg command stores the audio without encoding it."""
+def copies_audio(output_args: list[str]) -> bool:
+    """Return whether ffmpeg output args store the audio without encoding it."""
+    if "-an" in output_args:
+        return False
+
     codec = None
 
     # the last matching option wins, like in ffmpeg
-    for flag, value in itertools.pairwise(cmd):
+    for flag, value in itertools.pairwise(output_args):
         if _AUDIO_CODEC_FLAG.fullmatch(flag):
             codec = value
 
@@ -72,7 +80,8 @@ class AudioTrackMonitor:
     """Tells when the recordings of a camera lost the audio they had."""
 
     def __init__(self) -> None:
-        self._ignore_before = 0.0
+        # start of the newest segment that is known, or the last reset
+        self._newest = 0.0
         self._had_audio = False
         self._missing = 0
 
@@ -82,9 +91,12 @@ class AudioTrackMonitor:
 
     def update(self, segment_time: float, has_audio: bool) -> None:
         """Take note of a finished segment."""
-        # written by an ffmpeg that has been replaced since
-        if segment_time < self._ignore_before:
+        # Written by an ffmpeg that has been replaced since, or older than one
+        # that is already known: segments are checked concurrently.
+        if segment_time <= self._newest:
             return
+
+        self._newest = segment_time
 
         if has_audio:
             self._had_audio = True
@@ -98,6 +110,6 @@ class AudioTrackMonitor:
         Audio is not reported as lost again until a segment had some, so a
         camera whose audio was turned off is only restarted once.
         """
-        self._ignore_before = now
+        self._newest = now
         self._had_audio = False
         self._missing = 0
