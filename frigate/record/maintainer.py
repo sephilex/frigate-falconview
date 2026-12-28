@@ -38,6 +38,7 @@ from frigate.const import (
     RECORD_DIR,
 )
 from frigate.models import Recordings, ReviewSegment
+from frigate.record.audio_track import has_audio_track
 from frigate.review.types import SeverityEnum
 from frigate.util.services import get_video_properties
 
@@ -393,6 +394,14 @@ class RecordingMaintainer(threading.Thread):
                 (camera, start_time.timestamp(), cache_path),
                 RecordingsDataTypeEnum.valid.value,
             )
+
+            has_audio = await asyncio.to_thread(has_audio_track, cache_path)
+
+            if has_audio is not None:
+                self.recordings_publisher.publish(
+                    (camera, start_time.timestamp(), has_audio),
+                    RecordingsDataTypeEnum.audio.value,
+                )
 
         # assume that empty means the relevant recording info has not been received yet
         camera_info = self.object_recordings_info[camera]

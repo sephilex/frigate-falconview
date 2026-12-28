@@ -84,6 +84,14 @@ cameras:
 
 </FaqItem>
 
+<FaqItem id="recordings-lost-their-audio" question="Recordings no longer have audio after the camera's audio codec was changed">
+
+When you change the audio codec of a camera that is restreamed through go2rtc, the running recording process keeps its connection but no longer receives any audio. Frigate notices when recordings that had audio come without an audio track for about 30 seconds, logs `Recordings of <camera> no longer have audio`, and restarts the recording process of that camera. The recordings have a gap of a few seconds.
+
+With `preset-record-generic-audio-copy`, or any other output args that copy the audio, Frigate only logs the warning. The new codec may not fit into an MP4 container, and recording would fail after a restart. Use `preset-record-generic-audio-aac`, which is the default, to record any audio codec.
+
+</FaqItem>
+
 <FaqItem id="the-record-stream-isnt-connecting" question="The record stream isn't connecting">
 
 A message like `No new recording segments were created for <camera> in the last 120s` means ffmpeg cannot read the `record` stream. To diagnose:

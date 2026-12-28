@@ -3348,6 +3348,8 @@ paths:
 
         Registers a notifications subscription.
             Returns a success message or an error if the subscription is not provided.
+            When the subscription is saved, restart_required tells whether Frigate has
+            to be restarted before notifications are sent to it.
       operationId: register_notifications_notifications_register_post
       requestBody:
         content:

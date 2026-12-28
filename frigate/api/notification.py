@@ -144,6 +144,8 @@ def get_vapid_pub_key(request: Request):
     summary="Register notifications",
     description="""Registers a notifications subscription.
     Returns a success message or an error if the subscription is not provided.
+    When the subscription is saved, restart_required tells whether Frigate has
+    to be restarted before notifications are sent to it.
     """,
 )
 def register_notifications(request: Request, body: dict = None):
@@ -209,6 +211,10 @@ def register_notifications(request: Request, body: dict = None):
             status_code=404,
         )
 
+    # Upstream only reads subscriptions at startup, so clients tell the user to
+    # restart unless this says that the running push client picked up the change
+    restart_required = True
+
     if updated > 0:
         dispatcher = getattr(request.app, "dispatcher", None)
         web_push_client = getattr(dispatcher, "web_push_client", None)
@@ -216,8 +222,15 @@ def register_notifications(request: Request, body: dict = None):
 
         if callable(request_reload):
             request_reload(username)
+            restart_required = False
 
     return JSONResponse(
-        content=({"success": True, "message": "Successfully saved token."}),
+        content=(
+            {
+                "success": True,
+                "message": "Successfully saved token.",
+                "restart_required": restart_required,
+            }
+        ),
         status_code=200,
     )

@@ -359,6 +359,7 @@ jobs:
             frigate.test.test_query_perf_and_affinity \
             frigate.test.test_storage \
             frigate.test.test_record_retention \
+            frigate.test.test_record_audio_track \
             frigate.test.test_clips_write_failures \
             frigate.test.http_api.test_http_config_set \
             frigate.test.test_ipc_handler_errors \
@@ -427,6 +428,7 @@ jobs:
             frigate.test.test_query_perf_and_affinity \
             frigate.test.test_storage \
             frigate.test.test_record_retention \
+            frigate.test.test_record_audio_track \
             frigate.test.test_clips_write_failures \
             frigate.test.http_api.test_http_config_set \
             frigate.test.test_ipc_handler_errors \
