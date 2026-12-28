@@ -19,9 +19,9 @@ RESTART_INTERVAL = 600.0
 MAX_INDEX_SIZE = 32 * 1024 * 1024
 
 _AUDIO_HANDLER = re.compile(rb"hdlr.{8}soun", re.DOTALL)
-# A stream specifier other than video, subtitles, data or attachments may mean
-# the audio, such as the index in "-c:1"
-_AUDIO_CODEC_FLAG = re.compile(r"-(acodec|(c|codec)(:(?![vVsdt]).+)?)")
+_AUDIO_CODEC_FLAG = re.compile(r"-(acodec|(c|codec)(:a(:.+)?)?)")
+# may mean the audio or another stream, such as the index in "-c:1"
+_UNCLEAR_CODEC_FLAG = re.compile(r"-(c|codec):(?![avVsdt]).+")
 
 
 def has_audio_track(path: str) -> bool | None:
@@ -62,7 +62,11 @@ def has_audio_track(path: str) -> bool | None:
 
 
 def copies_audio(output_args: list[str]) -> bool:
-    """Return whether ffmpeg output args store the audio without encoding it."""
+    """Return whether ffmpeg output args may store the audio without encoding it.
+
+    Unclear args count as a copy, because taking a copy for an encode can end the
+    recording.
+    """
     if "-an" in output_args:
         return False
 
@@ -70,7 +74,9 @@ def copies_audio(output_args: list[str]) -> bool:
 
     # the last matching option wins, like in ffmpeg
     for flag, value in itertools.pairwise(output_args):
-        if _AUDIO_CODEC_FLAG.fullmatch(flag):
+        if _AUDIO_CODEC_FLAG.fullmatch(flag) or (
+            value == "copy" and _UNCLEAR_CODEC_FLAG.fullmatch(flag)
+        ):
             codec = value
 
     return codec == "copy"
