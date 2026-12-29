@@ -161,14 +161,44 @@ class TestMaintenanceTimeout(unittest.TestCase):
         calls: list[tuple] = []
         db.execute_sql = lambda sql, params=None: calls.append((sql, params))  # type: ignore[method-assign]
 
+        set_timeout = "SELECT set_config('statement_timeout', %s, %s)"
+
+        # no transaction, a failed pass must keep the rows it already deleted
         with patch.object(db, "atomic") as atomic:
+            with self.assertRaises(ValueError), maintenance_timeout(db):
+                raise ValueError
+
+        atomic.assert_not_called()
+        self.assertEqual(
+            calls,
+            [(set_timeout, ("1234", False)), ("RESET statement_timeout", None)],
+        )
+
+        # an outer transaction ends the setting itself
+        calls.clear()
+
+        with patch.object(db, "in_transaction", return_value=True):
             with maintenance_timeout(db):
                 pass
 
-        atomic.assert_called_once_with()
-        self.assertEqual(
-            calls, [("SELECT set_config('statement_timeout', %s, true)", ("1234",))]
+        self.assertEqual(calls, [(set_timeout, ("1234", True))])
+
+    def test_a_connection_keeping_the_maintenance_timeout_is_not_reused(self) -> None:
+        db = create_database(
+            DatabaseConfig(engine="postgresql", url="postgresql://u:pw@db/frigate"),
+            DbRole.RECORD,
         )
+
+        with (
+            patch.object(
+                db, "execute_sql", side_effect=[None, peewee.OperationalError]
+            ),
+            patch.object(db, "_discard_state_connection") as discard,
+        ):
+            with maintenance_timeout(db):
+                discard.assert_not_called()
+
+        discard.assert_called_once_with()
 
 
 class TestPostgresErrorWrapping(unittest.TestCase):

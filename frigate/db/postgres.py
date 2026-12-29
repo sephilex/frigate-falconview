@@ -486,12 +486,16 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
 
     @contextmanager
     def maintenance_timeout(self, timeout_ms: int | None = None) -> Iterator[None]:
-        """Run the enclosed queries in a transaction with a longer timeout.
+        """Run the enclosed queries with a longer timeout.
 
         Maintenance threads delete and scan far more rows than API requests,
-        so they would hit the session statement timeout. SET LOCAL only lasts
-        until the transaction ends, so the pooled connection keeps its
-        session timeout afterwards.
+        so they would hit the session statement timeout.
+
+        The queries do not share a transaction. Cleanup deletes files between
+        them, so a late failure would bring back the rows of deleted files, and
+        slow storage would keep the transaction open and block vacuum.
+
+        A query that has to reconnect runs with the session timeout again.
 
         Args:
             timeout_ms: Statement timeout in milliseconds, defaults to
@@ -500,12 +504,26 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
         if timeout_ms is None:
             timeout_ms = self.maintenance_statement_timeout_ms
 
-        with self.atomic():
-            self.execute_sql(
-                "SELECT set_config('statement_timeout', %s, true)",
-                (str(int(timeout_ms)),),
-            )
+        # inside a transaction the setting ends together with it
+        local = self.in_transaction()
+        self.execute_sql(
+            "SELECT set_config('statement_timeout', %s, %s)",
+            (str(int(timeout_ms)), local),
+        )
+
+        try:
             yield
+        finally:
+            if not local:
+                self._reset_statement_timeout()
+
+    def _reset_statement_timeout(self) -> None:
+        """Restore the timeout of the session before the pool reuses it."""
+        try:
+            self.execute_sql("RESET statement_timeout")
+        except PeeweeException:
+            logger.debug("Discarding a connection that kept its maintenance timeout")
+            self._discard_state_connection()
 
     def connect(self, reuse_if_open: bool = False) -> bool:
         """Check out a pooled connection for the calling thread."""

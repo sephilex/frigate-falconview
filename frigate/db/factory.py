@@ -147,10 +147,10 @@ def create_migration_database(cfg: DatabaseConfig) -> Database:
 def maintenance_timeout(db: Database | None) -> AbstractContextManager[None]:
     """Give background maintenance queries the longer maintenance timeout.
 
-    On PostgreSQL the enclosed queries run in a transaction with
+    On PostgreSQL the enclosed queries run with
     database.pool.maintenance_statement_timeout_ms instead of the session
-    timeout meant for API requests. SQLite has no statement timeout, so
-    nothing changes there.
+    timeout meant for API requests. They do not share a transaction. SQLite
+    has no statement timeout, so nothing changes there.
 
     Args:
         db: The database the queries run on, usually Model._meta.database
