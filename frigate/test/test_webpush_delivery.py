@@ -1109,6 +1109,18 @@ class TestReleasePooledConnection(unittest.TestCase):
 
 
 class TestRedirects(unittest.TestCase):
+    def test_a_redirect_is_a_failed_delivery(self):
+        breaker = MagicMock()
+        on_expired = MagicMock()
+        lane = _HostLane("push.example.com", breaker, on_expired)
+        pusher = FakePusher("https://push.example.com/token", status=307)
+
+        with self.assertLogs("frigate.comms.webpush", level="WARNING"):
+            self.assertFalse(lane._deliver(_task(pusher)))
+
+        breaker.record_success.assert_not_called()
+        on_expired.assert_not_called()
+
     def test_a_redirect_is_returned_and_not_followed(self):
         paths: list[str] = []
 
