@@ -336,12 +336,15 @@ def clear_media_file(path: Path) -> bool:
         path: File to delete
 
     Returns:
-        Whether the file was there and is gone, so that its space is free
+        Whether the file is gone and its space is free
+
+    Raises:
+        FileNotFoundError: If there is no such file, so no space was freed
     """
     try:
         clear_and_unlink(path, missing_ok=False)
     except FileNotFoundError:
-        return False
+        raise
     except OSError as err:
         _log_media_error(str(path), err, "delete")
         return False

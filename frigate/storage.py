@@ -215,6 +215,7 @@ class StorageMaintainer(threading.Thread):
             deleted_recordings: Receives every recording whose file was deleted
         """
         deleted_segments_size = 0
+        failed_segments_size = 0
         hourly_bandwidth = sum(
             [b["bandwidth"] for b in self.camera_storage_stats.values()]
         )
@@ -267,13 +268,29 @@ class StorageMaintainer(threading.Thread):
 
             # Delete recordings not retained indefinitely
             if not keep:
-                # a file that is missing or cannot be deleted frees no space
-                if clear_media_file(Path(recording.path)):
+                try:
+                    deleted = clear_media_file(Path(recording.path))
+                except FileNotFoundError:
+                    # this file was not found so we must assume no space was cleaned up
+                    continue
+
+                if deleted:
                     deleted_recordings.append(recording)
                     deleted_segments_size += recording.segment_size
+                else:
+                    failed_segments_size += recording.segment_size
 
         # check if need to delete retained segments
-        if deleted_segments_size < hourly_bandwidth:
+        if (
+            deleted_segments_size
+            < hourly_bandwidth
+            <= deleted_segments_size + failed_segments_size
+        ):
+            # a storage error must not cost recordings the user wants to keep
+            logger.error(
+                f"Could not clear {hourly_bandwidth} MB, {failed_segments_size:.2f} MB of recordings cannot be deleted. Check the recordings storage."
+            )
+        elif deleted_segments_size < hourly_bandwidth:
             logger.error(
                 f"Could not clear {hourly_bandwidth} MB, currently {deleted_segments_size:.2f} MB have been cleared. Retained recordings must be deleted."
             )
@@ -283,7 +300,13 @@ class StorageMaintainer(threading.Thread):
                 if deleted_segments_size > hourly_bandwidth:
                     break
 
-                if clear_media_file(Path(recording.path)):
+                try:
+                    deleted = clear_media_file(Path(recording.path))
+                except FileNotFoundError:
+                    # this file was not found so we must assume no space was cleaned up
+                    continue
+
+                if deleted:
                     deleted_segments_size += recording.segment_size
                     deleted_recordings.append(recording)
         else:

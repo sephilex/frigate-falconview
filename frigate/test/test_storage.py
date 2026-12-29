@@ -305,6 +305,23 @@ class TestHttp(unittest.TestCase):
         # the broken file freed no space, one other was enough
         self.assertEqual(self._recording_ids(), ["1.broken", "3.good"])
 
+    def test_storage_errors_do_not_cost_retained_recordings(self):
+        storage = StorageMaintainer(FrigateConfig(**self.minimal_config), MagicMock())
+        storage.camera_storage_stats = {"front_door": {"bandwidth": 7}}
+        self._insert_with_undeletable_oldest(1000)
+        _insert_mock_event("keep", 1011, 1030, True)
+
+        with self.assertLogs("frigate.storage", level="ERROR"):
+            storage.reduce_storage_consumption()
+
+        self.assertEqual(self._recording_ids(), ["1.broken", "2.good", "3.good"])
+
+        # they are still the last resort if the rest really is too small
+        storage.camera_storage_stats = {"front_door": {"bandwidth": 15}}
+        storage.reduce_storage_consumption()
+
+        self.assertEqual(self._recording_ids(), ["1.broken"])
+
     def test_storage_cleanup_keeps_no_rows_of_deleted_files_after_an_error(self):
         storage = StorageMaintainer(FrigateConfig(**self.minimal_config), MagicMock())
         storage.camera_storage_stats = {"front_door": {"bandwidth": 1000}}
