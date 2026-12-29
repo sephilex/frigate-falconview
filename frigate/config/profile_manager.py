@@ -480,6 +480,10 @@ class ProfileManager:
         """
         return self._base_api_configs.get(camera_name, {})
 
+    def get_base_section(self, camera_name: str, section: str) -> dict[str, Any] | None:
+        """Return the values a camera section has without a profile, if known."""
+        return self._base_configs.get(camera_name, {}).get(section)
+
     def get_available_profiles(self) -> list[dict[str, str]]:
         """Get list of all profile definitions from the top-level config."""
         return [

@@ -15,6 +15,7 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateTopic,
 )
 from frigate.config.holder import ConfigHolder
+from frigate.config.profile_manager import ProfileManager
 from frigate.models import Event, Recordings, ReviewSegment
 from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
 
@@ -480,6 +481,13 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
             # everything that depends on the size matches the running frames
             camera = app.frigate_config.cameras["back_yard"]
             self.assertEqual(camera.frame_shape, (720, 1280))
+
+            # derived from the frame rate, which has to stay the running one
+            save(client, {"fps": 20})
+            detect = app.frigate_config.cameras["back_yard"].detect
+            self.assertEqual((detect.fps, detect.max_disappeared), (10, 50))
+            self.assertEqual(detect.stationary.threshold, 100)
+            camera = app.frigate_config.cameras["back_yard"]
             self.assertEqual(camera.motion.rasterized_mask.shape, (720, 1280))
             self.assertEqual(camera.zones["yard"].contour.max(axis=0).tolist()[0], 1280)
 
@@ -493,6 +501,51 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
             self.assertNotIn("requires_restart", body)
             self.assertEqual(published[0].width, 1920)
             self.assertEqual(app.saved_frame_settings, {})
+
+    @patch("frigate.api.app.find_config_file")
+    def test_a_profile_is_not_taken_for_the_running_settings(self, mock_find_config):
+        self.minimal_config["profiles"] = {"away": {"friendly_name": "Away"}}
+        self.minimal_config["cameras"]["back_yard"]["profiles"] = {
+            "away": {"detect": {"fps": 7}}
+        }
+        config_path = self._write_config_file()
+        self.addCleanup(os.unlink, config_path)
+        mock_find_config.return_value = config_path
+        app, _ = self._create_app_with_publisher()
+        manager = ProfileManager(app.frigate_config, MagicMock())
+        app.profile_manager = manager
+
+        with (
+            AuthTestClient(app) as client,
+            patch.object(ProfileManager, "_persist_active_profile"),
+        ):
+            self.assertIsNone(manager.activate_profile("away"))
+
+            def save(detect: dict) -> dict:
+                resp = client.put(
+                    "/config/set",
+                    json={
+                        "config_data": {"cameras": {"back_yard": {"detect": detect}}},
+                        "update_topic": "config/cameras/back_yard/detect",
+                        "requires_restart": 1,
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                return client.get("/config").json()["cameras"]["back_yard"]
+
+            shown = save({"annotation_offset": 40})
+            self.assertEqual(app.saved_frame_settings, {})
+            self.assertEqual(shown["detect"]["fps"], 7)
+            self.assertEqual(shown["base_config"]["detect"]["fps"], 10)
+
+            # a size waiting for the restart shows up in the base config
+            shown = save({"width": 1920, "height": 1080})
+            self.assertEqual(shown["base_config"]["detect"]["width"], 1920)
+            self.assertEqual(shown["base_config"]["detect"]["fps"], 10)
+
+            manager.activate_profile(None)
+            detect = app.frigate_config.cameras["back_yard"].detect
+            self.assertEqual((detect.width, detect.fps), (1280, 10))
 
     @patch("frigate.api.app.calculate_camera_recycle_shm_plan")
     def test_an_in_memory_size_that_does_not_fit_changes_nothing(self, mock_shm_plan):
@@ -526,17 +579,21 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
         with open(config_path) as f:
             content = f.read()
 
-        with (
-            AuthTestClient(app) as client,
-            patch("frigate.api.app.FileLock", side_effect=Timeout("config.lock")),
+        for error, status_code in (
+            (Timeout("config.lock"), 503),
+            (PermissionError(), 400),
         ):
-            resp = client.post(
-                "/config/save?save_option=saveonly",
-                content=content + "# edited\n",
-                headers={"Content-Type": "text/plain"},
-            )
+            with (
+                AuthTestClient(app) as client,
+                patch("frigate.api.app.FileLock", side_effect=error),
+            ):
+                resp = client.post(
+                    "/config/save?save_option=saveonly",
+                    content=content + "# edited\n",
+                    headers={"Content-Type": "text/plain"},
+                )
 
-        self.assertEqual(resp.status_code, 503)
+            self.assertEqual(resp.status_code, status_code)
 
         with open(config_path) as f:
             self.assertEqual(f.read(), content)

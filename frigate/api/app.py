@@ -283,13 +283,8 @@ def config(request: Request):
     config: dict[str, dict[str, Any]] = config_obj.model_dump(
         mode="json", warnings="none", exclude_none=True
     )
-    # show what was saved, even if a camera still runs with its earlier settings
-    for camera_name, sections in getattr(
-        request.app, "saved_frame_settings", {}
-    ).items():
-        for section, settings in sections.items():
-            config["cameras"][camera_name][section].update(settings)
-
+    # settings that were saved, while the camera still runs with earlier ones
+    saved_frame_settings = getattr(request.app, "saved_frame_settings", {})
     config["detectors"] = {
         name: detector.model_dump(mode="json", warnings="none", exclude_none=True)
         for name, detector in config_obj.detectors.items()
@@ -359,7 +354,16 @@ def config(request: Request):
                 camera_name
             )
             if base_sections:
-                camera_dict["base_config"] = base_sections
+                camera_dict["base_config"] = {
+                    section: {
+                        **values,
+                        **saved_frame_settings.get(camera_name, {}).get(section, {}),
+                    }
+                    for section, values in base_sections.items()
+                }
+        else:
+            for section, saved in saved_frame_settings.get(camera_name, {}).items():
+                camera_dict[section].update(saved)
 
     # remove go2rtc stream passwords
     go2rtc: dict[str, Any] = config_obj.go2rtc.model_dump(
@@ -684,6 +688,9 @@ def config_save(
             ),
             status_code=503,
         )
+    except OSError:
+        # the lock file is next to the config file, which is then not writable
+        error_response = _config_not_writable_response()
 
     if error_response is not None:
         return error_response
@@ -722,6 +729,18 @@ def config_save(
         )
 
 
+def _config_not_writable_response() -> JSONResponse:
+    return JSONResponse(
+        content=(
+            {
+                "success": False,
+                "message": "Could not write config file, be sure that Frigate has write permission on the config file.",
+            }
+        ),
+        status_code=400,
+    )
+
+
 def _write_raw_config(
     config_file: str, new_config: str, restart_state: RestartStateTracker | None
 ) -> JSONResponse | None:
@@ -751,15 +770,7 @@ def _write_raw_config(
             f.write(new_config)
             f.close()
     except Exception:
-        return JSONResponse(
-            content=(
-                {
-                    "success": False,
-                    "message": "Could not write config file, be sure that Frigate has write permission on the config file.",
-                }
-            ),
-            status_code=400,
-        )
+        return _config_not_writable_response()
 
     if restart_state is not None:
         restart_state.update_known_config_fingerprint(old_raw_config)
@@ -1245,8 +1256,10 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
                 # the camera maintainer recycles the camera process to pick
                 # up the new ffmpeg cmd / SHM sizing
                 if field == "detect":
-                    # the camera now restarts with the settings shown here
-                    getattr(request.app, "saved_frame_settings", {}).pop(camera, None)
+                    # saved values stay shown unless this update replaced them
+                    waiting = getattr(request.app, "saved_frame_settings", {})
+                    for name in grouped.get(camera, {}).get("detect", {}):
+                        waiting.get(camera, {}).get("detect", {}).pop(name, None)
                     cam_cfg = config.cameras.get(camera)
                     if cam_cfg is not None:
                         if cam_cfg.motion is not None:
