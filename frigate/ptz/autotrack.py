@@ -11,6 +11,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+from filelock import FileLock, Timeout
 from norfair.camera_motion import (
     HomographyTransformationGetter,
     MotionEstimator,
@@ -419,14 +420,27 @@ class PtzAutoTracker:
             f"{camera}: Writing new config with autotracker motion coefficients: {self.config.cameras[camera].onvif.autotracking.movement_weights}"
         )
 
-        update_yaml_file_bulk(
-            config_file,
-            {
-                f"cameras.{camera}.onvif.autotracking.movement_weights": self.config.cameras[
-                    camera
-                ].onvif.autotracking.movement_weights
-            },
-        )
+        try:
+            with FileLock(f"{config_file}.lock", timeout=5):
+                with open(config_file) as f:
+                    old_raw_config = f.read()
+
+                update_yaml_file_bulk(
+                    config_file,
+                    {
+                        f"cameras.{camera}.onvif.autotracking.movement_weights": self.config.cameras[
+                            camera
+                        ].onvif.autotracking.movement_weights
+                    },
+                )
+
+                # not set until the API has started
+                restart_state = getattr(self.dispatcher, "restart_state", None)
+
+                if restart_state is not None:
+                    restart_state.update_known_config_fingerprint(old_raw_config)
+        except (OSError, Timeout):
+            logger.exception(f"{camera}: Unable to save the motion coefficients")
 
     async def _calibrate_camera(self, camera):
         # move the camera from the preset in steps and measure the time it takes to move that amount

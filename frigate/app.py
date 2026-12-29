@@ -625,6 +625,7 @@ class FrigateApp:
                     self.dispatcher,
                     self.profile_manager,
                     config_holder=self.config_holder,
+                    camera_maintainer=self.camera_maintainer,
                 ),
                 host="127.0.0.1",
                 port=5001,

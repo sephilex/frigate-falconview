@@ -45,6 +45,7 @@ from frigate.notifications.client import FalconNotifyClient
 from frigate.ptz.onvif import OnvifCommandEnum, OnvifController
 from frigate.types import ModelStatusTypesEnum, TrackedObjectUpdateTypesEnum
 from frigate.util.object import get_camera_regions_grid
+from frigate.util.restart_state import RestartStateTracker
 from frigate.util.services import restart_frigate
 
 logger = logging.getLogger(__name__)
@@ -73,6 +74,8 @@ class Dispatcher:
         self.embeddings_reindex: dict[str, Any] = {}
         self.birdseye_layout: dict[str, Any] = {}
         self.audio_transcription_state: str = "idle"
+        # set once the API has started
+        self.restart_state: RestartStateTracker | None = None
         self._runtime_state = RuntimeStatePersistence()
         self._camera_settings_handlers: dict[str, Callable] = {
             "audio": self._on_audio_command,

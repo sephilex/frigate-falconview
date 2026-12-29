@@ -467,7 +467,10 @@ class TestB3bConfigSetApi(unittest.TestCase):
         topics = [t for t, _ in request.app.config_publisher.camera_events]
         self.assertEqual(topics, ["config/cameras/front/detect"])
         self.assertNotIn("config/cameras/front/refresh", topics)
-        self.assertEqual(snapshot["pending_changes"], [])
+        self.assertEqual(
+            [e["key"] for e in snapshot["pending_changes"]],
+            ["cameras.front.detect.width"],
+        )
 
     def test_unchanged_camera_detect_fps_does_not_publish_refresh(self) -> None:
         old_cfg = _make_config()

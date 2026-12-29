@@ -283,6 +283,13 @@ def config(request: Request):
     config: dict[str, dict[str, Any]] = config_obj.model_dump(
         mode="json", warnings="none", exclude_none=True
     )
+    # show what was saved, even if a camera still runs with its earlier settings
+    for camera_name, sections in getattr(
+        request.app, "saved_frame_settings", {}
+    ).items():
+        for section, settings in sections.items():
+            config["cameras"][camera_name][section].update(settings)
+
     config["detectors"] = {
         name: detector.model_dump(mode="json", warnings="none", exclude_none=True)
         for name, detector in config_obj.detectors.items()
@@ -661,38 +668,25 @@ def config_save(
             status_code=400,
         )
 
+    restart_state = _restart_state(request)
     config_file = find_config_file()
 
     try:
-        with open(config_file) as f:
-            old_raw_config = f.read()
-    except OSError:
-        old_raw_config = ""
-
-    restricted_response = _restricted_go2rtc_response(old_raw_config, new_config)
-    if restricted_response is not None:
-        return restricted_response
-
-    # Save the config to file
-    try:
-        with open(config_file, "w") as f:
-            f.write(new_config)
-            f.close()
-    except Exception:
+        with FileLock(f"{config_file}.lock", timeout=5):
+            error_response = _write_raw_config(config_file, new_config, restart_state)
+    except Timeout:
         return JSONResponse(
             content=(
                 {
                     "success": False,
-                    "message": "Could not write config file, be sure that Frigate has write permission on the config file.",
+                    "message": "Another process is currently updating the config. Please try again in a few seconds.",
                 }
             ),
-            status_code=400,
+            status_code=503,
         )
 
-    restart_state = _restart_state(request)
-
-    if restart_state is not None:
-        restart_state.update_known_config_fingerprint(old_raw_config)
+    if error_response is not None:
+        return error_response
 
     if save_option == "restart":
         try:
@@ -726,6 +720,51 @@ def config_save(
             content=({"success": True, "message": "Config successfully saved."}),
             status_code=200,
         )
+
+
+def _write_raw_config(
+    config_file: str, new_config: str, restart_state: RestartStateTracker | None
+) -> JSONResponse | None:
+    """Replace the config file, the caller has to hold its lock.
+
+    Args:
+        config_file: Path of the config file
+        new_config: Validated content to write
+        restart_state: Tracker that must not report this write as an outside edit
+
+    Returns:
+        A response if the config was not written, otherwise None
+    """
+    try:
+        with open(config_file) as f:
+            old_raw_config = f.read()
+    except OSError:
+        old_raw_config = ""
+
+    restricted_response = _restricted_go2rtc_response(old_raw_config, new_config)
+    if restricted_response is not None:
+        return restricted_response
+
+    # Save the config to file
+    try:
+        with open(config_file, "w") as f:
+            f.write(new_config)
+            f.close()
+    except Exception:
+        return JSONResponse(
+            content=(
+                {
+                    "success": False,
+                    "message": "Could not write config file, be sure that Frigate has write permission on the config file.",
+                }
+            ),
+            status_code=400,
+        )
+
+    if restart_state is not None:
+        restart_state.update_known_config_fingerprint(old_raw_config)
+
+    return None
 
 
 def _restart_state(request: Request) -> RestartStateTracker | None:
@@ -1034,6 +1073,33 @@ def _restore_masked_camera_paths(
             used_indices.add(matched_index)
 
 
+def _waits_for_camera_restart(request: Request, key: str) -> bool:
+    """Return whether a camera still runs with the earlier value of a key."""
+    return any(
+        key == f"cameras.{camera}.{section}.{field}"
+        for camera, sections in getattr(request.app, "saved_frame_settings", {}).items()
+        for section, settings in sections.items()
+        for field in settings
+    )
+
+
+def _allocated_shm_slots(request: Request) -> dict[str, Any]:
+    """Return the frame slots that cameras use, as arguments for the SHM plan.
+
+    The camera maintainer plans with the same numbers. An estimate could allow a
+    recycle that it then refuses, after the other processes already changed.
+    """
+    maintainer = getattr(request.app, "camera_maintainer", None)
+
+    if maintainer is None:
+        return {}
+
+    return {
+        "current_camera_counts": dict(maintainer.camera_shm_counts),
+        "default_slot_count": maintainer.shm_count or None,
+    }
+
+
 def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONResponse:
     """Apply config changes in-memory only, without writing to YAML.
 
@@ -1098,10 +1164,9 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
             else:
                 grouped[cam][section] = value
 
-        # Snapshot regular camera config before mutating so detect resize can
-        # be SHM-gated before broadcasting updates. Replay cameras keep their
-        # existing in-memory tuning path unchanged.
-        old_config_snapshot: Any | None = None
+        # Try a detect resize of a regular camera on a copy, so nothing changes
+        # if it does not fit into SHM. Replay cameras keep their existing
+        # in-memory tuning path unchanged.
         if body.update_topic and body.update_topic.startswith("config/cameras/"):
             topic_parts = body.update_topic.split("/")
             if (
@@ -1109,17 +1174,40 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
                 and topic_parts[3] == "detect"
                 and not topic_parts[2].startswith(REPLAY_CAMERA_PREFIX)
             ):
-                target_cam = config.cameras.get(topic_parts[2])
-                if target_cam is not None:
-                    cam_copy = (
-                        target_cam.model_copy(deep=True)
-                        if hasattr(target_cam, "model_copy")
-                        else copy.deepcopy(target_cam)
+                camera = topic_parts[2]
+                target_cam = config.cameras.get(camera)
+                detect_update = grouped.get(camera, {}).get("detect")
+                if target_cam is not None and detect_update:
+                    resized_cam = target_cam.model_copy(deep=True)
+                    err = apply_section_update(resized_cam, "detect", detect_update)
+                    if err is not None:
+                        return JSONResponse(
+                            content={"success": False, "message": err},
+                            status_code=400,
+                        )
+
+                    shm_plan = calculate_camera_recycle_shm_plan(
+                        SimpleNamespace(
+                            cameras={**config.cameras, camera: resized_cam},
+                            birdseye=config.birdseye,
+                        ),
+                        camera,
+                        old_config=config,
+                        **_allocated_shm_slots(request),
                     )
-                    old_config_snapshot = SimpleNamespace(
-                        cameras={topic_parts[2]: cam_copy},
-                        birdseye=config.birdseye,
-                    )
+                    if not shm_plan.get("feasible"):
+                        return JSONResponse(
+                            content={
+                                "success": True,
+                                "message": "Config not applied in-memory, save it and restart to apply",
+                                "requires_restart": True,
+                                "restart_reason": str(
+                                    shm_plan.get("reason")
+                                    or "Insufficient /dev/shm for recycle"
+                                ),
+                            },
+                            status_code=200,
+                        )
 
         # Apply each section update
         for cam_name, sections in grouped.items():
@@ -1147,24 +1235,6 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
             settings = getattr(config.cameras.get(camera, None), field, None)
 
             if settings is not None:
-                if field == "detect" and old_config_snapshot is not None:
-                    shm_plan = calculate_camera_recycle_shm_plan(
-                        config, camera, old_config=old_config_snapshot
-                    )
-                    if not shm_plan.get("feasible"):
-                        return JSONResponse(
-                            content={
-                                "success": True,
-                                "message": "Config applied in-memory, restart to apply",
-                                "requires_restart": True,
-                                "restart_reason": str(
-                                    shm_plan.get("reason")
-                                    or "Insufficient /dev/shm for recycle"
-                                ),
-                            },
-                            status_code=200,
-                        )
-
                 request.app.config_publisher.publish_update(
                     CameraConfigUpdateTopic(CameraConfigUpdateEnum[field], camera),
                     settings,
@@ -1175,6 +1245,8 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
                 # the camera maintainer recycles the camera process to pick
                 # up the new ffmpeg cmd / SHM sizing
                 if field == "detect":
+                    # the camera now restarts with the settings shown here
+                    getattr(request.app, "saved_frame_settings", {}).pop(camera, None)
                     cam_cfg = config.cameras.get(camera)
                     if cam_cfg is not None:
                         if cam_cfg.motion is not None:
@@ -1244,6 +1316,11 @@ _TIER3_RESTART_PATHS: tuple[tuple[str, ...], ...] = (
     ("database", "pool", "stale_timeout"),
     ("database", "pool", "statement_timeout_ms"),
     ("database", "pool", "maintenance_statement_timeout_ms"),
+)
+
+# sections whose changes are checked field by field for a needed restart
+_TIER3_SECTIONS = frozenset(
+    {path[0] for path in _TIER3_RESTART_PATHS} | {"audio_transcription"}
 )
 
 _CAMERA_DETECT_RECYCLE_FIELDS: tuple[str, ...] = ("width", "height", "fps")
@@ -1833,13 +1910,20 @@ def config_set(request: Request, body: AppConfigSetBody):
                 infeasible_shm_cameras: set[str] = set()
                 for cam in sorted(recycle_targets):
                     plan = calculate_camera_recycle_shm_plan(
-                        config, cam, old_config=old_config
+                        config,
+                        cam,
+                        old_config=old_config,
+                        **_allocated_shm_slots(request),
                     )
                     shm_plans[cam] = dict(plan)
                     if not plan.get("feasible"):
                         infeasible_shm_cameras.add(cam)
 
-                swap_runtime_config(request.app, config)
+                swap_runtime_config(
+                    request.app,
+                    config,
+                    recycled_cameras=recycle_targets.keys() - infeasible_shm_cameras,
+                )
                 config_publisher = getattr(request.app, "config_publisher", None)
                 publisher = getattr(config_publisher, "publisher", None)
                 published_topics: set[str] = set()
@@ -1954,9 +2038,25 @@ def config_set(request: Request, body: AppConfigSetBody):
                     restart_reason = "Failed to apply hot reload updates"
 
                 restart_required_response = bool(pending_keys)
-                if pending_keys and restart_state is not None:
+                # 1 is also the default, which says nothing about the changes
+                needs_restart = (
+                    body.requires_restart != 0
+                    and "requires_restart" in body.model_fields_set
+                )
+                unapplied_keys = pending_keys + [
+                    key
+                    for key in keys_list
+                    if key not in pending_keys
+                    and (
+                        _waits_for_camera_restart(request, key)
+                        # Tier-3 sections are compared above, which leaves out
+                        # fields that did not change
+                        or (needs_restart and key.split(".")[0] not in _TIER3_SECTIONS)
+                    )
+                ]
+                if unapplied_keys and restart_state is not None:
                     restart_state.record_pending(
-                        pending_keys,
+                        unapplied_keys,
                         updated_by=request.headers.get("remote-user"),
                         source="config_set",
                     )

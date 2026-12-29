@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 import ruamel.yaml
+from filelock import Timeout
 
 from frigate.config import FrigateConfig
 from frigate.config.camera.updater import (
@@ -429,6 +430,116 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                 mock_publisher.publisher.publish.assert_not_called()
         finally:
             os.unlink(config_path)
+
+    @patch("frigate.api.app.calculate_camera_recycle_shm_plan")
+    @patch("frigate.api.app.find_config_file")
+    def test_a_size_that_does_not_fit_is_never_published(
+        self, mock_find_config, mock_shm_plan
+    ):
+        """Processes keep the running size until the restart, on every save."""
+        self.minimal_config["cameras"]["back_yard"]["zones"] = {
+            "yard": {"coordinates": "0,0,1,0,1,1,0,1"}
+        }
+        config_path = self._write_config_file()
+        self.addCleanup(os.unlink, config_path)
+        mock_find_config.return_value = config_path
+        mock_shm_plan.return_value = {"feasible": False, "reason": "too small"}
+        app, mock_publisher = self._create_app_with_publisher()
+
+        def save(client, detect: dict) -> tuple[dict, list]:
+            mock_publisher.publish_update.reset_mock()
+            resp = client.put(
+                "/config/set",
+                json={
+                    "config_data": {"cameras": {"back_yard": {"detect": detect}}},
+                    "update_topic": "config/cameras/back_yard/detect",
+                    "requires_restart": 0,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            return resp.json(), [
+                call.args[1] for call in mock_publisher.publish_update.call_args_list
+            ]
+
+        with AuthTestClient(app) as client:
+            # saving the same size again must not skip the check
+            for _ in range(2):
+                body, published = save(client, {"width": 1920, "height": 1080})
+                self.assertTrue(body["requires_restart"])
+                self.assertEqual(published, [])
+
+            # another field of the same section still applies right away
+            body, published = save(client, {"annotation_offset": 40})
+            self.assertNotIn("requires_restart", body)
+            (detect,) = published
+            self.assertEqual(
+                (detect.width, detect.height, detect.annotation_offset),
+                (1280, 720, 40),
+            )
+
+            # everything that depends on the size matches the running frames
+            camera = app.frigate_config.cameras["back_yard"]
+            self.assertEqual(camera.frame_shape, (720, 1280))
+            self.assertEqual(camera.motion.rasterized_mask.shape, (720, 1280))
+            self.assertEqual(camera.zones["yard"].contour.max(axis=0).tolist()[0], 1280)
+
+            # the settings page shows what was saved
+            shown = client.get("/config").json()["cameras"]["back_yard"]["detect"]
+            self.assertEqual((shown["width"], shown["height"]), (1920, 1080))
+
+            # once it fits, the same save applies it
+            mock_shm_plan.return_value = {"feasible": True}
+            body, published = save(client, {"width": 1920, "height": 1080})
+            self.assertNotIn("requires_restart", body)
+            self.assertEqual(published[0].width, 1920)
+            self.assertEqual(app.saved_frame_settings, {})
+
+    @patch("frigate.api.app.calculate_camera_recycle_shm_plan")
+    def test_an_in_memory_size_that_does_not_fit_changes_nothing(self, mock_shm_plan):
+        mock_shm_plan.return_value = {"feasible": False, "reason": "too small"}
+        app, mock_publisher = self._create_app_with_publisher()
+
+        with AuthTestClient(app) as client:
+            resp = client.put(
+                "/config/set",
+                json={
+                    "config_data": {
+                        "cameras": {"back_yard": {"detect": {"width": 640}}}
+                    },
+                    "update_topic": "config/cameras/back_yard/detect",
+                    "requires_restart": 0,
+                    "skip_save": True,
+                },
+            )
+
+        self.assertTrue(resp.json()["requires_restart"])
+        self.assertEqual(app.frigate_config.cameras["back_yard"].detect.width, 1280)
+        mock_publisher.publish_update.assert_not_called()
+
+    @patch("frigate.api.app.find_config_file")
+    def test_raw_save_waits_for_other_config_writes(self, mock_find_config):
+        config_path = self._write_config_file()
+        self.addCleanup(os.unlink, config_path)
+        mock_find_config.return_value = config_path
+        app, _ = self._create_app_with_publisher()
+
+        with open(config_path) as f:
+            content = f.read()
+
+        with (
+            AuthTestClient(app) as client,
+            patch("frigate.api.app.FileLock", side_effect=Timeout("config.lock")),
+        ):
+            resp = client.post(
+                "/config/save?save_option=saveonly",
+                content=content + "# edited\n",
+                headers={"Content-Type": "text/plain"},
+            )
+
+        self.assertEqual(resp.status_code, 503)
+
+        with open(config_path) as f:
+            self.assertEqual(f.read(), content)
 
     @patch("frigate.api.app.find_config_file")
     def test_wildcard_sends_merged_per_camera_config(self, mock_find_config):
