@@ -12,12 +12,20 @@ KeyError on the autotracker thread or silently keep the wrong state:
   False and the tracker never built a motion estimator.
 """
 
+import asyncio
+import os
+import tempfile
+import threading
 import unittest
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from filelock import Timeout
 
 from frigate.camera import PTZMetrics
 from frigate.config import FrigateConfig
 from frigate.ptz.autotrack import PtzAutoTracker
+from frigate.util.restart_state import RestartStateTracker
 
 CAMERA = "ptz_cam"
 
@@ -124,6 +132,65 @@ class TestAutotrackerMetricSync(unittest.TestCase):
         }
 
         tracker.check_for_updates()
+
+
+class TestWriteConfig(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.config_file = os.path.join(directory.name, "config.yml")
+
+        with open(self.config_file, "w") as f:
+            f.write("cameras:\n  front:\n    enabled: true\n")
+
+        self.tracker = _make_tracker()
+        self.tracker.config = SimpleNamespace(
+            cameras={
+                "front": SimpleNamespace(
+                    onvif=SimpleNamespace(
+                        autotracking=SimpleNamespace(movement_weights=[0.5, 1.0])
+                    )
+                )
+            }
+        )
+        self.state = RestartStateTracker(config_file=self.config_file)
+        self.tracker.dispatcher = SimpleNamespace(restart_state=self.state)
+        patcher = patch(
+            "frigate.ptz.autotrack.find_config_file", return_value=self.config_file
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _content(self) -> str:
+        with open(self.config_file) as f:
+            return f.read()
+
+    def test_calibration_is_not_reported_as_an_outside_edit(self) -> None:
+        self.tracker._write_config("front")
+
+        self.assertIn("movement_weights", self._content())
+        self.assertFalse(self.state.snapshot()["external_config_modified"])
+
+    def test_waiting_for_the_config_file_does_not_block_other_cameras(self) -> None:
+        self.tracker._calculate_move_coefficients = MagicMock(return_value=True)
+        threads = []
+        self.tracker._write_config = lambda _: threads.append(threading.get_ident())
+
+        asyncio.run(self.tracker._update_move_coefficients("front"))
+
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], threading.get_ident())
+
+    def test_a_busy_config_file_is_left_alone(self) -> None:
+        before = self._content()
+
+        with (
+            patch("frigate.ptz.autotrack.FileLock", side_effect=Timeout("lock")),
+            self.assertLogs("frigate.ptz.autotrack", level="ERROR"),
+        ):
+            self.tracker._write_config("front")
+
+        self.assertEqual(self._content(), before)
 
 
 if __name__ == "__main__":
