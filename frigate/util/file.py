@@ -14,7 +14,7 @@ from numpy import ndarray
 
 from frigate.const import CLIPS_DIR, THUMB_DIR
 from frigate.models import Event
-from frigate.util.builtin import LogThrottle
+from frigate.util.builtin import LogThrottle, clear_and_unlink
 from frigate.util.image import get_snapshot_bytes, relative_box_to_absolute
 
 logger = logging.getLogger(__name__)
@@ -322,6 +322,26 @@ def delete_media_file(path: Path) -> bool:
     """
     try:
         path.unlink(missing_ok=True)
+    except OSError as err:
+        _log_media_error(str(path), err, "delete")
+        return False
+
+    return True
+
+
+def clear_media_file(path: Path) -> bool:
+    """Empty and delete a media file to free its space right away.
+
+    Args:
+        path: File to delete
+
+    Returns:
+        Whether the file was there and is gone, so that its space is free
+    """
+    try:
+        clear_and_unlink(path, missing_ok=False)
+    except FileNotFoundError:
+        return False
     except OSError as err:
         _log_media_error(str(path), err, "delete")
         return False

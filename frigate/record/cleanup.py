@@ -214,9 +214,9 @@ class RecordingCleanup(threading.Thread):
                 or (mode == RetainModeEnum.active_objects and recording.objects == 0)
             ):
                 recording_path = Path(recording.path)
-                recording_path.unlink(missing_ok=True)
-                deleted_recordings.add(recording.id)
-                maybe_empty_dirs.add(recording_path.parent)
+                if delete_media_file(recording_path):
+                    deleted_recordings.add(recording.id)
+                    maybe_empty_dirs.add(recording_path.parent)
             else:
                 kept_recordings.append((recording.start_time, recording.end_time))
 
@@ -337,9 +337,9 @@ class RecordingCleanup(threading.Thread):
         deleted_recordings = set()
         for recording in no_camera_recordings:
             recording_path = Path(recording.path)
-            recording_path.unlink(missing_ok=True)
-            deleted_recordings.add(recording.id)
-            maybe_empty_dirs.add(recording_path.parent)
+            if delete_media_file(recording_path):
+                deleted_recordings.add(recording.id)
+                maybe_empty_dirs.add(recording_path.parent)
 
         logger.debug(f"Expiring {len(deleted_recordings)} recordings")
         deleted_recordings_list = list(deleted_recordings)
