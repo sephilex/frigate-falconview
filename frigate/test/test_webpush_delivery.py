@@ -10,6 +10,7 @@ import unittest
 from base64 import urlsafe_b64encode
 from collections.abc import Callable
 from email.utils import format_datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -24,6 +25,7 @@ from frigate.comms.webpush import (
     PushNotification,
     WebPushClient,
     _audience_key,
+    _build_web_pushers,
     _DeliveryTask,
     _endpoint_host,
     _endpoint_short_id,
@@ -1104,6 +1106,34 @@ class TestReleasePooledConnection(unittest.TestCase):
 
     def test_engine_reuses_shared_helper(self):
         self.assertIs(engine._release_pooled_db_connection, release_pooled_connection)
+
+
+class TestRedirects(unittest.TestCase):
+    def test_a_redirect_is_returned_and_not_followed(self):
+        paths: list[str] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                paths.append(self.path)
+                self.send_response(307 if self.path == "/push" else 200)
+                self.send_header("Location", "/api/restart")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        endpoint = f"http://127.0.0.1:{server.server_port}/push"
+
+        (pusher,) = _build_web_pushers("viewer", [_subscription(endpoint)])
+        response = pusher.send(timeout=5)
+
+        self.assertEqual(paths, ["/push"])
+        self.assertEqual(response.status_code, 307)
 
 
 class TestBareClientCompatibility(unittest.TestCase):
