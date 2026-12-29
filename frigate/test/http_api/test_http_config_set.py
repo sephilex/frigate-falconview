@@ -1,5 +1,6 @@
 """Tests for the config_set endpoint's wildcard camera propagation."""
 
+import copy
 import os
 import tempfile
 import unittest
@@ -612,6 +613,72 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
             self.assertEqual(sizes, {1280})
             self.assertEqual(shown(client)["detect"]["width"], 1920)
             self.assertEqual(shown(client)["detect"]["fps"], 10)
+
+    def test_a_profile_size_that_waits_is_reported(self):
+        app, _, _ = self._create_app_with_profile({"annotation_offset": 5}, True)
+
+        with AuthTestClient(app) as client:
+            resp = client.put(
+                "/config/set",
+                json={
+                    "config_data": {
+                        "cameras": {
+                            "back_yard": {"profiles": {"away": {"detect": {"fps": 7}}}}
+                        }
+                    },
+                    "requires_restart": 0,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+
+        self.assertEqual(
+            app.frame_settings.waiting["back_yard"]["detect"]["fps"],
+            7,
+        )
+        self.assertIn(
+            "cameras.back_yard.profiles.away.detect.fps",
+            [entry["key"] for entry in app.restart_state.snapshot()["pending_changes"]],
+        )
+
+    @patch("frigate.api.app.calculate_camera_recycle_shm_plan")
+    @patch("frigate.api.app.find_config_file")
+    def test_shm_plan_counts_other_cameras_with_their_running_size(
+        self, mock_find_config, mock_shm_plan
+    ):
+        self.minimal_config["cameras"]["front"] = copy.deepcopy(
+            self.minimal_config["cameras"]["back_yard"]
+        )
+        config_path = self._write_config_file()
+        self.addCleanup(os.unlink, config_path)
+        mock_find_config.return_value = config_path
+        planned: list[dict[str, int]] = []
+
+        # the config changes afterwards, so read it during the call
+        def plan(config, *args, **kwargs) -> dict:
+            planned.append({n: c.detect.width for n, c in config.cameras.items()})
+            return {"feasible": True, "shm_frame_count": 20}
+
+        mock_shm_plan.side_effect = plan
+        app, _ = self._create_app_with_publisher()
+
+        def save(client, camera: str, width: int, restart: int) -> None:
+            resp = client.put(
+                "/config/set",
+                json={
+                    "config_data": {"cameras": {camera: {"detect": {"width": width}}}},
+                    "update_topic": f"config/cameras/{camera}/detect",
+                    "requires_restart": restart,
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+
+        with AuthTestClient(app) as client:
+            save(client, "front", 640, 1)
+            save(client, "back_yard", 1920, 0)
+
+        self.assertEqual(len(planned), 1)
+        self.assertEqual(planned[0]["back_yard"], 1920)
+        self.assertEqual(planned[0]["front"], 1280)
 
     @patch("frigate.api.app.find_config_file")
     def test_only_changed_settings_wait_for_a_restart(self, mock_find_config):

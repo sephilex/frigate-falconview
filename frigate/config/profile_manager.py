@@ -17,7 +17,7 @@ from frigate.config.camera.zone import ZoneConfig
 from frigate.config.frame_settings import RunningFrameSettings
 from frigate.const import CONFIG_DIR
 from frigate.util.builtin import deep_merge
-from frigate.util.config import apply_section_update
+from frigate.util.config import apply_section_update, dump_objects
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +92,7 @@ class ProfileManager:
         self.config: FrigateConfig = config
         self.config_updater = config_updater
         self.dispatcher = dispatcher
-        # set once the API has started
+        # set before the cameras start
         self.frame_settings: RunningFrameSettings | None = None
         self._base_configs: dict[str, dict[str, dict]] = {}
         self._base_api_configs: dict[str, dict[str, dict]] = {}
@@ -129,7 +129,11 @@ class ProfileManager:
                         for name, zone in section_value.items()
                     }
                 else:
-                    self._base_configs[cam_name][section] = section_value.model_dump()
+                    self._base_configs[cam_name][section] = (
+                        dump_objects(section_value)
+                        if section == "objects"
+                        else section_value.model_dump()
+                    )
                     self._base_api_configs[cam_name][section] = (
                         section_value.model_dump(
                             mode="json",

@@ -775,6 +775,28 @@ class StreamInfoRetriever:
         return info
 
 
+def dump_filter(filter_config, **dump_args) -> dict[str, Any]:
+    """Dump an object filter with its areas as they were configured.
+
+    The runtime filter holds pixels, which only fit the frame size it was built
+    for. A filter that is built from the dump converts a percentage again.
+    """
+    return {
+        **filter_config.model_dump(**dump_args),
+        **getattr(filter_config, "_relative_areas", {}),
+    }
+
+
+def dump_objects(objects_config) -> dict[str, Any]:
+    """Dump an objects config with the areas of its filters as configured."""
+    dumped = objects_config.model_dump()
+
+    for name, filter_config in objects_config.filters.items():
+        dumped["filters"][name] = dump_filter(filter_config)
+
+    return dumped
+
+
 def apply_section_update(camera_config, section: str, update: dict) -> str | None:
     """Merge an update dict into a camera config section and rebuild runtime variants.
 
@@ -811,7 +833,7 @@ def apply_section_update(camera_config, section: str, update: dict) -> str | Non
 
         elif section == "objects":
             merged = deep_merge(
-                current.model_dump(),
+                dump_objects(current),
                 update,
                 override=True,
             )
@@ -833,7 +855,9 @@ def apply_section_update(camera_config, section: str, update: dict) -> str | Non
                 new_objects.filters[obj_name] = RuntimeFilterConfig(
                     frame_shape=frame_shape,
                     mask=merged_mask,
-                    **filt.model_dump(exclude_unset=True, exclude={"mask", "raw_mask"}),
+                    **dump_filter(
+                        filt, exclude_unset=True, exclude={"mask", "raw_mask"}
+                    ),
                 )
             camera_config.objects = new_objects
 
@@ -862,7 +886,9 @@ def apply_section_update(camera_config, section: str, update: dict) -> str | Non
                 camera_config.objects.filters[obj_name] = RuntimeFilterConfig(
                     frame_shape=new_frame_shape,
                     mask=merged_mask,
-                    **filt.model_dump(exclude_unset=True, exclude={"mask", "raw_mask"}),
+                    **dump_filter(
+                        filt, exclude_unset=True, exclude={"mask", "raw_mask"}
+                    ),
                 )
 
             # Regenerate zone contours and per-zone filter masks at the new
@@ -872,7 +898,7 @@ def apply_section_update(camera_config, section: str, update: dict) -> str | Non
                     for zone_obj_name, zone_filter in zone.filters.items():
                         zone.filters[zone_obj_name] = RuntimeFilterConfig(
                             frame_shape=new_frame_shape,
-                            **zone_filter.model_dump(exclude_unset=True),
+                            **dump_filter(zone_filter, exclude_unset=True),
                         )
                 zone.generate_contour(new_frame_shape)
 

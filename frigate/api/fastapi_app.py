@@ -218,6 +218,7 @@ def create_fastapi_app(
     enforce_default_admin: bool = True,
     config_holder: ConfigHolder | None = None,
     camera_maintainer: CameraMaintainer | None = None,
+    frame_settings: RunningFrameSettings | None = None,
 ):
     logger.info("Starting FastAPI app")
     app = FastAPI(
@@ -310,12 +311,7 @@ def create_fastapi_app(
     app.profile_manager = profile_manager
     app.config_holder = config_holder
     app.camera_maintainer = camera_maintainer
-    # the cameras were started with this config
-    app.frame_settings = RunningFrameSettings(frigate_config)
-
-    if profile_manager is not None:
-        profile_manager.frame_settings = app.frame_settings
-
+    app.frame_settings = frame_settings or RunningFrameSettings(frigate_config)
     app.frigate_database = database
     # cleared by every restart, which builds a new app and tracker
     app.restart_state = RestartStateTracker()

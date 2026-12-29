@@ -358,7 +358,9 @@ def config(request: Request):
     # show what was saved, even if a camera still runs with its earlier settings
     for camera_name, sections in _waiting_frame_settings(request).items():
         for section, saved in sections.items():
-            config["cameras"][camera_name][section].update(saved)
+            config["cameras"][camera_name][section] = deep_merge(
+                config["cameras"][camera_name][section], saved, override=True
+            )
 
     # remove go2rtc stream passwords
     go2rtc: dict[str, Any] = config_obj.go2rtc.model_dump(
@@ -1087,12 +1089,27 @@ def _waiting_frame_settings(request: Request) -> dict[str, dict[str, dict[str, A
 
 def _waits_for_camera_restart(request: Request, key: str) -> bool:
     """Return whether a camera still runs with the earlier value of a key."""
-    return any(
-        key == f"cameras.{camera}.{section}.{field}"
-        for camera, sections in _waiting_frame_settings(request).items()
-        for section, settings in sections.items()
-        for field in settings
-    )
+    parts = key.split(".")
+
+    if len(parts) < 4 or parts[0] != "cameras":
+        return False
+
+    camera, path = parts[1], parts[2:]
+
+    # settings of the active profile wait like those of the camera
+    if path[0] == "profiles":
+        if path[1] != request.app.frigate_config.active_profile:
+            return False
+        path = path[2:]
+
+    waiting: Any = _waiting_frame_settings(request).get(camera, {})
+
+    for part in path:
+        if not isinstance(waiting, dict) or part not in waiting:
+            return False
+        waiting = waiting[part]
+
+    return bool(path)
 
 
 def _allocated_shm_slots(request: Request) -> dict[str, Any]:
@@ -1921,11 +1938,21 @@ def config_set(request: Request, body: AppConfigSetBody):
                     body.update_topic,
                     body.requires_restart,
                 )
+                # other cameras keep their frames, even if a new size waits
+                planned_config = SimpleNamespace(
+                    cameras={
+                        name: camera_config
+                        if name in recycle_targets or name not in old_config.cameras
+                        else old_config.cameras[name]
+                        for name, camera_config in config.cameras.items()
+                    },
+                    birdseye=config.birdseye,
+                )
                 shm_plans: dict[str, dict[str, Any]] = {}
                 infeasible_shm_cameras: set[str] = set()
                 for cam in sorted(recycle_targets):
                     plan = calculate_camera_recycle_shm_plan(
-                        config,
+                        planned_config,
                         cam,
                         old_config=old_config,
                         **_allocated_shm_slots(request),

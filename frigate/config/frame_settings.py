@@ -6,6 +6,7 @@ from collections.abc import Collection
 from typing import Any
 
 from frigate.config import CameraConfig, DetectConfig, FrigateConfig
+from frigate.const import REPLAY_CAMERA_PREFIX
 from frigate.util.config import apply_section_update
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,9 @@ FRAME_SETTINGS: dict[str, tuple[str, ...]] = {
     "detect": ("width", "height", "fps"),
     "motion": ("frame_height",),
 }
+
+# detect settings that have a default which depends on the frame rate
+_FPS_DEFAULTS = ("min_initialized", "max_disappeared", "stationary")
 
 # values by section and field
 SectionValues = dict[str, dict[str, Any]]
@@ -64,7 +68,7 @@ class RunningFrameSettings:
     """
 
     def __init__(self, config: FrigateConfig) -> None:
-        """Remember the settings that all cameras were just started with."""
+        """Remember the settings that all cameras are about to start with."""
         self._lock = threading.Lock()
         self._running = {
             name: _read_frame_settings(camera)
@@ -87,7 +91,12 @@ class RunningFrameSettings:
             waiting: dict[str, SectionValues] = {}
 
             for name, camera in config.cameras.items():
-                if name not in self._running or name in recycled_cameras:
+                if (
+                    name not in self._running
+                    or name in recycled_cameras
+                    # added and removed at any time, and only changed in memory
+                    or name.startswith(REPLAY_CAMERA_PREFIX)
+                ):
                     running[name] = _read_frame_settings(camera)
                     continue
 
@@ -111,8 +120,17 @@ class RunningFrameSettings:
 
             update = dict(running)
 
-            if section == "detect":
-                update |= _defaults_for_running_fps(camera.detect, running["fps"])
+            if section == "detect" and wanted["fps"] != running["fps"]:
+                derived = _defaults_for_running_fps(camera.detect, running["fps"])
+                update |= derived
+                # they come back together with the frame rate
+                saved = camera.detect.model_dump()
+                wanted |= {
+                    field: {key: saved[field][key] for key in value}
+                    if isinstance(value, dict)
+                    else saved[field]
+                    for field, value in derived.items()
+                }
 
             # also rebuilds the masks and zones, which depend on the size
             error = apply_section_update(camera, section, update)
@@ -124,7 +142,7 @@ class RunningFrameSettings:
             held[section] = {
                 field: value
                 for field, value in wanted.items()
-                if value != running[field]
+                if value != update[field]
             }
 
         if held:
@@ -142,6 +160,9 @@ class RunningFrameSettings:
             camera: Config the camera restarts with
             replaced: Detect fields that no longer wait for their saved value
         """
+        if "fps" in replaced:
+            replaced = {*replaced, *_FPS_DEFAULTS}
+
         with self._lock:
             self._running = {**self._running, name: _read_frame_settings(camera)}
             sections = {

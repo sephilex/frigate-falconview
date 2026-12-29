@@ -27,6 +27,7 @@ from frigate.comms.ws import WebSocketClient
 from frigate.comms.zmq_proxy import ZmqProxy
 from frigate.config.camera.updater import CameraConfigUpdatePublisher
 from frigate.config.config import FrigateConfig
+from frigate.config.frame_settings import RunningFrameSettings
 from frigate.config.holder import ConfigHolder
 from frigate.config.profile_manager import ProfileManager
 from frigate.const import (
@@ -321,6 +322,10 @@ class FrigateApp:
         )
         self.dispatcher.profile_manager = self.profile_manager
 
+    def init_frame_settings(self) -> None:
+        self.frame_settings = RunningFrameSettings(self.config)
+        self.profile_manager.frame_settings = self.frame_settings
+
     def start_detectors(self) -> None:
         for name in self.config.cameras.keys():
             try:
@@ -585,6 +590,8 @@ class FrigateApp:
         # snapshots the base config that profile deactivation resets to
         self.profile_manager.restore_persisted_profile_to_config()
         self.dispatcher.reapply_runtime_state_to_config()
+        # from here on an MQTT command can no longer change the frame sizes
+        self.init_frame_settings()
 
         self.init_embeddings_client()
         self.start_video_output_processor()
@@ -626,6 +633,7 @@ class FrigateApp:
                     self.profile_manager,
                     config_holder=self.config_holder,
                     camera_maintainer=self.camera_maintainer,
+                    frame_settings=self.frame_settings,
                 ),
                 host="127.0.0.1",
                 port=5001,
