@@ -35,7 +35,7 @@ from frigate.jobs.debug_replay import (
 from frigate.jobs.export import JobStatePublisher
 from frigate.types import JobStatusTypesEnum
 from frigate.util.camera_cleanup import cleanup_camera_db, cleanup_camera_files
-from frigate.util.config import find_config_file
+from frigate.util.config import dump_filter, find_config_file
 
 logger = logging.getLogger(__name__)
 
@@ -211,7 +211,7 @@ class DebugReplayManager:
             exclude={"min_initialized", "max_disappeared", "enabled_in_config"}
         )
 
-        # Extract objects config, using .dict() on filters to convert
+        # Extract objects config, dumping the filters to convert
         # RuntimeFilterConfig ndarray masks back to string coordinates
         objects_dict = {
             "track": source_config.objects.track,
@@ -228,7 +228,7 @@ class DebugReplayManager:
             if source_config.objects.mask
             else {},
             "filters": {
-                name: filt.dict() if hasattr(filt, "dict") else filt.model_dump()
+                name: dump_filter(filt)
                 for name, filt in source_config.objects.filters.items()
             },
         }
@@ -241,6 +241,11 @@ class DebugReplayManager:
                 exclude={"contour", "color"}, exclude_defaults=True
             )
             zone_dump.setdefault("coordinates", zone_config.coordinates)
+            if zone_config.filters:
+                zone_dump["filters"] = {
+                    name: dump_filter(filt, exclude_defaults=True)
+                    for name, filt in zone_config.filters.items()
+                }
             zones_dict[zone_name] = zone_dump
 
         # Extract LPR and face recognition configs

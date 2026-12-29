@@ -17,7 +17,7 @@ from frigate.config.camera.zone import ZoneConfig
 from frigate.config.frame_settings import RunningFrameSettings
 from frigate.const import CONFIG_DIR
 from frigate.util.builtin import deep_merge
-from frigate.util.config import apply_section_update, dump_objects
+from frigate.util.config import apply_section_update, dump_filter, dump_objects
 
 logger = logging.getLogger(__name__)
 
@@ -350,6 +350,8 @@ class ProfileManager:
         self, profile_name: str, changed: dict[str, set[str]]
     ) -> str | None:
         """Apply profile overrides for all cameras that have the named profile."""
+        from frigate.config.config import RuntimeFilterConfig
+
         for cam_name, cam_config in self.config.cameras.items():
             profile = cam_config.profiles.get(profile_name)
             if profile is None:
@@ -364,7 +366,15 @@ class ProfileManager:
             if profile.zones is not None:
                 base_zones = self._base_zones.get(cam_name, {})
                 merged_zones = copy.deepcopy(base_zones)
-                merged_zones.update(profile.zones)
+                # the zones are changed below and by later frame size updates
+                profile_zones = copy.deepcopy(profile.zones)
+                merged_zones.update(profile_zones)
+                for zone in profile_zones.values():
+                    for object_name, zone_filter in zone.filters.items():
+                        zone.filters[object_name] = RuntimeFilterConfig(
+                            frame_shape=cam_config.frame_shape,
+                            **dump_filter(zone_filter, exclude_unset=True),
+                        )
                 # Profile zone objects are parsed without colors or contours
                 # (those are set during CameraConfig init / post-validation).
                 # Inherit the base zone's color when available, and ensure

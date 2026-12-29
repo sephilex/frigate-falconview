@@ -1,6 +1,7 @@
 """Tests for keeping the running frame settings in a changed config."""
 
 import copy
+import pickle
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -8,6 +9,7 @@ from frigate.config import FrigateConfig
 from frigate.config.frame_settings import RunningFrameSettings
 from frigate.config.profile_manager import ProfileManager
 from frigate.const import REPLAY_CAMERA_PREFIX
+from frigate.debug_replay import DebugReplayManager
 from frigate.util.config import apply_section_update
 
 RUNNING_AREA = int(1280 * 720 * 0.01)
@@ -92,6 +94,54 @@ class TestRunningFrameSettings(unittest.TestCase):
         self.assertEqual(self._areas(config), (RUNNING_AREA, RUNNING_AREA, 500))
         self.assertEqual(running.waiting, {"front": {"detect": self.LARGE}})
 
+    def test_pixel_areas_replace_percentages(self) -> None:
+        config = _config()
+        camera = config.cameras["front"]
+        update = {"filters": {"person": {"min_area": 700}}}
+
+        self.assertIsNone(apply_section_update(camera, "objects", update))
+        self.assertIsNone(apply_section_update(camera, "detect", self.LARGE))
+
+        self.assertEqual(self._areas(config)[0], 700)
+
+    def test_percentage_areas_reach_other_processes(self) -> None:
+        config = _config()
+        camera = pickle.loads(pickle.dumps(copy.deepcopy(config.cameras["front"])))
+        config.cameras["front"] = camera
+
+        self.assertIsNone(apply_section_update(camera, "detect", self.LARGE))
+
+        self.assertEqual(self._areas(config), (36864, 36864, 500))
+
+    def test_zones_of_a_profile_use_percentage_areas(self) -> None:
+        zone = {
+            "coordinates": "0,0,0.5,0,0.5,0.5,0,0.5",
+            "filters": {"person": {"min_area": 0.02}},
+        }
+        config = _config(profiles={"away": {"zones": {"yard": zone}}})
+
+        with patch.object(ProfileManager, "_persist_active_profile"):
+            manager = ProfileManager(config, MagicMock())
+            self.assertIsNone(manager.activate_profile("away"))
+            camera = config.cameras["front"]
+            self.assertEqual(self._areas(config)[1], 2 * RUNNING_AREA)
+            self.assertIsNone(apply_section_update(camera, "detect", self.LARGE))
+            self.assertEqual(self._areas(config)[1], 73728)
+
+        # the profile itself keeps what was configured
+        profile_zone = camera.profiles["away"].zones["yard"]
+        self.assertEqual(profile_zone.filters["person"].min_area, 0.02)
+
+    def test_replay_cameras_keep_percentage_areas(self) -> None:
+        config = _config()
+        replay = DebugReplayManager._build_camera_config_dict(
+            MagicMock(), config.cameras["front"], "_replay_front", "/tmp/clip.mp4"
+        )
+
+        self.assertEqual(replay["objects"]["filters"]["person"]["min_area"], 0.01)
+        zone = replay["zones"]["yard"]
+        self.assertEqual(zone["filters"]["person"]["min_area"], 0.01)
+
     def test_masks_match_the_running_size(self) -> None:
         config = _config(self.LARGE)
         RunningFrameSettings(_config()).hold(config)
@@ -111,6 +161,14 @@ class TestRunningFrameSettings(unittest.TestCase):
         waiting = running.waiting["front"]["detect"]
         self.assertEqual(waiting["max_disappeared"], 50)
         self.assertEqual(waiting["stationary"], {"threshold": 100, "interval": 100})
+
+        # only the setting that was replaced stops waiting
+        running.camera_recycled(
+            "front", config.cameras["front"], {"stationary": {"threshold": 70}}
+        )
+        self.assertEqual(
+            running.waiting["front"]["detect"]["stationary"], {"interval": 100}
+        )
 
         # the camera restarts with another frame rate, so nothing waits anymore
         running.camera_recycled("front", config.cameras["front"], {"fps": 8})

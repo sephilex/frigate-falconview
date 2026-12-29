@@ -4,6 +4,7 @@ import copy
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import ruamel.yaml
@@ -557,7 +558,7 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                 )
 
                 with AuthTestClient(app) as client:
-                    body = self._save_back_yard_detect(client, {"min_initialized": 3})
+                    body = self._save_back_yard_detect(client, {"min_initialized": 4})
 
                 self.assertNotIn("requires_restart", body)
                 mock_shm_plan.assert_not_called()
@@ -630,6 +631,7 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                 },
             )
             self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.json()["requires_restart"])
 
         self.assertEqual(
             app.frame_settings.waiting["back_yard"]["detect"]["fps"],
@@ -679,6 +681,53 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
         self.assertEqual(len(planned), 1)
         self.assertEqual(planned[0]["back_yard"], 1920)
         self.assertEqual(planned[0]["front"], 1280)
+
+    @patch("frigate.api.app.find_config_file")
+    def test_cameras_resized_together_share_the_free_memory(self, mock_find_config):
+        self.minimal_config["cameras"]["front"] = copy.deepcopy(
+            self.minimal_config["cameras"]["back_yard"]
+        )
+        config_path = self._write_config_file()
+        self.addCleanup(os.unlink, config_path)
+        mock_find_config.return_value = config_path
+        app, mock_publisher = self._create_app_with_publisher()
+        app.camera_maintainer = SimpleNamespace(
+            camera_shm_counts={"back_yard": 10, "front": 10}, shm_count=10
+        )
+        size = {"width": 1920, "height": 1080}
+
+        # enough for either of the cameras, but not for both
+        usage = SimpleNamespace(total=400 << 20, used=340 << 20, free=60 << 20)
+
+        with (
+            AuthTestClient(app) as client,
+            patch("frigate.api.app.shutil.disk_usage", return_value=usage),
+        ):
+            resp = client.put(
+                "/config/set",
+                json={
+                    "config_data": {
+                        "cameras": {
+                            "back_yard": {"detect": size},
+                            "front": {"detect": size},
+                        }
+                    },
+                    "requires_restart": 0,
+                },
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.json()["requires_restart"])
+        cameras = app.frigate_config.cameras
+        self.assertEqual(cameras["back_yard"].detect.width, 1920)
+        self.assertEqual(cameras["front"].detect.width, 1280)
+        self.assertEqual(app.frame_settings.waiting, {"front": {"detect": size}})
+        refreshed = [
+            call.args[0].topic
+            for call in mock_publisher.publish_update.call_args_list
+            if call.args[0].topic.endswith("/refresh")
+        ]
+        self.assertEqual(refreshed, ["config/cameras/back_yard/refresh"])
 
     @patch("frigate.api.app.find_config_file")
     def test_only_changed_settings_wait_for_a_restart(self, mock_find_config):

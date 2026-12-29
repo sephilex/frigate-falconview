@@ -2,7 +2,7 @@
 
 import logging
 import threading
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
 from frigate.config import CameraConfig, DetectConfig, FrigateConfig
@@ -56,6 +56,25 @@ def _defaults_for_running_fps(detect: DetectConfig, fps: int) -> dict[str, Any]:
         defaults["stationary"] = stationary
 
     return defaults
+
+
+def _without(values: dict[str, Any], replaced: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the values that are not replaced, also inside of nested settings."""
+    remaining: dict[str, Any] = {}
+
+    for field, value in values.items():
+        if field in replaced:
+            if not isinstance(value, dict) or not isinstance(replaced[field], Mapping):
+                continue
+
+            value = _without(value, replaced[field])
+
+            if not value:
+                continue
+
+        remaining[field] = value
+
+    return remaining
 
 
 class RunningFrameSettings:
@@ -151,17 +170,17 @@ class RunningFrameSettings:
         return held
 
     def camera_recycled(
-        self, name: str, camera: CameraConfig, replaced: Collection[str]
+        self, name: str, camera: CameraConfig, replaced: Mapping[str, Any]
     ) -> None:
         """Take over the detect settings of a camera changed only in memory.
 
         Args:
             name: Name of the camera
             camera: Config the camera restarts with
-            replaced: Detect fields that no longer wait for their saved value
+            replaced: Detect update, its fields no longer wait for their saved value
         """
         if "fps" in replaced:
-            replaced = {*replaced, *_FPS_DEFAULTS}
+            replaced = {**replaced, **dict.fromkeys(_FPS_DEFAULTS)}
 
         with self._lock:
             self._running = {**self._running, name: _read_frame_settings(camera)}
@@ -169,11 +188,9 @@ class RunningFrameSettings:
                 section: remaining
                 for section, values in self.waiting.get(name, {}).items()
                 if (
-                    remaining := {
-                        field: value
-                        for field, value in values.items()
-                        if section != "detect" or field not in replaced
-                    }
+                    remaining := _without(
+                        values, replaced if section == "detect" else {}
+                    )
                 )
             }
             waiting = {k: v for k, v in self.waiting.items() if k != name}

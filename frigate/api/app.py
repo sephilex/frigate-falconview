@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import platform
+import shutil
 import traceback
 import urllib
 from datetime import datetime, timedelta
@@ -45,7 +46,12 @@ from frigate.api.defs.request.app_body import (
     MediaSyncBody,
 )
 from frigate.api.defs.tags import Tags
-from frigate.config import FrigateConfig, GenAIConfig, GenAIProviderEnum
+from frigate.config import (
+    CameraConfig,
+    FrigateConfig,
+    GenAIConfig,
+    GenAIProviderEnum,
+)
 from frigate.config.camera.updater import (
     CameraConfigUpdateEnum,
     CameraConfigUpdateTopic,
@@ -1129,6 +1135,83 @@ def _allocated_shm_slots(request: Request) -> dict[str, Any]:
     }
 
 
+def _plan_camera_recycles(
+    request: Request,
+    old_config: FrigateConfig,
+    config: FrigateConfig,
+    recycled_cameras: list[str],
+) -> dict[str, dict[str, Any]]:
+    """Plan the shared memory of cameras that are recycled one after another.
+
+    Follows what the camera maintainer does later. If it refused a camera that
+    was allowed here, the other processes would already read the new size.
+
+    Args:
+        request: Request of the config change
+        old_config: Config the cameras run with
+        config: Config with the wanted settings
+        recycled_cameras: Cameras to recycle, in the order they are published
+
+    Returns:
+        The plan of every recycled camera
+    """
+    slots = _allocated_shm_slots(request)
+    default_slots = slots.get("default_slot_count")
+    counts: dict[str, int] = dict(slots.get("current_camera_counts", {}))
+    # all others keep their frames, even if a new size waits or the camera is
+    # no longer in the config
+    cameras = {
+        **config.cameras,
+        **old_config.cameras,
+        **{name: config.cameras[name] for name in recycled_cameras},
+    }
+    plans: dict[str, dict[str, Any]] = {}
+    added_bytes = 0
+
+    def disk_usage(path: str) -> SimpleNamespace:
+        usage = shutil.disk_usage(path)
+        return SimpleNamespace(
+            total=usage.total,
+            used=usage.used + added_bytes,
+            free=max(0, usage.free - added_bytes),
+        )
+
+    def frame_bytes(camera: CameraConfig) -> int:
+        return int(camera.detect.width * camera.detect.height * 1.5)
+
+    for name in recycled_cameras:
+        plan = dict(
+            calculate_camera_recycle_shm_plan(
+                SimpleNamespace(cameras=cameras, birdseye=config.birdseye),
+                name,
+                old_config=old_config,
+                current_camera_counts=counts,
+                default_slot_count=default_slots,
+                disk_usage_fn=disk_usage,
+            )
+        )
+        plans[name] = plan
+        old_camera = old_config.cameras.get(name)
+
+        if not plan.get("feasible"):
+            # it keeps its frames, so the next cameras can use the space
+            if old_camera is not None:
+                cameras[name] = old_camera
+            continue
+
+        new_slots = int(plan.get("shm_frame_count", 0))
+        added = new_slots * frame_bytes(config.cameras[name])
+
+        if old_camera is not None:
+            old_slots = counts.get(name, default_slots or 0)
+            added -= old_slots * frame_bytes(old_camera)
+
+        added_bytes += max(0, added)
+        counts[name] = new_slots
+
+    return plans
+
+
 def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONResponse:
     """Apply config changes in-memory only, without writing to YAML.
 
@@ -1938,28 +2021,12 @@ def config_set(request: Request, body: AppConfigSetBody):
                     body.update_topic,
                     body.requires_restart,
                 )
-                # other cameras keep their frames, even if a new size waits
-                planned_config = SimpleNamespace(
-                    cameras={
-                        name: camera_config
-                        if name in recycle_targets or name not in old_config.cameras
-                        else old_config.cameras[name]
-                        for name, camera_config in config.cameras.items()
-                    },
-                    birdseye=config.birdseye,
+                shm_plans = _plan_camera_recycles(
+                    request, old_config, config, sorted(recycle_targets)
                 )
-                shm_plans: dict[str, dict[str, Any]] = {}
-                infeasible_shm_cameras: set[str] = set()
-                for cam in sorted(recycle_targets):
-                    plan = calculate_camera_recycle_shm_plan(
-                        planned_config,
-                        cam,
-                        old_config=old_config,
-                        **_allocated_shm_slots(request),
-                    )
-                    shm_plans[cam] = dict(plan)
-                    if not plan.get("feasible"):
-                        infeasible_shm_cameras.add(cam)
+                infeasible_shm_cameras = {
+                    cam for cam, plan in shm_plans.items() if not plan.get("feasible")
+                }
 
                 swap_runtime_config(
                     request.app,
@@ -2097,6 +2164,9 @@ def config_set(request: Request, body: AppConfigSetBody):
                         or (needs_restart and key.split(".")[0] not in _TIER3_SECTIONS)
                     )
                 ]
+                if body.requires_restart == 0 and unapplied_keys:
+                    restart_required_response = True
+
                 if unapplied_keys and restart_state is not None:
                     restart_state.record_pending(
                         unapplied_keys,
