@@ -36,6 +36,7 @@ from frigate.const import (
 )
 from frigate.models import User
 from frigate.output.ws_auth import ws_has_camera_access
+from frigate.stats.filter import filter_stats_for_cameras
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +191,7 @@ _WS_RESHAPE_JOB_STATE_TOPICS = frozenset(
 
 # Topics whose payload mixes global aggregates with a ``cameras`` sub-dict
 # keyed by camera name. Aggregates and detector data stay; per-camera entries
-# are filtered.
+# are filtered, and only admins get the process command lines.
 _WS_RESHAPE_STATS_TOPICS = frozenset(
     {
         "stats",
@@ -429,20 +430,15 @@ def _materialize_for_ws(
         return _wrap_envelope(topic, filtered_jobs)
 
     if kind == "reshape_stats":
-        if _ws_is_unrestricted(ws, config):
+        # roles without a camera limit still must not see command lines
+        if "admin" in _ws_valid_roles(ws, config):
             return full_message
         if not isinstance(parsed_payload, dict):
             return None
-        allowed = _ws_allowed_cameras(ws, config)
-        cameras_block = parsed_payload.get("cameras")
-        if isinstance(cameras_block, dict):
-            filtered_cameras = {
-                name: data for name, data in cameras_block.items() if name in allowed
-            }
-            reshaped = dict(parsed_payload)
-            reshaped["cameras"] = filtered_cameras
-            return _wrap_envelope(topic, reshaped)
-        return full_message
+        return _wrap_envelope(
+            topic,
+            filter_stats_for_cameras(parsed_payload, _ws_allowed_cameras(ws, config)),
+        )
 
     return None
 
@@ -472,12 +468,10 @@ class WebSocketClient(Communicator):
 
     def start(self) -> None:
         """Start the websocket client."""
+        client = self
 
         class _WebSocketHandler(WebSocket):
             receiver = self._dispatcher
-            role_separator = self.config.proxy.separator or ","
-            roles_config = self.config.auth.roles
-            camera_names = set(self.config.cameras.keys())
 
             def received_message(self, message: WebSocket.received_message) -> None:  # type: ignore[name-defined]
                 try:
@@ -498,12 +492,15 @@ class WebSocketClient(Communicator):
                 role_header = (
                     self.environ.get("HTTP_REMOTE_ROLE") if self.environ else None
                 )
+                # roles and cameras can change while Frigate runs, so the
+                # config has to be read for every message
+                config = client.config
                 if self.environ is not None and not _check_ws_authorization(
                     topic,
                     role_header,
-                    self.role_separator,
-                    self.roles_config,
-                    self.camera_names,
+                    config.proxy.separator or ",",
+                    config.auth.roles,
+                    set(config.cameras.keys()),
                 ):
                     logger.warning(
                         "Blocked unauthorized WebSocket message: topic=%s, role=%s",

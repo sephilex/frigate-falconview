@@ -11,6 +11,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     TypeAdapter,
     ValidationInfo,
     field_validator,
@@ -175,6 +176,8 @@ class RuntimeFilterConfig(FilterConfig):
     """Runtime version of FilterConfig with rasterized masks."""
 
     rasterized_mask: np.ndarray | None = Field(default=None, exclude=True)
+    # areas given as a percentage, to convert them again for another frame size
+    _relative_areas: dict[str, float] = PrivateAttr(default_factory=dict)
 
     def __init__(self, **config):
         frame_shape = config.get("frame_shape", (1, 1))
@@ -214,6 +217,12 @@ class RuntimeFilterConfig(FilterConfig):
             config["mask"] = processed_mask
             config["raw_mask"] = processed_mask
 
+        relative_areas = {
+            field: config[field]
+            for field in ("min_area", "max_area")
+            if isinstance(config.get(field), float)
+        }
+
         # Convert min_area and max_area to pixels if they're percentages
         if "min_area" in config:
             config["min_area"] = convert_area_to_pixels(config["min_area"], frame_shape)
@@ -222,6 +231,7 @@ class RuntimeFilterConfig(FilterConfig):
             config["max_area"] = convert_area_to_pixels(config["max_area"], frame_shape)
 
         super().__init__(**config)
+        self._relative_areas = relative_areas
 
         # Rasterize only enabled masks
         enabled_coords = []

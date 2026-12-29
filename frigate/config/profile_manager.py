@@ -14,9 +14,10 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateTopic,
 )
 from frigate.config.camera.zone import ZoneConfig
+from frigate.config.frame_settings import RunningFrameSettings
 from frigate.const import CONFIG_DIR
 from frigate.util.builtin import deep_merge
-from frigate.util.config import apply_section_update
+from frigate.util.config import apply_section_update, dump_filter, dump_objects
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +92,8 @@ class ProfileManager:
         self.config: FrigateConfig = config
         self.config_updater = config_updater
         self.dispatcher = dispatcher
+        # set before the cameras start
+        self.frame_settings: RunningFrameSettings | None = None
         self._base_configs: dict[str, dict[str, dict]] = {}
         self._base_api_configs: dict[str, dict[str, dict]] = {}
         self._base_enabled: dict[str, bool] = {}
@@ -126,7 +129,11 @@ class ProfileManager:
                         for name, zone in section_value.items()
                     }
                 else:
-                    self._base_configs[cam_name][section] = section_value.model_dump()
+                    self._base_configs[cam_name][section] = (
+                        dump_objects(section_value)
+                        if section == "objects"
+                        else section_value.model_dump()
+                    )
                     self._base_api_configs[cam_name][section] = (
                         section_value.model_dump(
                             mode="json",
@@ -185,15 +192,18 @@ class ProfileManager:
         applying the profile failed partway through.
         """
         changed: dict[str, set[str]] = {}
+        err: str | None = None
 
         self._reset_to_base(changed)
 
         if profile_name is not None:
             err = self._apply_profile_overrides(profile_name, changed)
-            if err:
-                return changed, err
 
-        return changed, None
+        if self.frame_settings is not None:
+            # a profile does not restart the cameras
+            self.frame_settings.hold(self.config)
+
+        return changed, err
 
     def apply_profile_to_config(self, profile_name: str | None) -> str | None:
         """Apply a profile to the in-memory config, without publishing it.
@@ -340,6 +350,8 @@ class ProfileManager:
         self, profile_name: str, changed: dict[str, set[str]]
     ) -> str | None:
         """Apply profile overrides for all cameras that have the named profile."""
+        from frigate.config.config import RuntimeFilterConfig
+
         for cam_name, cam_config in self.config.cameras.items():
             profile = cam_config.profiles.get(profile_name)
             if profile is None:
@@ -354,7 +366,15 @@ class ProfileManager:
             if profile.zones is not None:
                 base_zones = self._base_zones.get(cam_name, {})
                 merged_zones = copy.deepcopy(base_zones)
-                merged_zones.update(profile.zones)
+                # the zones are changed below and by later frame size updates
+                profile_zones = copy.deepcopy(profile.zones)
+                merged_zones.update(profile_zones)
+                for zone in profile_zones.values():
+                    for object_name, zone_filter in zone.filters.items():
+                        zone.filters[object_name] = RuntimeFilterConfig(
+                            frame_shape=cam_config.frame_shape,
+                            **dump_filter(zone_filter, exclude_unset=True),
+                        )
                 # Profile zone objects are parsed without colors or contours
                 # (those are set during CameraConfig init / post-validation).
                 # Inherit the base zone's color when available, and ensure

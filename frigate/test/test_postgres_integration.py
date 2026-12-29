@@ -1262,6 +1262,18 @@ class TestPostgresReviewFixes(PostgresTestCase):
         self.addCleanup(migrate.close_all)
         self.assertEqual(timeout(migrate), "0")
 
+    def test_a_failed_maintenance_pass_keeps_finished_queries(self):
+        Event.create(**_event("1.0-a"))
+
+        with self.assertRaises(ValueError), self.db.maintenance_timeout():
+            Event.delete().execute()
+            raise ValueError
+
+        self.assertEqual(Event.select().count(), 0)
+        self.assertEqual(
+            self.db.execute_sql("SHOW statement_timeout").fetchone()[0], "30s"
+        )
+
     def test_statement_timeout_raises_peewee_operational_error(self):
         with self.assertRaises(OperationalError) as ctx:
             with self.db.maintenance_timeout(timeout_ms=50):

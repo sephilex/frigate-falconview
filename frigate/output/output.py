@@ -20,6 +20,7 @@ from frigate.comms.detections_updater import DetectionSubscriber, DetectionTypeE
 from frigate.comms.logger_updater import LoggerConfigSubscriber
 from frigate.comms.ws import WebSocket
 from frigate.config import FrigateConfig
+from frigate.config.auth import AuthConfig
 from frigate.config.camera.updater import (
     CameraConfigUpdateEnum,
     CameraConfigUpdateSubscriber,
@@ -199,6 +200,19 @@ class OutputProcess(FrigateProcess):
 
         failed_frame_requests[camera] = 0
 
+    def check_auth_update(self, subscriber: ConfigSubscriber) -> None:
+        """Apply changed roles, which limit who may watch a live stream."""
+        # changes to users arrive on the same topic without a config
+        while True:
+            topic, auth_config = subscriber.check_for_update()
+
+            if topic is None:
+                return
+
+            if isinstance(auth_config, AuthConfig):
+                self.config.auth = auth_config
+                logger.debug("Applied dynamic auth config update")
+
     def run(self) -> None:
         self.pre_run_setup(self.config.logger)
 
@@ -231,6 +245,7 @@ class OutputProcess(FrigateProcess):
             ],
         )
         birdseye_config_subscriber = ConfigSubscriber("config/birdseye", exact=True)
+        auth_config_subscriber = ConfigSubscriber("config/auth", exact=True)
         logger_subscriber = LoggerConfigSubscriber()
 
         jsmpeg_cameras: dict[str, JsmpegCamera] = {}
@@ -274,6 +289,8 @@ class OutputProcess(FrigateProcess):
                 # already resolved against yaml by the config parse
                 self.config.birdseye = birdseye_config
                 logger.debug("Applied dynamic birdseye config update")
+
+            self.check_auth_update(auth_config_subscriber)
 
             # check if there is an updated config
             updates = config_subscriber.check_for_updates()
@@ -453,6 +470,7 @@ class OutputProcess(FrigateProcess):
 
         config_subscriber.stop()
         birdseye_config_subscriber.stop()
+        auth_config_subscriber.stop()
         logger_subscriber.stop()
         websocket_server.manager.close_all()
         websocket_server.manager.stop()

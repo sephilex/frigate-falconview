@@ -408,6 +408,16 @@ class TestStartupAppliesConfigLayersBeforeWorkersStart(unittest.TestCase):
             for worker in self.CONFIG_CARRYING_WORKERS:
                 self.assertLess(order.index(layer), order.index(worker))
 
+    def test_frame_sizes_are_known_before_any_worker_starts(self) -> None:
+        # a profile switched over MQTT must not resize the frames of a camera
+        order = self._start_call_order()
+        known = order.index("init_frame_settings")
+
+        for layer in self.CONFIG_LAYERS:
+            self.assertLess(order.index(layer), known)
+        for worker in self.CONFIG_CARRYING_WORKERS:
+            self.assertLess(known, order.index(worker))
+
     def test_applied_after_the_dispatcher_exists(self) -> None:
         order = self._start_call_order()
 

@@ -11,6 +11,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+from filelock import FileLock, Timeout
 from norfair.camera_motion import (
     HomographyTransformationGetter,
     MotionEstimator,
@@ -419,14 +420,27 @@ class PtzAutoTracker:
             f"{camera}: Writing new config with autotracker motion coefficients: {self.config.cameras[camera].onvif.autotracking.movement_weights}"
         )
 
-        update_yaml_file_bulk(
-            config_file,
-            {
-                f"cameras.{camera}.onvif.autotracking.movement_weights": self.config.cameras[
-                    camera
-                ].onvif.autotracking.movement_weights
-            },
-        )
+        try:
+            with FileLock(f"{config_file}.lock", timeout=5):
+                with open(config_file) as f:
+                    old_raw_config = f.read()
+
+                update_yaml_file_bulk(
+                    config_file,
+                    {
+                        f"cameras.{camera}.onvif.autotracking.movement_weights": self.config.cameras[
+                            camera
+                        ].onvif.autotracking.movement_weights
+                    },
+                )
+
+                # not set until the API has started
+                restart_state = getattr(self.dispatcher, "restart_state", None)
+
+                if restart_state is not None:
+                    restart_state.update_known_config_fingerprint(old_raw_config)
+        except (OSError, Timeout):
+            logger.exception(f"{camera}: Unable to save the motion coefficients")
 
     async def _calibrate_camera(self, camera):
         # move the camera from the preset in steps and measure the time it takes to move that amount
@@ -603,7 +617,7 @@ class PtzAutoTracker:
         logger.info(f"Calibration for {camera} complete")
 
         # calculate and save new intercept and coefficients
-        self._calculate_move_coefficients(camera, True)
+        await self._update_move_coefficients(camera, True)
 
     def _calculate_move_coefficients(self, camera, calibration=False):
         # calculate new coefficients when we have 50 more new values. Save up to 500
@@ -668,7 +682,14 @@ class PtzAutoTracker:
                 f"{camera}: New regression parameters - intercept: {self.intercept[camera]}, coefficients: {self.move_coefficients[camera]}"
             )
 
-            self._write_config(camera)
+            return True
+
+        return False
+
+    async def _update_move_coefficients(self, camera, calibration=False):
+        if self._calculate_move_coefficients(camera, calibration):
+            # waits for other config writes, and all cameras share this loop
+            await asyncio.to_thread(self._write_config, camera)
 
     def _predict_movement_time(self, camera, pan, tilt):
         combined_movement = abs(pan) + abs(tilt)
@@ -870,7 +891,7 @@ class PtzAutoTracker:
                         )
 
                     # calculate new coefficients if we have enough data
-                    self._calculate_move_coefficients(camera)
+                    await self._update_move_coefficients(camera)
 
         # Clean up the queue on exit
         while not move_queue.empty():

@@ -44,7 +44,9 @@ from frigate.models import Event, Previews, Recordings, ReviewSegment
 from frigate.notifications.client import FalconNotifyClient
 from frigate.ptz.onvif import OnvifCommandEnum, OnvifController
 from frigate.types import ModelStatusTypesEnum, TrackedObjectUpdateTypesEnum
+from frigate.util.config import dump_filter
 from frigate.util.object import get_camera_regions_grid
+from frigate.util.restart_state import RestartStateTracker
 from frigate.util.services import restart_frigate
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,8 @@ class Dispatcher:
         self.embeddings_reindex: dict[str, Any] = {}
         self.birdseye_layout: dict[str, Any] = {}
         self.audio_transcription_state: str = "idle"
+        # set once the API has started
+        self.restart_state: RestartStateTracker | None = None
         self._runtime_state = RuntimeStatePersistence()
         self._camera_settings_handlers: dict[str, Callable] = {
             "audio": self._on_audio_command,
@@ -1211,8 +1215,8 @@ class Dispatcher:
             object_settings.filters[object_name] = RuntimeFilterConfig(
                 frame_shape=self.config.cameras[camera_name].frame_shape,
                 mask=merged_mask,
-                **filter_config.model_dump(
-                    exclude_unset=True, exclude={"mask", "raw_mask"}
+                **dump_filter(
+                    filter_config, exclude_unset=True, exclude={"mask", "raw_mask"}
                 ),
             )
 

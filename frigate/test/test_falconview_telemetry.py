@@ -362,13 +362,46 @@ class TestConfigEndpointsRecordRestartState(FalconViewHttpTestCase):
             resp = self._put(
                 client,
                 {
-                    "config_data": {"cameras": {"front_door": {"detect": {"fps": 6}}}},
+                    "config_data": {
+                        "cameras": {"front_door": {"detect": {"annotation_offset": 6}}}
+                    },
                     "update_topic": "config/cameras/front_door/detect",
                 },
             )
 
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(app.restart_state.snapshot()["pending_changes"], [])
+
+    def test_update_topic_records_what_did_not_apply(self) -> None:
+        app = self.make_app()
+
+        with AuthTestClient(app) as client:
+            for config_data, options in (
+                # the camera is not recycled, so it keeps its frame rate
+                ({"cameras": {"front_door": {"detect": {"fps": 6}}}}, {}),
+                # the settings page sends a topic with every change
+                (
+                    {"cameras": {"front_door": {"best_image_timeout": 30}}},
+                    {"requires_restart": 1},
+                ),
+            ):
+                resp = self._put(
+                    client,
+                    {
+                        "config_data": config_data,
+                        "update_topic": "config/cameras/front_door/detect",
+                        **options,
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+
+        self.assertEqual(
+            [e["key"] for e in app.restart_state.snapshot()["pending_changes"]],
+            [
+                "cameras.front_door.detect.fps",
+                "cameras.front_door.best_image_timeout",
+            ],
+        )
 
     def test_database_update_with_topic_records_restart_fields(self) -> None:
         app = self.make_app()

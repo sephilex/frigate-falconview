@@ -1,5 +1,7 @@
 """Shared helpers for applying a freshly parsed config to the running app."""
 
+from collections.abc import Collection
+
 from fastapi import FastAPI
 
 from frigate.config import FrigateConfig
@@ -29,7 +31,18 @@ def publish_camera_section_updates(
         )
 
 
-def swap_runtime_config(app: FastAPI, config: FrigateConfig) -> None:
+def apply_active_profile(app: FastAPI, config: FrigateConfig) -> None:
+    """Apply the active profile to a newly parsed config, if there is one."""
+    if app.profile_manager is not None:
+        app.profile_manager.update_config(config)
+
+
+def swap_runtime_config(
+    app: FastAPI,
+    config: FrigateConfig,
+    recycled_cameras: Collection[str] = (),
+    profile_applied: bool = False,
+) -> None:
     """Point every long-lived collaborator at a newly parsed config object.
 
     Both /api/config/set and camera deletion re-parse yaml into a fresh
@@ -38,16 +51,28 @@ def swap_runtime_config(app: FastAPI, config: FrigateConfig) -> None:
     state while the dispatcher acts on another). Runtime toggle overrides are
     re-layered last: the swap rebuilt every camera from yaml, so without this a
     camera the user turned off would silently come back on.
+
+    Args:
+        app: App whose collaborators get the config
+        config: Newly parsed config
+        recycled_cameras: Cameras that restart with changed frame settings, all
+            others keep the settings they run with
+        profile_applied: Whether apply_active_profile was called for this config
     """
+    if not profile_applied:
+        apply_active_profile(app, config)
+
+    frame_settings = getattr(app, "frame_settings", None)
+
+    if frame_settings is not None:
+        frame_settings.hold(config, recycled_cameras)
+
     app.frigate_config = config
 
     if app.config_holder is not None:
         app.config_holder.set(config)
 
     app.genai_manager.update_config(config)
-
-    if app.profile_manager is not None:
-        app.profile_manager.update_config(config)
 
     if app.stats_emitter is not None:
         app.stats_emitter.config = config

@@ -555,6 +555,38 @@ class TestCameraMaintainerRecycle(unittest.TestCase):
         self.assertNotIn("front", maintainer.camera_processes)
         self.assertNotIn("front", maintainer.capture_processes)
 
+    def test_camera_stopped_by_a_refresh_starts_again_once_enabled(self) -> None:
+        camera = _make_camera_config("front", 1280, 720)
+        maintainer, manager, _ = self._build_maintainer({"front": camera})
+        maintainer.camera_metrics["front"] = CameraMetrics(manager)  # type: ignore[arg-type]
+        maintainer.ptz_metrics["front"] = MagicMock()
+        plan = {"feasible": True, "shm_frame_count": 14, "reason": None}
+
+        with (
+            patch(
+                "frigate.camera.maintainer.calculate_camera_recycle_shm_plan",
+                return_value=plan,
+            ) as shm_plan,
+            patch("frigate.camera.maintainer.get_camera_regions_grid"),
+            patch("frigate.camera.maintainer.CameraTracker") as tracker_cls,
+            patch("frigate.camera.maintainer.CameraCapture") as capture_cls,
+        ):
+            tracker_cls.return_value.pid = 202
+            capture_cls.return_value.pid = 203
+
+            # the camera was never started, other processes do not know it
+            maintainer._CameraMaintainer__recycle_camera("front")  # type: ignore[attr-defined]
+            capture_cls.assert_not_called()
+
+            # a refresh stopped it before
+            maintainer.camera_stop_events["front"] = MagicMock()
+            maintainer._CameraMaintainer__recycle_camera("front")  # type: ignore[attr-defined]
+
+        tracker_cls.return_value.start.assert_called_once_with()
+        capture_cls.return_value.start.assert_called_once_with()
+        # nothing is allocated that the restart would free
+        self.assertNotIn("front", shm_plan.call_args.kwargs["old_config"].cameras)
+
     def test_reset_camera_metrics_persists_frame_queue_on_real_dict_proxy(
         self,
     ) -> None:

@@ -18,9 +18,10 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from multiprocessing.synchronize import Event as MpEvent
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
+import requests
 from py_vapid import Vapid01
 from pywebpush import WebPusher
 from titlecase import titlecase
@@ -160,6 +161,25 @@ class PushNotification:
     tracker: _DeliveryTracker | None = None
 
 
+class _NoRedirectRequests:
+    """Posts pushes like requests does, but never follows a redirect.
+
+    Any user can register a push endpoint. Following its redirects would let it
+    aim requests at services only this host can reach, such as the internal
+    port, where every request counts as admin.
+    """
+
+    @staticmethod
+    def post(url: str, **kwargs: Any) -> requests.Response:
+        """Send one post request, returning a redirect as the response."""
+        return requests.post(url, **{**kwargs, "allow_redirects": False})
+
+
+# WebPusher only calls post() on its session. A real session would be shared
+# between the delivery workers, which requests does not support
+_PUSH_REQUESTS = cast(requests.Session, _NoRedirectRequests())
+
+
 def _build_web_pushers(user: str, subs: list[dict[str, Any]]) -> list[WebPusher]:
     """Build pushers for a user's stored subscriptions, skipping unusable ones."""
     pushers: list[WebPusher] = []
@@ -167,7 +187,7 @@ def _build_web_pushers(user: str, subs: list[dict[str, Any]]) -> list[WebPusher]
     for sub in subs:
         # WebPusher decodes the stored keys and raises on malformed ones
         try:
-            pushers.append(WebPusher(sub))
+            pushers.append(WebPusher(sub, requests_session=_PUSH_REQUESTS))
         except Exception:
             logger.warning("Skipping invalid notification subscription for %s", user)
 

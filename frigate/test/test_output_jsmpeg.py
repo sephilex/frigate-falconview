@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from frigate.config.auth import AuthConfig
 from frigate.output import camera as camera_module
 from frigate.output import output as output_module
 from frigate.output.camera import (
@@ -19,6 +20,7 @@ from frigate.output.camera import (
     JsmpegCamera,
 )
 from frigate.output.output import OutputProcess
+from frigate.output.ws_auth import ws_has_camera_access
 
 FRAME = b"0" * (640 * 540)
 
@@ -262,6 +264,42 @@ class TestOutputLoop(unittest.TestCase):
             output.run()
 
         jsmpeg.stop_if_idle.assert_called_once_with()
+
+
+class TestAuthUpdate(unittest.TestCase):
+    def setUp(self) -> None:
+        self.config = SimpleNamespace(
+            auth=AuthConfig(roles={"house": ["front", "garage"]}),
+            cameras={"front": None, "garage": None},
+            proxy=SimpleNamespace(separator=","),
+        )
+        self.output = OutputProcess(self.config, threading.Event())  # type: ignore[arg-type]
+        self.ws = SimpleNamespace(environ={"HTTP_REMOTE_ROLE": "house"})
+
+    def _update(self, *payloads: Any) -> None:
+        subscriber = MagicMock()
+        subscriber.check_for_update.side_effect = [
+            *(("config/auth", payload) for payload in payloads),
+            (None, None),
+        ]
+        self.output.check_auth_update(subscriber)
+
+    def _has_access(self, camera: str) -> bool:
+        return ws_has_camera_access(self.ws, camera, self.config)  # type: ignore[arg-type]
+
+    def test_a_camera_removed_from_a_role_can_no_longer_be_watched(self) -> None:
+        self.assertTrue(self._has_access("garage"))
+
+        # a change to a user is sent without a config
+        self._update(None, AuthConfig(roles={"house": ["front"]}), None)
+
+        self.assertTrue(self._has_access("front"))
+        self.assertFalse(self._has_access("garage"))
+
+    def test_a_removed_role_loses_access(self) -> None:
+        self._update(AuthConfig(roles={}))
+
+        self.assertFalse(self._has_access("front"))
 
 
 if __name__ == "__main__":

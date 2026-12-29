@@ -41,12 +41,14 @@ from frigate.api import (
     review,
 )
 from frigate.api.auth import get_jwt_secret, limiter, require_admin_by_default
+from frigate.camera.maintainer import CameraMaintainer
 from frigate.comms.dispatcher import Dispatcher
 from frigate.comms.event_metadata_updater import (
     EventMetadataPublisher,
 )
 from frigate.config import FrigateConfig
 from frigate.config.camera.updater import CameraConfigUpdatePublisher
+from frigate.config.frame_settings import RunningFrameSettings
 from frigate.config.holder import ConfigHolder
 from frigate.config.profile_manager import ProfileManager
 from frigate.db.factory import FrigateDatabase
@@ -215,6 +217,8 @@ def create_fastapi_app(
     profile_manager: ProfileManager | None = None,
     enforce_default_admin: bool = True,
     config_holder: ConfigHolder | None = None,
+    camera_maintainer: CameraMaintainer | None = None,
+    frame_settings: RunningFrameSettings | None = None,
 ):
     logger.info("Starting FastAPI app")
     app = FastAPI(
@@ -306,9 +310,15 @@ def create_fastapi_app(
     )
     app.profile_manager = profile_manager
     app.config_holder = config_holder
+    app.camera_maintainer = camera_maintainer
+    app.frame_settings = frame_settings or RunningFrameSettings(frigate_config)
     app.frigate_database = database
     # cleared by every restart, which builds a new app and tracker
     app.restart_state = RestartStateTracker()
+
+    if dispatcher is not None:
+        # autotracking calibration saves to the config file too
+        dispatcher.restart_state = app.restart_state
 
     if frigate_config.auth.enabled:
         secret = get_jwt_secret()

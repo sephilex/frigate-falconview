@@ -278,7 +278,13 @@ class CameraMaintainer(threading.Thread):
             # remove arrived in the same batch
             return
 
-        if camera not in self.camera_processes and camera not in self.capture_processes:
+        is_running = camera in self.camera_processes or camera in self.capture_processes
+
+        # an earlier refresh stopped the camera if it has a stop event without
+        # processes, so it can start again
+        if not is_running and (
+            camera not in self.camera_stop_events or not new_config.enabled_in_config
+        ):
             return
 
         if not new_config.enabled_in_config:
@@ -301,6 +307,10 @@ class CameraMaintainer(threading.Thread):
             target_shm_count = 10
         else:
             old_cameras = dict(self.config.cameras)
+            if not is_running:
+                # it holds no frames that a restart would free
+                old_cameras.pop(camera, None)
+
             last_shape = self.camera_last_frame_shapes.get(camera)
             if last_shape is not None:
                 old_cameras[camera] = SimpleNamespace(

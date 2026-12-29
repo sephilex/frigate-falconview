@@ -1,9 +1,11 @@
 import datetime
+import errno
 import logging
 import os
 import tempfile
 import unittest
-from unittest.mock import MagicMock
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from peewee import DoesNotExist
 from peewee_migrate import Router
@@ -11,7 +13,8 @@ from playhouse.sqlite_ext import SqliteExtDatabase
 from playhouse.sqliteq import SqliteQueueDatabase
 
 from frigate.config import FrigateConfig
-from frigate.models import Event, Recordings
+from frigate.models import Event, Previews, Recordings, ReviewSegment
+from frigate.record.cleanup import RecordingCleanup
 from frigate.storage import StorageMaintainer
 from frigate.test.const import TEST_DB, TEST_DB_CLEANUPS
 
@@ -30,7 +33,7 @@ class TestHttp(unittest.TestCase):
         router.run()
         migrate_db.close()
         self.db = SqliteQueueDatabase(TEST_DB)
-        models = [Event, Recordings]
+        models = [Event, Previews, Recordings, ReviewSegment]
         self.db.bind(models)
         self.test_dir = tempfile.mkdtemp()
 
@@ -266,6 +269,104 @@ class TestHttp(unittest.TestCase):
         assert Recordings.get(Recordings.id == rec_k_id)
         assert Recordings.get(Recordings.id == rec_k2_id)
         assert Recordings.get(Recordings.id == rec_k3_id)
+
+    def _insert_with_undeletable_oldest(self, start: float) -> None:
+        """Insert three recordings, the file of the oldest cannot be deleted."""
+        for idx, id in enumerate(("1.broken", "2.good", "3.good")):
+            _insert_mock_recording(
+                id,
+                os.path.join(self.test_dir, f"{id}.mp4"),
+                start + idx * 10,
+                start + (idx + 1) * 10,
+                seg_size=8,
+            )
+
+        unlink = Path.unlink
+
+        def failing_unlink(path: Path, missing_ok: bool = False) -> None:
+            if "broken" in path.name:
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            unlink(path, missing_ok=missing_ok)
+
+        patcher = patch.object(Path, "unlink", failing_unlink)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _recording_ids(self) -> list[str]:
+        return [r.id for r in Recordings.select().order_by(Recordings.id)]
+
+    def test_storage_cleanup_skips_files_that_cannot_be_deleted(self):
+        storage = StorageMaintainer(FrigateConfig(**self.minimal_config), MagicMock())
+        storage.camera_storage_stats = {"front_door": {"bandwidth": 7}}
+        self._insert_with_undeletable_oldest(datetime.datetime.now().timestamp())
+
+        storage.reduce_storage_consumption()
+
+        # the broken file freed no space, one other was enough
+        self.assertEqual(self._recording_ids(), ["1.broken", "3.good"])
+
+    def test_storage_errors_do_not_cost_retained_recordings(self):
+        storage = StorageMaintainer(FrigateConfig(**self.minimal_config), MagicMock())
+        storage.camera_storage_stats = {"front_door": {"bandwidth": 7}}
+        self._insert_with_undeletable_oldest(1000)
+        _insert_mock_event("keep", 1011, 1030, True)
+
+        with (
+            patch.object(storage, "_remaining_storage", return_value=5),
+            self.assertLogs("frigate.storage", level="ERROR"),
+        ):
+            storage.reduce_storage_consumption()
+
+        self.assertEqual(self._recording_ids(), ["1.broken", "2.good", "3.good"])
+
+        # they are still the last resort if the rest really is too small
+        storage.camera_storage_stats = {"front_door": {"bandwidth": 15}}
+        storage.reduce_storage_consumption()
+
+        self.assertEqual(self._recording_ids(), ["1.broken"])
+
+    def test_retained_recordings_are_deleted_before_the_storage_is_full(self):
+        storage = StorageMaintainer(FrigateConfig(**self.minimal_config), MagicMock())
+        storage.camera_storage_stats = {"front_door": {"bandwidth": 7}}
+        self._insert_with_undeletable_oldest(1000)
+        _insert_mock_event("keep", 1011, 1030, True)
+
+        with patch.object(storage, "_remaining_storage", return_value=1):
+            storage.reduce_storage_consumption()
+
+        self.assertEqual(self._recording_ids(), ["1.broken", "3.good"])
+
+    def test_storage_cleanup_keeps_no_rows_of_deleted_files_after_an_error(self):
+        storage = StorageMaintainer(FrigateConfig(**self.minimal_config), MagicMock())
+        storage.camera_storage_stats = {"front_door": {"bandwidth": 1000}}
+        self._insert_with_undeletable_oldest(datetime.datetime.now().timestamp())
+        pages = storage._iter_recordings_by_start_time
+
+        def failing_pages():
+            yield from pages()
+            raise ValueError
+
+        with patch.object(storage, "_iter_recordings_by_start_time", failing_pages):
+            with self.assertRaises(ValueError):
+                storage.reduce_storage_consumption()
+
+        self.assertEqual(self._recording_ids(), ["1.broken"])
+
+    def test_retention_skips_files_that_cannot_be_deleted(self):
+        cameras = {
+            "existing camera": self.minimal_config,
+            "deleted camera": {**self.minimal_config, "cameras": {}},
+        }
+
+        for name, config in cameras.items():
+            with self.subTest(name):
+                Recordings.delete().execute()
+                self._insert_with_undeletable_oldest(1000)
+                cleanup = RecordingCleanup(FrigateConfig(**config), MagicMock())
+
+                cleanup.expire_recordings()
+
+                self.assertEqual(self._recording_ids(), ["1.broken"])
 
 
 def _insert_mock_event(
