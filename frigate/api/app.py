@@ -34,6 +34,7 @@ from frigate.api.auth import (
     require_role,
 )
 from frigate.api.config_util import (
+    apply_active_profile,
     publish_camera_section_updates,
     swap_runtime_config,
 )
@@ -283,8 +284,6 @@ def config(request: Request):
     config: dict[str, dict[str, Any]] = config_obj.model_dump(
         mode="json", warnings="none", exclude_none=True
     )
-    # settings that were saved, while the camera still runs with earlier ones
-    saved_frame_settings = getattr(request.app, "saved_frame_settings", {})
     config["detectors"] = {
         name: detector.model_dump(mode="json", warnings="none", exclude_none=True)
         for name, detector in config_obj.detectors.items()
@@ -354,16 +353,12 @@ def config(request: Request):
                 camera_name
             )
             if base_sections:
-                camera_dict["base_config"] = {
-                    section: {
-                        **values,
-                        **saved_frame_settings.get(camera_name, {}).get(section, {}),
-                    }
-                    for section, values in base_sections.items()
-                }
-        else:
-            for section, saved in saved_frame_settings.get(camera_name, {}).items():
-                camera_dict[section].update(saved)
+                camera_dict["base_config"] = base_sections
+
+    # show what was saved, even if a camera still runs with its earlier settings
+    for camera_name, sections in _waiting_frame_settings(request).items():
+        for section, saved in sections.items():
+            config["cameras"][camera_name][section].update(saved)
 
     # remove go2rtc stream passwords
     go2rtc: dict[str, Any] = config_obj.go2rtc.model_dump(
@@ -686,7 +681,7 @@ def config_save(
                     "message": "Another process is currently updating the config. Please try again in a few seconds.",
                 }
             ),
-            status_code=503,
+            status_code=400,
         )
     except OSError:
         # the lock file is next to the config file, which is then not writable
@@ -1084,11 +1079,17 @@ def _restore_masked_camera_paths(
             used_indices.add(matched_index)
 
 
+def _waiting_frame_settings(request: Request) -> dict[str, dict[str, dict[str, Any]]]:
+    """Return the settings that wait for a camera restart, by camera and section."""
+    frame_settings = getattr(request.app, "frame_settings", None)
+    return {} if frame_settings is None else frame_settings.waiting
+
+
 def _waits_for_camera_restart(request: Request, key: str) -> bool:
     """Return whether a camera still runs with the earlier value of a key."""
     return any(
         key == f"cameras.{camera}.{section}.{field}"
-        for camera, sections in getattr(request.app, "saved_frame_settings", {}).items()
+        for camera, sections in _waiting_frame_settings(request).items()
         for section, settings in sections.items()
         for field in settings
     )
@@ -1256,12 +1257,11 @@ def _config_set_in_memory(request: Request, body: AppConfigSetBody) -> JSONRespo
                 # the camera maintainer recycles the camera process to pick
                 # up the new ffmpeg cmd / SHM sizing
                 if field == "detect":
-                    # saved values stay shown unless this update replaced them
-                    waiting = getattr(request.app, "saved_frame_settings", {})
-                    for name in grouped.get(camera, {}).get("detect", {}):
-                        waiting.get(camera, {}).get("detect", {}).pop(name, None)
                     cam_cfg = config.cameras.get(camera)
                     if cam_cfg is not None:
+                        request.app.frame_settings.camera_recycled(
+                            camera, cam_cfg, grouped.get(camera, {}).get("detect", {})
+                        )
                         if cam_cfg.motion is not None:
                             request.app.config_publisher.publish_update(
                                 CameraConfigUpdateTopic(
@@ -1911,6 +1911,8 @@ def config_set(request: Request, body: AppConfigSetBody):
             if body.requires_restart == 0 or body.update_topic:
                 old_config: FrigateConfig = request.app.frigate_config
                 keys_list = list(updates.keys())
+                # the config in use has the profile applied, so compare like with like
+                apply_active_profile(request.app, config)
                 tier3_keys = _find_tier3_restart_keys(old_config, config, keys_list)
                 recycle_targets = _find_camera_recycle_targets(
                     old_config,
@@ -1936,6 +1938,7 @@ def config_set(request: Request, body: AppConfigSetBody):
                     request.app,
                     config,
                     recycled_cameras=recycle_targets.keys() - infeasible_shm_cameras,
+                    profile_applied=True,
                 )
                 config_publisher = getattr(request.app, "config_publisher", None)
                 publisher = getattr(config_publisher, "publisher", None)

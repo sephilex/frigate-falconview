@@ -14,6 +14,7 @@ from frigate.config.camera.updater import (
     CameraConfigUpdateTopic,
 )
 from frigate.config.camera.zone import ZoneConfig
+from frigate.config.frame_settings import RunningFrameSettings
 from frigate.const import CONFIG_DIR
 from frigate.util.builtin import deep_merge
 from frigate.util.config import apply_section_update
@@ -91,6 +92,8 @@ class ProfileManager:
         self.config: FrigateConfig = config
         self.config_updater = config_updater
         self.dispatcher = dispatcher
+        # set once the API has started
+        self.frame_settings: RunningFrameSettings | None = None
         self._base_configs: dict[str, dict[str, dict]] = {}
         self._base_api_configs: dict[str, dict[str, dict]] = {}
         self._base_enabled: dict[str, bool] = {}
@@ -185,15 +188,18 @@ class ProfileManager:
         applying the profile failed partway through.
         """
         changed: dict[str, set[str]] = {}
+        err: str | None = None
 
         self._reset_to_base(changed)
 
         if profile_name is not None:
             err = self._apply_profile_overrides(profile_name, changed)
-            if err:
-                return changed, err
 
-        return changed, None
+        if self.frame_settings is not None:
+            # a profile does not restart the cameras
+            self.frame_settings.hold(self.config)
+
+        return changed, err
 
     def apply_profile_to_config(self, profile_name: str | None) -> str | None:
         """Apply a profile to the in-memory config, without publishing it.
@@ -479,10 +485,6 @@ class ProfileManager:
         the /api/config response, with None values already excluded.
         """
         return self._base_api_configs.get(camera_name, {})
-
-    def get_base_section(self, camera_name: str, section: str) -> dict[str, Any] | None:
-        """Return the values a camera section has without a profile, if known."""
-        return self._base_configs.get(camera_name, {}).get(section)
 
     def get_available_profiles(self) -> list[dict[str, str]]:
         """Get list of all profile definitions from the top-level config."""

@@ -14,6 +14,7 @@ from frigate.config.camera.updater import (
     CameraConfigUpdatePublisher,
     CameraConfigUpdateTopic,
 )
+from frigate.config.frame_settings import RunningFrameSettings
 from frigate.config.holder import ConfigHolder
 from frigate.config.profile_manager import ProfileManager
 from frigate.models import Event, Recordings, ReviewSegment
@@ -500,52 +501,172 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
             body, published = save(client, {"width": 1920, "height": 1080})
             self.assertNotIn("requires_restart", body)
             self.assertEqual(published[0].width, 1920)
-            self.assertEqual(app.saved_frame_settings, {})
+            self.assertEqual(app.frame_settings.waiting, {})
 
-    @patch("frigate.api.app.find_config_file")
-    def test_a_profile_is_not_taken_for_the_running_settings(self, mock_find_config):
+    def _create_app_with_profile(self, detect: dict, active_at_start: bool):
+        """Create an app whose back_yard camera has a profile named away."""
         self.minimal_config["profiles"] = {"away": {"friendly_name": "Away"}}
         self.minimal_config["cameras"]["back_yard"]["profiles"] = {
-            "away": {"detect": {"fps": 7}}
+            "away": {"detect": detect}
         }
+        config_path = self._write_config_file()
+        self.addCleanup(os.unlink, config_path)
+        patcher = patch("frigate.api.app.find_config_file", return_value=config_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(ProfileManager, "_persist_active_profile")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        app, mock_publisher = self._create_app_with_publisher()
+        manager = ProfileManager(app.frigate_config, mock_publisher)
+
+        if active_at_start:
+            self.assertIsNone(manager.activate_profile("away"))
+
+        # the cameras start with the config as it is now
+        app.frame_settings = RunningFrameSettings(app.frigate_config)
+        manager.frame_settings = app.frame_settings
+        app.profile_manager = manager
+
+        if not active_at_start:
+            self.assertIsNone(manager.activate_profile("away"))
+
+        mock_publisher.publish_update.reset_mock()
+        return app, mock_publisher, manager
+
+    def _save_back_yard_detect(self, client, detect: dict, restart: int = 0) -> dict:
+        resp = client.put(
+            "/config/set",
+            json={
+                "config_data": {"cameras": {"back_yard": {"detect": detect}}},
+                "update_topic": "config/cameras/back_yard/detect",
+                "requires_restart": restart,
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        return resp.json()
+
+    @patch("frigate.api.app.calculate_camera_recycle_shm_plan")
+    def test_other_detect_settings_do_not_recycle_with_a_profile(self, mock_shm_plan):
+        # the camera runs with the profile only if it was active at the start
+        for active_at_start, running_fps in ((True, 7), (False, 10)):
+            with self.subTest(active_at_start=active_at_start):
+                app, mock_publisher, _ = self._create_app_with_profile(
+                    {"fps": 7}, active_at_start
+                )
+
+                with AuthTestClient(app) as client:
+                    body = self._save_back_yard_detect(client, {"min_initialized": 3})
+
+                self.assertNotIn("requires_restart", body)
+                mock_shm_plan.assert_not_called()
+                self.assertEqual(app.frigate_config.active_profile, "away")
+                topics = [
+                    call.args[0].topic
+                    for call in mock_publisher.publish_update.call_args_list
+                ]
+                self.assertEqual(topics, ["config/cameras/back_yard/detect"])
+                published = mock_publisher.publish_update.call_args.args[1]
+                self.assertEqual(published.fps, running_fps)
+
+    @patch("frigate.api.app.calculate_camera_recycle_shm_plan")
+    def test_saving_the_base_value_again_keeps_a_profile_camera_running(
+        self, mock_shm_plan
+    ):
+        app, mock_publisher, _ = self._create_app_with_profile({"fps": 7}, True)
+
+        with AuthTestClient(app) as client:
+            body = self._save_back_yard_detect(client, {"fps": 10})
+
+        self.assertNotIn("requires_restart", body)
+        mock_shm_plan.assert_not_called()
+        self.assertEqual(app.frame_settings.waiting, {})
+        self.assertEqual(mock_publisher.publish_update.call_args.args[1].fps, 7)
+
+    def test_settings_waiting_for_a_restart_with_a_profile(self):
+        app, mock_publisher, manager = self._create_app_with_profile({"fps": 7}, False)
+
+        def shown(client) -> dict:
+            return client.get("/config").json()["cameras"]["back_yard"]
+
+        with AuthTestClient(app) as client:
+            # the profile cannot change the frame rate of a running camera
+            self.assertEqual(app.frigate_config.cameras["back_yard"].detect.fps, 10)
+            self.assertEqual(shown(client)["detect"]["fps"], 7)
+
+            self._save_back_yard_detect(client, {"width": 1920, "height": 1080}, 1)
+            camera = shown(client)
+            self.assertEqual(camera["detect"]["width"], 1920)
+            self.assertEqual(camera["detect"]["fps"], 7)
+            self.assertEqual(camera["base_config"]["detect"]["width"], 1920)
+            self.assertEqual(camera["base_config"]["detect"]["fps"], 10)
+
+            # switching the profile must not send the waiting size either
+            mock_publisher.publish_update.reset_mock()
+            manager.activate_profile(None)
+            sizes = {
+                call.args[1].width
+                for call in mock_publisher.publish_update.call_args_list
+                if call.args[0].topic == "config/cameras/back_yard/detect"
+            }
+            self.assertEqual(sizes, {1280})
+            self.assertEqual(shown(client)["detect"]["width"], 1920)
+            self.assertEqual(shown(client)["detect"]["fps"], 10)
+
+    @patch("frigate.api.app.find_config_file")
+    def test_only_changed_settings_wait_for_a_restart(self, mock_find_config):
         config_path = self._write_config_file()
         self.addCleanup(os.unlink, config_path)
         mock_find_config.return_value = config_path
         app, _ = self._create_app_with_publisher()
-        manager = ProfileManager(app.frigate_config, MagicMock())
-        app.profile_manager = manager
 
-        with (
-            AuthTestClient(app) as client,
-            patch.object(ProfileManager, "_persist_active_profile"),
-        ):
-            self.assertIsNone(manager.activate_profile("away"))
+        def pending() -> list[str]:
+            return [
+                entry["key"]
+                for entry in app.restart_state.snapshot()["pending_changes"]
+            ]
 
-            def save(detect: dict) -> dict:
+        with AuthTestClient(app) as client:
+            self._save_back_yard_detect(client, {"width": 1920}, 1)
+            self.assertEqual(
+                app.frame_settings.waiting, {"back_yard": {"detect": {"width": 1920}}}
+            )
+            self._save_back_yard_detect(client, {"fps": 10})
+            self.assertEqual(pending(), ["cameras.back_yard.detect.width"])
+
+            # the memory only size replaces the saved one and leaves nothing behind
+            with patch(
+                "frigate.api.app.calculate_camera_recycle_shm_plan",
+                return_value={"feasible": True},
+            ):
                 resp = client.put(
                     "/config/set",
                     json={
-                        "config_data": {"cameras": {"back_yard": {"detect": detect}}},
+                        "config_data": {
+                            "cameras": {"back_yard": {"detect": {"width": 640}}}
+                        },
                         "update_topic": "config/cameras/back_yard/detect",
-                        "requires_restart": 1,
+                        "requires_restart": 0,
+                        "skip_save": True,
                     },
                 )
-                self.assertEqual(resp.status_code, 200)
-                return client.get("/config").json()["cameras"]["back_yard"]
 
-            shown = save({"annotation_offset": 40})
-            self.assertEqual(app.saved_frame_settings, {})
-            self.assertEqual(shown["detect"]["fps"], 7)
-            self.assertEqual(shown["base_config"]["detect"]["fps"], 10)
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(app.frame_settings.waiting, {})
+            shown = client.get("/config").json()["cameras"]["back_yard"]["detect"]
+            self.assertEqual(shown["width"], 640)
 
-            # a size waiting for the restart shows up in the base config
-            shown = save({"width": 1920, "height": 1080})
-            self.assertEqual(shown["base_config"]["detect"]["width"], 1920)
-            self.assertEqual(shown["base_config"]["detect"]["fps"], 10)
+    def test_a_camera_added_again_starts_with_its_new_size(self):
+        app, _ = self._create_app_with_publisher()
+        config = FrigateConfig(**self.minimal_config)
+        camera = config.cameras.pop("back_yard")
+        app.frame_settings.hold(config)
+        camera.detect.width = 640
+        config.cameras["back_yard"] = camera
+        app.frame_settings.hold(config)
 
-            manager.activate_profile(None)
-            detect = app.frigate_config.cameras["back_yard"].detect
-            self.assertEqual((detect.width, detect.fps), (1280, 10))
+        self.assertEqual(camera.detect.width, 640)
+        self.assertEqual(app.frame_settings.waiting, {})
 
     @patch("frigate.api.app.calculate_camera_recycle_shm_plan")
     def test_an_in_memory_size_that_does_not_fit_changes_nothing(self, mock_shm_plan):
@@ -579,10 +700,7 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
         with open(config_path) as f:
             content = f.read()
 
-        for error, status_code in (
-            (Timeout("config.lock"), 503),
-            (PermissionError(), 400),
-        ):
+        for error in (Timeout("config.lock"), PermissionError()):
             with (
                 AuthTestClient(app) as client,
                 patch("frigate.api.app.FileLock", side_effect=error),
@@ -593,7 +711,7 @@ class TestConfigSetWildcardPropagation(BaseTestHttp):
                     headers={"Content-Type": "text/plain"},
                 )
 
-            self.assertEqual(resp.status_code, status_code)
+            self.assertEqual(resp.status_code, 400)
 
         with open(config_path) as f:
             self.assertEqual(f.read(), content)

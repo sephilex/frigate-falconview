@@ -48,6 +48,7 @@ from frigate.comms.event_metadata_updater import (
 )
 from frigate.config import FrigateConfig
 from frigate.config.camera.updater import CameraConfigUpdatePublisher
+from frigate.config.frame_settings import RunningFrameSettings
 from frigate.config.holder import ConfigHolder
 from frigate.config.profile_manager import ProfileManager
 from frigate.db.factory import FrigateDatabase
@@ -309,7 +310,12 @@ def create_fastapi_app(
     app.profile_manager = profile_manager
     app.config_holder = config_holder
     app.camera_maintainer = camera_maintainer
-    app.saved_frame_settings = {}
+    # the cameras were started with this config
+    app.frame_settings = RunningFrameSettings(frigate_config)
+
+    if profile_manager is not None:
+        profile_manager.frame_settings = app.frame_settings
+
     app.frigate_database = database
     # cleared by every restart, which builds a new app and tracker
     app.restart_state = RestartStateTracker()
