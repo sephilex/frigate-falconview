@@ -495,7 +495,8 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
         them, so a late failure would bring back the rows of deleted files, and
         slow storage would keep the transaction open and block vacuum.
 
-        A query that has to reconnect runs with the session timeout again.
+        A query that has to reconnect runs with the session timeout again. The
+        block must not close the connection, and must not contain another one.
 
         Args:
             timeout_ms: Statement timeout in milliseconds, defaults to
@@ -519,6 +520,9 @@ class FrigatePostgresDatabase(PooledPostgresqlExtDatabase):
 
     def _reset_statement_timeout(self) -> None:
         """Restore the timeout of the session before the pool reuses it."""
+        if self._state.conn is None:
+            return
+
         try:
             self.execute_sql("RESET statement_timeout")
         except PeeweeException:

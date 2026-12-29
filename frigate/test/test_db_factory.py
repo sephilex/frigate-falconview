@@ -159,6 +159,8 @@ class TestMaintenanceTimeout(unittest.TestCase):
         )
         db = create_database(cfg, DbRole.RECORD)
         calls: list[tuple] = []
+        db._state.set_connection(MagicMock())
+        self.addCleanup(db._state.reset)
         db.execute_sql = lambda sql, params=None: calls.append((sql, params))  # type: ignore[method-assign]
 
         set_timeout = "SELECT set_config('statement_timeout', %s, %s)"
@@ -188,6 +190,8 @@ class TestMaintenanceTimeout(unittest.TestCase):
             DatabaseConfig(engine="postgresql", url="postgresql://u:pw@db/frigate"),
             DbRole.RECORD,
         )
+        db._state.set_connection(MagicMock())
+        self.addCleanup(db._state.reset)
 
         with (
             patch.object(

@@ -1270,6 +1270,9 @@ class TestPostgresReviewFixes(PostgresTestCase):
             raise ValueError
 
         self.assertEqual(Event.select().count(), 0)
+        self.assertEqual(
+            self.db.execute_sql("SHOW statement_timeout").fetchone()[0], "30s"
+        )
 
     def test_statement_timeout_raises_peewee_operational_error(self):
         with self.assertRaises(OperationalError) as ctx:
