@@ -5,7 +5,9 @@ import threading
 import unittest
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock, patch
 
+from frigate.comms import ws as ws_module
 from frigate.comms.ws import (
     WebSocketClient,
     _classify_outbound,
@@ -549,6 +551,42 @@ class TestMaterializeForWs(unittest.TestCase):
         self.assertEqual(inner["camera_fps"], 15.0)
         self.assertIn("service", inner)
 
+    def _stats_with_processes(self) -> str:
+        return json.dumps(
+            {
+                "cameras": {"front_door": {"pid": 1}, "garage": {"pid": 2}},
+                "bandwidth_usages": {
+                    "front_door": {"bandwidth": 1},
+                    "garage": {"bandwidth": 2},
+                },
+                "cpu_usages": {
+                    "2": {"cpu": "3.0", "mem": "1.0", "cmdline": "ffmpeg 10.0.0.3"}
+                },
+            }
+        )
+
+    def test_stats_hide_command_lines_and_bandwidth_of_other_cameras(self):
+        message = self._materialize(
+            _ws("house_only"), "stats", self._stats_with_processes()
+        )
+        inner = json.loads(json.loads(message)["payload"])  # type: ignore[arg-type]
+        self.assertEqual(set(inner["bandwidth_usages"]), {"front_door"})
+        # the web UI needs the cpu and memory usage
+        self.assertEqual(inner["cpu_usages"], {"2": {"cpu": "3.0", "mem": "1.0"}})
+
+    def test_stats_hide_command_lines_from_unrestricted_viewers(self):
+        message = self._materialize(
+            _ws("viewer"), "stats", self._stats_with_processes()
+        )
+        inner = json.loads(json.loads(message)["payload"])  # type: ignore[arg-type]
+        self.assertEqual(set(inner["cameras"]), {"front_door", "garage"})
+        self.assertNotIn("cmdline", inner["cpu_usages"]["2"])
+
+    def test_stats_keep_command_lines_for_admins(self):
+        payload = self._stats_with_processes()
+        message = self._materialize(_ws("admin"), "stats", payload)
+        self.assertEqual(json.loads(message)["payload"], payload)  # type: ignore[arg-type]
+
     def test_stats_without_cameras_key_passes_through(self):
         """A malformed stats payload missing the cameras sub-dict shouldn't
         break delivery for restricted users — fall back to the full message."""
@@ -821,6 +859,35 @@ class TestPublishEndToEnd(unittest.TestCase):
         self.client.publish("front_door/detect/state", "ON")
         self.assertEqual(len(self.admin.sent), 1)
         self.assertEqual(len(self.restricted.sent), 0)
+
+
+class TestInboundUsesTheCurrentConfig(unittest.TestCase):
+    """Role changes have to apply to connections that are already open."""
+
+    def test_a_camera_removed_from_a_role_can_no_longer_be_moved(self):
+        client = WebSocketClient(_build_config())
+        receiver = MagicMock()
+
+        with (
+            patch.object(ws_module, "make_server"),
+            patch.object(ws_module, "WebSocketWSGIApplication") as application,
+        ):
+            client.subscribe(receiver)
+            client.websocket_thread.join()
+
+        handler_class = application.call_args.kwargs["handler_cls"]
+        handler = handler_class.__new__(handler_class)
+        handler.environ = {"HTTP_REMOTE_ROLE": "house_only"}
+        message = SimpleNamespace(
+            data=json.dumps({"topic": "back_door/ptz", "payload": "STOP"}).encode()
+        )
+
+        handler.received_message(message)
+        receiver.assert_called_once_with("back_door/ptz", "STOP")
+
+        client.config = _build_config(extra_roles={"house_only": ["front_door"]})
+        handler.received_message(message)
+        receiver.assert_called_once()
 
 
 if __name__ == "__main__":

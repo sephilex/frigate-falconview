@@ -66,6 +66,7 @@ from frigate.jobs.media_sync import (
 )
 from frigate.log import apply_log_levels
 from frigate.models import Event, Timeline
+from frigate.stats.filter import filter_stats_for_cameras
 from frigate.stats.prometheus import get_metrics, update_metrics
 from frigate.types import JobStatusTypesEnum
 from frigate.util.builtin import (
@@ -140,33 +141,9 @@ def stats(
     if request.headers.get("remote-role") == "admin":
         return JSONResponse(content=stats_data)
 
-    allowed_set = set(allowed_cameras)
-
-    # Shallow-copy so we don't mutate the cached stats history entry.
-    filtered = {**stats_data}
-
-    cameras = stats_data.get("cameras")
-    if cameras is not None:
-        filtered["cameras"] = {
-            name: data for name, data in cameras.items() if name in allowed_set
-        }
-
-    bandwidth = stats_data.get("bandwidth_usages")
-    if bandwidth is not None:
-        filtered["bandwidth_usages"] = {
-            name: data for name, data in bandwidth.items() if name in allowed_set
-        }
-
-    # cmdline can leak camera URLs/paths; strip but keep cpu/mem so
-    # client-side problem heuristics still work.
-    cpu_usages = stats_data.get("cpu_usages")
-    if cpu_usages is not None:
-        filtered["cpu_usages"] = {
-            pid: {k: v for k, v in usage.items() if k != "cmdline"}
-            for pid, usage in cpu_usages.items()
-        }
-
-    return JSONResponse(content=filtered)
+    return JSONResponse(
+        content=filter_stats_for_cameras(stats_data, set(allowed_cameras))
+    )
 
 
 @router.get("/stats/history", dependencies=[Depends(require_role(["admin"]))])
