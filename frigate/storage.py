@@ -25,6 +25,10 @@ bandwidth_equation = Recordings.segment_size / fn.NULLIF(
 
 MAX_CALCULATED_BANDWIDTH = 10000  # 10Gb/hr
 
+# below this many hours of space, retained recordings are deleted even if others
+# only remain because of a storage error. Cleanup runs every 5 minutes
+CRITICAL_STORAGE_HOURS = 0.25
+
 # recordings are scanned in keyset pages so PostgreSQL client cursors never
 # buffer the whole table in memory
 RECORDINGS_PAGE_SIZE = 5000
@@ -142,11 +146,15 @@ class StorageMaintainer(threading.Thread):
         hourly_bandwidth = sum(
             [b["bandwidth"] for b in self.camera_storage_stats.values()]
         )
-        remaining_storage = round(shutil.disk_usage(RECORD_DIR).free / pow(2, 20), 1)
+        remaining_storage = self._remaining_storage()
         logger.debug(
             f"Storage cleanup check: {hourly_bandwidth} hourly with remaining storage: {remaining_storage}."
         )
         return remaining_storage < float(hourly_bandwidth)
+
+    def _remaining_storage(self) -> float:
+        """Return the free space for recordings in MB."""
+        return round(shutil.disk_usage(RECORD_DIR).free / pow(2, 20), 1)
 
     def _iter_recordings_by_start_time(
         self, page_size: int | None = None
@@ -285,8 +293,10 @@ class StorageMaintainer(threading.Thread):
             deleted_segments_size
             < hourly_bandwidth
             <= deleted_segments_size + failed_segments_size
+            and self._remaining_storage() > hourly_bandwidth * CRITICAL_STORAGE_HOURS
         ):
-            # a storage error must not cost recordings the user wants to keep
+            # a short storage error must not cost recordings the user wants to
+            # keep, but recording must not stop for lack of space either
             logger.error(
                 f"Could not clear {hourly_bandwidth} MB, {failed_segments_size:.2f} MB of recordings cannot be deleted. Check the recordings storage."
             )

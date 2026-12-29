@@ -311,7 +311,10 @@ class TestHttp(unittest.TestCase):
         self._insert_with_undeletable_oldest(1000)
         _insert_mock_event("keep", 1011, 1030, True)
 
-        with self.assertLogs("frigate.storage", level="ERROR"):
+        with (
+            patch.object(storage, "_remaining_storage", return_value=5),
+            self.assertLogs("frigate.storage", level="ERROR"),
+        ):
             storage.reduce_storage_consumption()
 
         self.assertEqual(self._recording_ids(), ["1.broken", "2.good", "3.good"])
@@ -321,6 +324,17 @@ class TestHttp(unittest.TestCase):
         storage.reduce_storage_consumption()
 
         self.assertEqual(self._recording_ids(), ["1.broken"])
+
+    def test_retained_recordings_are_deleted_before_the_storage_is_full(self):
+        storage = StorageMaintainer(FrigateConfig(**self.minimal_config), MagicMock())
+        storage.camera_storage_stats = {"front_door": {"bandwidth": 7}}
+        self._insert_with_undeletable_oldest(1000)
+        _insert_mock_event("keep", 1011, 1030, True)
+
+        with patch.object(storage, "_remaining_storage", return_value=1):
+            storage.reduce_storage_consumption()
+
+        self.assertEqual(self._recording_ids(), ["1.broken", "3.good"])
 
     def test_storage_cleanup_keeps_no_rows_of_deleted_files_after_an_error(self):
         storage = StorageMaintainer(FrigateConfig(**self.minimal_config), MagicMock())
